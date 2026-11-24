@@ -51,6 +51,7 @@ pub struct VulkanCompositor {
     last_pts: Option<i64>,
     flushed: bool,
     mode: VulkanSubmissionMode,
+    pub(super) wait_for_output: bool,
     in_flight: VecDeque<InFlightFrame>,
 }
 
@@ -86,6 +87,28 @@ impl VulkanCompositor {
         cancelled: Arc<AtomicBool>,
         mode: VulkanSubmissionMode,
     ) -> Result<Self, String> {
+        Self::with_pools(options, composite_video, cancelled, mode, true)
+    }
+
+    /// A video overlay job knows its encoder before allocating any images.
+    /// Only Vulkan Video consumes the compute output as a video encode source.
+    pub fn for_video_encoder(
+        options: VulkanRenderOptions,
+        cancelled: Arc<AtomicBool>,
+        mode: VulkanSubmissionMode,
+        encoder: &str,
+    ) -> Result<Self, String> {
+        let encode_source = matches!(encoder, "h264_vulkan" | "hevc_vulkan");
+        Self::with_pools(options, true, cancelled, mode, encode_source)
+    }
+
+    fn with_pools(
+        options: VulkanRenderOptions,
+        composite_video: bool,
+        cancelled: Arc<AtomicBool>,
+        mode: VulkanSubmissionMode,
+        encode_source: bool,
+    ) -> Result<Self, String> {
         options.validate()?;
         crate::metadata::initialize()?;
         if cancelled.load(Ordering::Acquire) {
@@ -98,7 +121,7 @@ impl VulkanCompositor {
         } else {
             None
         };
-        let output_pool = FramePool::new_nv12(device.clone(), &options, true)?;
+        let output_pool = FramePool::new_nv12(device.clone(), &options, encode_source)?;
         let compute = ComputeCompositor::new(device.clone(), mode.max_in_flight())?;
         perf::annotate("gpu_compositor", || "vulkan-compute-nv12-v2-srgb".into());
         let compositor = Self {
@@ -116,6 +139,7 @@ impl VulkanCompositor {
             last_pts: None,
             flushed: false,
             mode,
+            wait_for_output: mode == VulkanSubmissionMode::Synchronous,
             in_flight: VecDeque::new(),
         };
         validate_base(
@@ -296,7 +320,8 @@ impl VulkanCompositor {
                 output: reference_video_frame(&output)?,
             });
             self.stats.in_flight_peak = self.stats.in_flight_peak.max(self.in_flight.len());
-        } else {
+        }
+        if self.wait_for_output {
             self.wait_frame_uses(&output)?;
         }
         self.last_pts = Some(pts);

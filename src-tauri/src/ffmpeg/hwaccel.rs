@@ -293,11 +293,17 @@ pub async fn get_render_pipeline(settings: &crate::project::RenderSettings) -> R
             {
                 if settings.priority == EncodingPriority::Speed {
                     #[cfg(target_os = "windows")]
-                    let candidate = if hevc { "hevc_vulkan" } else { "h264_vulkan" };
+                    let candidates = if hevc {
+                        ["hevc_vulkan", "hevc_amf"]
+                    } else {
+                        ["h264_vulkan", "h264_amf"]
+                    };
                     #[cfg(target_os = "macos")]
-                    let candidate = if hevc { "hevc_videotoolbox" } else { "h264_videotoolbox" };
-                    if super::native_gpu::probe_encoder(candidate).await {
-                        return RenderPipeline::gpu(candidate);
+                    let candidates = [if hevc { "hevc_videotoolbox" } else { "h264_videotoolbox" }];
+                    for candidate in candidates {
+                        if super::native_gpu::probe_encoder(candidate).await {
+                            return RenderPipeline::gpu(candidate);
+                        }
                     }
                 } else {
                     log::info!(

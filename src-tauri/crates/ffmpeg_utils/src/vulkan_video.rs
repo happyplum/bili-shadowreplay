@@ -3,8 +3,8 @@
 //! A borrowed renderer writes the RGB frame pool; a compute shader composites on the
 //! same device into NV12. Vulkan Video consumes that pool directly; macOS
 //! exports MoltenVK textures for a GPU copy into VideoToolbox IOSurfaces.
-//! The compositor can upload a CPU-decoded NV12 base once. Rendered/composited
-//! pixels remain GPU images and are never read back by this bridge.
+//! Windows AMF uses a software NV12 staging frame when Vulkan Video is unavailable.
+//! The compositor can upload a CPU-decoded NV12 base once.
 
 mod compositor;
 mod compute;
@@ -31,6 +31,8 @@ pub enum EncoderFrameHandoff {
 /// scheduling. Unsupported combinations fail before the first output frame.
 pub enum HardwareEncoderFrames {
     Vulkan(frame::Video),
+    #[cfg(target_os = "windows")]
+    Amf(frame::Video),
     #[cfg(target_os = "macos")]
     VideoToolbox(VideoToolboxFrameBridge),
 }
@@ -51,6 +53,13 @@ impl HardwareEncoderFrames {
             "h264_vulkan" | "hevc_vulkan" => {
                 crate::profiling::annotate("encoder_handoff", || "VulkanTimeline".into());
                 Ok(Self::Vulkan(compositor.output_template()?))
+            }
+            #[cfg(target_os = "windows")]
+            "h264_amf" | "hevc_amf" => {
+                crate::profiling::annotate("encoder_handoff", || "StagedNv12Amf".into());
+                let template = compositor.output_template()?;
+                compositor.wait_for_output = true;
+                Ok(Self::Amf(template))
             }
             #[cfg(target_os = "macos")]
             "h264_videotoolbox" | "hevc_videotoolbox" => {
@@ -81,6 +90,15 @@ impl HardwareEncoderFrames {
                 }
                 Ok(result)
             }
+            #[cfg(target_os = "windows")]
+            Self::Amf(source) => {
+                let mut output = frame::Video::empty();
+                output.set_format(ffmpeg::format::Pixel::NV12);
+                output.set_width(source.width());
+                output.set_height(source.height());
+                copy_nv12_properties(&mut output, source)?;
+                Ok(output)
+            }
             #[cfg(target_os = "macos")]
             Self::VideoToolbox(bridge) => bridge.output_template(),
         }
@@ -91,6 +109,25 @@ impl HardwareEncoderFrames {
     pub fn process(&mut self, frames: Vec<frame::Video>) -> Result<Vec<frame::Video>, String> {
         match self {
             Self::Vulkan(_) => Ok(frames),
+            #[cfg(target_os = "windows")]
+            Self::Amf(_) => frames
+                .into_iter()
+                .map(|source| {
+                    let mut output = frame::Video::empty();
+                    output.set_format(ffmpeg::format::Pixel::NV12);
+                    // SAFETY: `source` retains its pool and completed image. libavutil
+                    // allocates reference-counted software buffers for the empty NV12
+                    // destination. It does not attach the Vulkan pool to that frame.
+                    unsafe {
+                        check(
+                            ffi::av_hwframe_transfer_data(output.as_mut_ptr(), source.as_ptr(), 0),
+                            "Download Vulkan NV12 for AMF",
+                        )?;
+                    }
+                    copy_nv12_properties(&mut output, &source)?;
+                    Ok(output)
+                })
+                .collect(),
             #[cfg(target_os = "macos")]
             Self::VideoToolbox(bridge) => bridge.process(frames),
         }
@@ -100,9 +137,23 @@ impl HardwareEncoderFrames {
     pub fn flush(&mut self) -> Result<Vec<frame::Video>, String> {
         match self {
             Self::Vulkan(_) => Ok(Vec::new()),
+            #[cfg(target_os = "windows")]
+            Self::Amf(_) => Ok(Vec::new()),
             #[cfg(target_os = "macos")]
             Self::VideoToolbox(bridge) => bridge.flush(),
         }
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn copy_nv12_properties(output: &mut frame::Video, source: &frame::Video) -> Result<(), String> {
+    // SAFETY: both frames live throughout this call. Only metadata is copied,
+    // including PTS, duration, SAR and the compositor's BT.709 color properties.
+    unsafe {
+        check(
+            ffi::av_frame_copy_props(output.as_mut_ptr(), source.as_ptr()),
+            "Copy Vulkan NV12 properties for AMF",
+        )
     }
 }
 
@@ -394,30 +445,40 @@ impl FramePool {
             return Err("Allocate Vulkan RGB frame pool".into());
         }
         let raw = BufferRef(raw);
+        // SAFETY: FFmpeg allocated the frames context and `raw` holds its only reference.
         let ctx = unsafe { &mut *(*raw.0).data.cast::<ffi::AVHWFramesContext>() };
         ctx.format = ffi::AVPixelFormat::AV_PIX_FMT_VULKAN;
         ctx.sw_format = format;
         ctx.width = options.width as i32;
         ctx.height = options.height as i32;
-        // NV12 flags are finalized after pool initialization and before its
-        // first upload. Keep that pool dynamic so init cannot preallocate an
-        // image with the driver's unsupported alias/profile combination.
-        ctx.initial_pool_size = if format == ffi::AVPixelFormat::AV_PIX_FMT_NV12 {
-            0
-        } else {
-            3
-        };
-        let vk = unsafe { &mut *ctx.hwctx.cast::<ffi::AVVulkanFramesContext>() };
-        // SAMPLED | STORAGE | COLOR_ATTACHMENT. FFmpeg also supplies transfer
-        // usages for its own layout transitions; this code never copies pixels.
-        vk.usage = usage as _;
-        unsafe {
-            check(
-                ffi::av_hwframe_ctx_init(raw.0),
-                "Initialize Vulkan RGB frame pool",
-            )?;
+        // Leave FFmpeg's default of zero for pools whose image flags change
+        // after init: all Windows pools and NV12 on other platforms.
+        if !cfg!(target_os = "windows") && format != ffi::AVPixelFormat::AV_PIX_FMT_NV12 {
+            ctx.initial_pool_size = 3;
         }
-        let vk = unsafe { &*ctx.hwctx.cast::<ffi::AVVulkanFramesContext>() };
+        let vk = ctx.hwctx.cast::<ffi::AVVulkanFramesContext>();
+        // SAFETY: FFmpeg allocated this Vulkan-specific context with `ctx`.
+        unsafe { (*vk).usage = usage as _ };
+        // SAFETY: The owned frames context is configured and no Rust borrow spans init.
+        let init = unsafe { ffi::av_hwframe_ctx_init(raw.0) };
+        check(init, "Initialize Vulkan RGB frame pool")?;
+        // FFmpeg 9 adds host-image-copy usage during init, but AMD Windows
+        // can fail to bind these images. Ordinary transfer usages stay enabled.
+        #[cfg(target_os = "windows")]
+        // SAFETY: `raw` still owns the initialized context; zero preallocation
+        // means no pool frames exist, and no caller can access it yet.
+        unsafe {
+            (*vk).usage &= !0x0040_0000; // VK_IMAGE_USAGE_HOST_TRANSFER_BIT_EXT
+
+            // FFmpeg can add both flags opportunistically even to a plain
+            // compute pool. Only a Vulkan Video output needs to retain them.
+            if format == ffi::AVPixelFormat::AV_PIX_FMT_NV12 && usage & 0x4000 == 0 {
+                (*vk).usage &= !0x4000; // VK_IMAGE_USAGE_VIDEO_ENCODE_SRC_BIT_KHR
+                (*vk).img_flags &= !0x0010_0000; // VK_IMAGE_CREATE_VIDEO_PROFILE_INDEPENDENT_BIT_KHR
+            }
+        }
+        // SAFETY: The initialized context remains valid until `raw` is released.
+        let vk = unsafe { &*vk };
         let usage = vk.usage as u32;
         // Software pixel-format names do not imply a Vulkan format: FFmpeg
         // can map BGRA and RGBA to the same image with different component

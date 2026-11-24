@@ -169,7 +169,7 @@ impl VulkanOverlayProcessor {
         {
             return Err("Invalid GPU video or overlay timeline".into());
         }
-        let mut compositor = VulkanCompositor::new_with_mode(
+        let mut compositor = VulkanCompositor::for_video_encoder(
             VulkanRenderOptions {
                 width: info.width,
                 height: info.height,
@@ -177,9 +177,9 @@ impl VulkanOverlayProcessor {
                 fps_den: info.frame_rate.denominator() as u32,
                 device_selector: "0".into(),
             },
-            true,
             cancelled,
             mode,
+            &options.encoder,
         )?;
         let encoder_frames =
             HardwareEncoderFrames::new_with_handoff(&mut compositor, &options.encoder, handoff)?;
@@ -339,17 +339,19 @@ impl Drop for VulkanOverlayProcessor {
 }
 
 /// Probe the complete renderer/compositor/encoder route before selecting it.
-/// Failures are cached per codec and leave the existing CPU selection available.
+/// A failed zero-copy route must not poison the same codec's staged route.
 #[cfg(any(target_os = "windows", target_os = "macos"))]
 pub(super) async fn probe_encoder(encoder: &'static str) -> bool {
-    static H264: tokio::sync::OnceCell<bool> = tokio::sync::OnceCell::const_new();
-    static HEVC: tokio::sync::OnceCell<bool> = tokio::sync::OnceCell::const_new();
-    let cache = if encoder.starts_with("hevc_") {
-        &HEVC
-    } else {
-        &H264
+    static CACHES: [tokio::sync::OnceCell<bool>; 4] =
+        [const { tokio::sync::OnceCell::const_new() }; 4];
+    let index = match encoder {
+        "h264_vulkan" | "h264_videotoolbox" => 0,
+        "hevc_vulkan" | "hevc_videotoolbox" => 1,
+        "h264_amf" => 2,
+        "hevc_amf" => 3,
+        _ => return false,
     };
-    *cache
+    *CACHES[index]
         .get_or_init(|| async {
             match probe(encoder).await {
                 Ok(()) => {
@@ -660,6 +662,108 @@ mod tests {
         ];
         eprintln!("native_gpu_moving_reference differences={differences:?}");
         assert!(differences.into_iter().fold(0.0, f64::max) > 2.0);
+    }
+
+    #[tokio::test]
+    #[cfg(target_os = "windows")]
+    #[ignore = "Requires a Vulkan compositor and working H.264/HEVC AMF encoders"]
+    async fn vulkan_composition_with_amf_encodes_both_codecs_and_survives_vulkan_video_rejection() {
+        use crate::project::{RenderSettings, VideoCodec};
+        for (codec, vulkan, amf) in [
+            (VideoCodec::H264, "h264_vulkan", "h264_amf"),
+            (VideoCodec::Hevc, "hevc_vulkan", "hevc_amf"),
+        ] {
+            let direct = super::probe_encoder(vulkan).await;
+            super::probe(amf).await.unwrap();
+            let settings = RenderSettings {
+                codec,
+                ..Default::default()
+            };
+            assert_eq!(
+                super::super::hwaccel::get_render_pipeline(&settings).await,
+                super::super::hwaccel::RenderPipeline::gpu(if direct { vulkan } else { amf })
+            );
+        }
+    }
+
+    #[tokio::test]
+    #[cfg(target_os = "windows")]
+    #[ignore = "Requires Vulkan compute and both AMF encoders"]
+    async fn vulkan_amf_download_preserves_changing_planes_across_ring_reuse() {
+        let directory = tempfile::tempdir().unwrap();
+        for encoder in ["h264_amf", "hevc_amf"] {
+            let output = directory.path().join(format!("{encoder}.mp4"));
+            let mut plan = super::probe_plan(encoder, &output).unwrap();
+            let duration = 8.0 / 30.0;
+            plan.inputs[0].duration = Some(duration);
+            plan.filter_graph.as_mut().unwrap().spec = "[0:v]format=yuv420p,geq=lum=40+20*N:cb=72+12*N:cr=180-12*N,format=nv12,setparams=colorspace=bt709:range=limited:color_primaries=bt709:color_trc=bt709[outv]".into();
+            let spec = super::OverlaySpec {
+                input: super::probe_scene(directory.path()).unwrap(),
+                width: 320,
+                height: 240,
+                fps: 30.0,
+                start: 0.0,
+                duration,
+            };
+            let job = super::run_overlay_plan(
+                plan,
+                spec,
+                Vec::new(),
+                super::ProgressMode::None,
+                encoder,
+                None::<&Silent>,
+            )
+            .await
+            .unwrap();
+            assert_eq!(job.video_frames, 8);
+            assert!(ffmpeg_utils::video_is_sdr_bt709(&output).await.unwrap());
+
+            let path = directory.path().join(format!("{encoder}.nv12"));
+            let mut raw = MediaOutput::file(&path);
+            raw.format = Some("rawvideo".into());
+            let decode = ffmpeg_utils::MediaPlan {
+                inputs: vec![ffmpeg_utils::MediaInput::file(output)],
+                outputs: vec![raw],
+                routes: vec![StreamRoute {
+                    source: StreamSource::Input {
+                        input: 0,
+                        selector: StreamSelector::FirstVideo,
+                    },
+                    output: 0,
+                    required: true,
+                    mode: StreamMode::Video(VideoEncodeOptions {
+                        encoder: "rawvideo".into(),
+                        filter: Some("format=nv12".into()),
+                        frame_rate: FrameRatePolicy::Passthrough,
+                        ..Default::default()
+                    }),
+                }],
+                ..Default::default()
+            };
+            assert_eq!(
+                ffmpeg_utils::execute_media_plan(decode, None)
+                    .await
+                    .unwrap()
+                    .video_frames,
+                8
+            );
+            let bytes = std::fs::read(path).unwrap();
+            let luma = 320 * 240;
+            let stride = luma * 3 / 2;
+            assert_eq!(bytes.len(), 8 * stride);
+            for (index, frame) in (0u8..).zip(bytes.chunks_exact(stride)) {
+                let actual = [
+                    frame[16 * 320 + 16],
+                    frame[luma + 8 * 320 + 16],
+                    frame[luma + 8 * 320 + 17],
+                ];
+                let expected = [40 + 20 * index, 72 + 12 * index, 180 - 12 * index];
+                assert!(
+                    actual.iter().zip(expected).all(|(a, b)| a.abs_diff(b) <= 4),
+                    "{encoder} frame {index}: {actual:?} vs {expected:?}"
+                );
+            }
+        }
     }
 
     #[tokio::test]
