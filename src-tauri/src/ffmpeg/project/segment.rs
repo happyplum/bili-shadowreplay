@@ -24,7 +24,10 @@ use super::filter::{
     overlay_filter_for_canvas, part_input, segment_danmaku, shown_in_segment, volume_filter,
     SegmentOverlay,
 };
-use super::{OverlayLayer, ProjectRender, EPSILON, RENDER_STAGE, RENDER_VERSION};
+use super::{
+    interpolation, OverlayLayer, ProjectRender, EPSILON, INTERPOLATION_VERSION, RENDER_STAGE,
+    RENDER_VERSION,
+};
 
 // The command-based path formatted input times to six decimal places before
 // FFmpeg parsed them. Retain the same microsecond boundaries in typed plans.
@@ -343,7 +346,7 @@ impl Render<'_> {
     /// from its first frame, so that it is the same for the segment moved by
     /// whole frames and its files are used again.
     pub(super) fn key(&self, segment: &Segment, overlays: &[SegmentOverlay]) -> String {
-        let (job, fps) = (self.job, self.job.fps);
+        let (job, fps) = (self.job, self.job.render_fps());
         let start = segment.start(fps);
         let mut key = format!(
             "{RENDER_VERSION} {fps} {} {}\n{} {}\n",
@@ -380,6 +383,15 @@ impl Render<'_> {
             // stay the same.
             if clip.volume != 1.0 {
                 let _ = write!(key, " {}", volume_filter(clip.volume));
+            }
+            if job.render_settings.frame_interpolation {
+                let window = interpolation::window(true, clip, part);
+                let _ = write!(
+                    key,
+                    " {INTERPOLATION_VERSION} {} {} {window:?}",
+                    clip.fps,
+                    part.video_skip - part.skip
+                );
             }
             key.push('\n');
         }
@@ -532,7 +544,10 @@ impl Render<'_> {
     pub(super) fn native_overlay(&self, segment: &Segment) -> Option<OverlaySpec> {
         use ::native_overlay::{AssSource, RenderInput, SourceKind};
 
-        let (start, end) = (segment.start(self.job.fps), segment.end(self.job.fps));
+        let (start, end) = (
+            segment.start(self.job.render_fps()),
+            segment.end(self.job.render_fps()),
+        );
         let mut input = RenderInput::default();
         if let Some(subtitles) = &self.subtitles {
             if subtitles.document.during(start, end).next().is_some() {
@@ -562,7 +577,7 @@ impl Render<'_> {
             input,
             width: self.canvas.0,
             height: self.canvas.1,
-            fps: self.job.fps,
+            fps: self.job.render_fps(),
             start,
             duration: end - start,
         })
@@ -576,7 +591,7 @@ impl Render<'_> {
         key: &str,
         reporter: &R,
     ) -> Result<(), String> {
-        let (job, fps) = (self.job, self.job.fps);
+        let (job, fps) = (self.job, self.job.render_fps());
         let (start, end) = (segment.start(fps), segment.end(fps));
         let overlays = shown_in_segment(job, segment);
         let graph = overlay_filter_for_canvas(
@@ -592,8 +607,15 @@ impl Render<'_> {
         } else {
             "maina"
         };
-        let mut filter =
-            concat_filter_for_canvas(&job.clips, segment, fps, joined_audio, self.canvas);
+        let interpolate = job.render_settings.frame_interpolation;
+        let mut filter = concat_filter_for_canvas(
+            &job.clips,
+            segment,
+            fps,
+            joined_audio,
+            self.canvas,
+            interpolate,
+        );
         filter.push_str(&graph.filter);
         if !graph.audio.is_empty() {
             filter.push_str(&mix_filter(joined_audio, &graph.audio));
@@ -649,7 +671,12 @@ impl Render<'_> {
                 inputs.push(input);
                 continue;
             }
-            inputs.push(seeked_input(&clip.path, Some(seek), preroll + length)?);
+            let duration = if let Some(window) = interpolation::window(interpolate, clip, part) {
+                (preroll + length).max(window.end)
+            } else {
+                preroll + length
+            };
+            inputs.push(seeked_input(&clip.path, Some(seek), duration)?);
         }
         let mut raw_video = Vec::new();
         let mut motion_pixels = 0_u64;
@@ -761,7 +788,7 @@ impl Render<'_> {
         log::info!("Render project segment {index}: {plan:?}");
         log::debug!("Project segment {index} filter graph:\n{filter}");
         let progress = ProgressMode::stage(RENDER_STAGE, ProgressTotal::Known(end - start));
-        if let Some(spec) = native.or_else(|| {
+        let rendered = if let Some(spec) = native.or_else(|| {
             gpu.then(|| OverlaySpec {
                 input: ::native_overlay::RenderInput::default(),
                 width: self.canvas.0,
@@ -780,7 +807,7 @@ impl Render<'_> {
                 "Render project segment",
                 Some(reporter),
             )
-            .await?;
+            .await
         } else {
             run_native_media_with_sources(
                 plan,
@@ -792,7 +819,20 @@ impl Render<'_> {
                 "Render project segment",
                 Some(reporter),
             )
-            .await?;
+            .await
+        };
+        let result = rendered.map_err(|error| {
+            if filter.contains("minterpolate=") && error.contains("解析共享滤镜图失败") {
+                format!("{error}；运动补帧需要 FFmpeg 的 minterpolate 滤镜，请使用包含该滤镜的版本或关闭运动补帧")
+            } else {
+                error
+            }
+        })?;
+        if interpolate && result.video_frames != segment.frames {
+            return Err(format!(
+                "补帧片段需要 {} 帧，只生成了 {} 帧；请检查源视频的时间戳",
+                segment.frames, result.video_frames
+            ));
         }
         for (from, to) in [(partial_sound, sound), (partial_video, video)] {
             tokio::fs::rename(self.directory.join(from), self.directory.join(to))

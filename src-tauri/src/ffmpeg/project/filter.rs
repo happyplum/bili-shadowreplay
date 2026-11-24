@@ -14,8 +14,8 @@ use super::super::{
     project_plan::{Segment, SAMPLE_RATE},
 };
 use super::{
-    OverlayLayer, ProjectRender, RenderClip, RenderOverlay, VideoLayer, EPSILON, LAST_FRAME_MARGIN,
-    PREROLL,
+    interpolation, OverlayLayer, ProjectRender, RenderClip, RenderOverlay, VideoLayer, EPSILON,
+    LAST_FRAME_MARGIN, PREROLL,
 };
 
 /// Where the input of a part of `clip` starting `skip` seconds into it is
@@ -52,7 +52,7 @@ pub(super) fn concat_filter(
     fps: f64,
     audio: &str,
 ) -> String {
-    concat_filter_for_canvas(clips, segment, fps, audio, (1920, 1080))
+    concat_filter_for_canvas(clips, segment, fps, audio, (1920, 1080), false)
 }
 
 pub(super) fn concat_filter_for_canvas(
@@ -61,6 +61,7 @@ pub(super) fn concat_filter_for_canvas(
     fps: f64,
     audio: &str,
     (width, height): (u32, u32),
+    interpolate: bool,
 ) -> String {
     let mut filter = String::new();
     let mut pictures = String::new();
@@ -72,11 +73,23 @@ pub(super) fn concat_filter_for_canvas(
         // Moved `lead` later, the in point is frame `first` of the grid. The
         // frames before it are kept until it, so that a file ending before the
         // part still has its last frame to hold.
-        let first = (preroll * fps).ceil() as u64;
-        let lead = first as f64 / fps - preroll;
+        let video_preroll = preroll + (part.video_skip - part.skip);
+        let first = (video_preroll * fps).ceil() as u64;
+        let lead = first as f64 / fps - video_preroll;
         let padding = (first + frames) as f64 / fps;
+        let mut cadence = format!("setpts=PTS+{lead:.6}/TB,");
+        if let Some(window) = interpolation::window(interpolate, clip, part) {
+            // Cut off hidden future material first. Cloning before the lower
+            // trim also retains the last picture if EOF precedes the in point.
+            // Four more source periods cover MCI's lookahead on one-picture inputs.
+            cadence = format!(
+                "trim=end={:.6},tpad=stop_mode=clone:stop_duration={:.6},\
+                 trim=start={:.6},settb=AVTB,{cadence}minterpolate=fps={fps}:mi_mode=mci:scd=fdiff,",
+                window.end, window.start + 4.0 / clip.fps, window.start,
+            );
+        }
         filter.push_str(&format!(
-            "[{index}:v]setpts=PTS+{lead:.6}/TB,fps={fps}:start_time=0,\
+            "[{index}:v]{cadence}fps={fps}:start_time=0,\
              tpad=stop_mode=clone:stop_duration={padding:.6},\
              trim=start_frame={first}:end_frame={},setpts=PTS-STARTPTS,{},\
              format=yuv420p[pv{index}];\n",
@@ -221,7 +234,7 @@ pub(super) fn shown_in_segment<'a>(
     job: &'a ProjectRender,
     segment: &Segment,
 ) -> Vec<SegmentOverlay<'a>> {
-    let fps = job.fps;
+    let fps = job.render_fps();
     let mut shown = segment_overlays(&job.overlays, segment.start(fps), segment.end(fps));
     shown.retain(|s| {
         !matches!(s.overlay.layer, OverlayLayer::Motion { .. }) || !s.frames(fps).is_empty()

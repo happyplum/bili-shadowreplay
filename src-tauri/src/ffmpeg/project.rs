@@ -43,7 +43,19 @@ use super::{
 mod audio;
 mod cache;
 mod filter;
+mod interpolation;
+pub(crate) use interpolation::CACHE_VERSION as INTERPOLATION_VERSION;
 mod segment;
+
+impl ProjectRender<'_> {
+    fn render_fps(&self) -> f64 {
+        if self.render_settings.frame_interpolation {
+            MAX_FPS
+        } else {
+            self.fps
+        }
+    }
+}
 
 use audio::join_segments;
 use cache::{
@@ -338,7 +350,7 @@ async fn render_with_pipeline_and_resources<R: ProgressReporterTrait>(
     if job.clips.is_empty() {
         return Err("时间轴上没有片段".to_string());
     }
-    let fps = job.fps;
+    let base_fps = job.fps;
     let canvas = if let Some(first) = job.clips.iter().find(|clip| !clip.is_blank()) {
         hwaccel::output_dimensions(&first.path, Some(&job.render_settings)).await?
     } else {
@@ -355,7 +367,7 @@ async fn render_with_pipeline_and_resources<R: ProgressReporterTrait>(
         let end = job
             .clips
             .iter()
-            .map(|clip| clip.planned_duration(fps))
+            .map(|clip| clip.planned_duration(base_fps))
             .sum();
         for shown in segment_overlays(&job.overlays, 0.0, end) {
             if let OverlayLayer::Video(layer) = &shown.overlay.layer {
@@ -413,10 +425,18 @@ async fn render_with_pipeline_and_resources<R: ProgressReporterTrait>(
         .iter()
         .map(|clip| PlanClip {
             id: &clip.id,
-            duration: clip.planned_duration(fps),
+            duration: clip.planned_duration(base_fps),
         })
         .collect();
-    let segments = plan_segments(&clips, fps, limits);
+    let segments = plan_segments(&clips, base_fps, limits);
+    let fps = job.render_fps();
+    let segments = if job.render_settings.frame_interpolation {
+        let segments = interpolation::picture_grid(segments, &job.clips, base_fps);
+        interpolation::validate_inputs(&job.clips, &segments).await?;
+        segments
+    } else {
+        segments
+    };
 
     let mut pictures = Vec::with_capacity(job.overlays.len());
     let mut files = HashMap::new();
@@ -542,8 +562,15 @@ async fn render_with_pipeline_and_resources<R: ProgressReporterTrait>(
         // that the cache never needs room for both.
         clean_cache(&directory, &seen, CacheKeep::BeforeRender).await;
     }
+    let workers = if job.render_settings.frame_interpolation
+        && job.clips.iter().any(interpolation::eligible)
+    {
+        1
+    } else {
+        PARALLEL_SEGMENTS
+    };
     stream::iter(pending.into_iter().map(Ok::<_, String>))
-        .try_for_each_concurrent(PARALLEL_SEGMENTS, |(index, segment, key)| {
+        .try_for_each_concurrent(workers, |(index, segment, key)| {
             let (render, progress) = (
                 &render,
                 progress.segment(index, segment.frames as f64 / fps),

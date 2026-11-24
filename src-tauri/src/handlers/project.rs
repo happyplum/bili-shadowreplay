@@ -1605,6 +1605,9 @@ impl ExportSource<'_> {
             native_overlay::RENDERER_VERSION
         );
         extra.push_str(&serde_json::to_string(&self.timeline.render_settings).unwrap());
+        if self.timeline.render_settings.frame_interpolation {
+            extra.push_str(crate::ffmpeg::project::INTERPOLATION_VERSION);
+        }
         extra.push('\0');
         // Match segment caching: changes to effective encoder defaults (e.g.
         // GOP length) must also invalidate the complete video prepared for upload.
@@ -2428,6 +2431,7 @@ mod tests {
             priority: EncodingPriority::Quality,
             bitrate_kbps: 12_000,
             resolution: crate::project::RenderResolution::Original,
+            frame_interpolation: true,
         };
         // Another dialog and the editor save after this export dialog opened.
         edit_project_timeline(&db, project.id, |timeline| {
@@ -2596,6 +2600,7 @@ mod tests {
                 priority: EncodingPriority::Quality,
                 bitrate_kbps: 12_000,
                 resolution: crate::project::RenderResolution::Original,
+                frame_interpolation: true,
             };
             true
         })

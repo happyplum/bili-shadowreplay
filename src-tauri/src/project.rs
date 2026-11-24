@@ -150,6 +150,8 @@ pub struct RenderSettings {
     pub priority: EncodingPriority,
     pub bitrate_kbps: u32,
     pub resolution: RenderResolution,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub frame_interpolation: bool,
 }
 
 impl Default for RenderSettings {
@@ -159,6 +161,7 @@ impl Default for RenderSettings {
             priority: EncodingPriority::Speed,
             bitrate_kbps: 10_000,
             resolution: RenderResolution::default(),
+            frame_interpolation: false,
         }
     }
 }
@@ -173,6 +176,8 @@ struct StoredRenderSettings {
     bitrate_kbps: u32,
     #[serde(default)]
     resolution: RenderResolution,
+    #[serde(default)]
+    frame_interpolation: bool,
 }
 
 fn default_bitrate_kbps() -> u32 {
@@ -197,6 +202,7 @@ impl From<StoredRenderSettings> for RenderSettings {
                 bitrate => bitrate,
             },
             resolution: stored.resolution,
+            frame_interpolation: stored.frame_interpolation,
         }
     }
 }
@@ -1921,6 +1927,7 @@ mod tests {
             priority: EncodingPriority::Quality,
             bitrate_kbps: 12_000,
             resolution: RenderResolution::Qhd2k,
+            frame_interpolation: true,
         };
         edited.clips[0].end = 20.0;
         edited.merge_saved_edits(&base, &saved).unwrap();

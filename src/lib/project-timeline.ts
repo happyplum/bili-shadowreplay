@@ -34,6 +34,7 @@ import type {
 // it by whole frames, and export finds their segments rendered before.
 
 export const TIMELINE_VERSION = 1;
+export const MAX_FPS = 60;
 export const MIN_CLIP_DURATION = 0.1;
 export const MIN_SUBTITLE_DURATION = 0.1;
 export const MIN_OVERLAY_DURATION = 0.1;
@@ -102,6 +103,7 @@ export function normalizeRenderSettings(value?: Partial<RenderSettings> & { qual
       : value?.bitrate_kbps ?? defaults.bitrate_kbps,
     resolution: value?.resolution && Object.keys(RENDER_PRESETS).includes(value.resolution)
       ? value.resolution : defaults.resolution,
+    ...(value?.frame_interpolation === true ? { frame_interpolation: true } : {}),
   };
 }
 
@@ -292,6 +294,11 @@ export function idsAt<T extends { start: number; end: number }>(
     if (time >= item.start && time < item.end) key += (key ? "\n" : "") + id(item);
   }
   return key;
+}
+
+/** Burned subtitles use the output picture grid; interpolation never changes the editor's base grid. */
+export function exportSubtitleFps(timeline: ProjectTimeline, baseFps: number): number {
+  return timeline.render_settings?.frame_interpolation ? MAX_FPS : baseFps;
 }
 
 /**

@@ -2414,7 +2414,7 @@
             <span></span>
           </span>
         </label>
-        <RenderSettingsFields bind:value={exporter.settings} disabled={exporter.preparing} />
+        <RenderSettingsFields bind:value={exporter.settings} disabled={exporter.preparing} showFrameInterpolation />
         <p class="ui-hint">这些设置也用于此切片的投稿。</p>
       </div>
       <div class="ui-modal-footer">

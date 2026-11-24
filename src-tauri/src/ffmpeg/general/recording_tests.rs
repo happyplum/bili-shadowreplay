@@ -98,6 +98,7 @@ fn settings() -> RenderSettings {
         priority: EncodingPriority::Quality,
         bitrate_kbps: 1000,
         resolution: RenderResolution::Original,
+        frame_interpolation: false,
     }
 }
 

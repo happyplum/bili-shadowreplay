@@ -32,7 +32,7 @@
     type ProjectItem,
     type UploadItem,
   } from "../../interface";
-  import { defaultRenderSettings, frameRateQuery, parseTimeline } from "../../project-timeline";
+  import { defaultRenderSettings, exportSubtitleFps, frameRateQuery, parseTimeline } from "../../project-timeline";
   import { activeTasks, announceTask, openTaskCenter, settleTask } from "../../stores/tasks";
   import {
     createUploadStatusLabel,
@@ -283,7 +283,7 @@
         const fps = timeline.clips.length
           ? await invoke<number>("get_project_frame_rate", frameRateQuery(timeline))
           : 0;
-        subtitleAss = projectSubtitleAss(project, fps);
+        subtitleAss = projectSubtitleAss(project, exportSubtitleFps(timeline, fps));
         try {
           overlays = await renderOverlayImages(timeline, stickerRefUrl);
         } catch (error) {
@@ -507,6 +507,7 @@
                   bind:value={renderSettings}
                   disabled={!editable || busy}
                   layout="rows"
+                  showFrameInterpolation={upload.source === "project"}
                 />
                 <p class="ui-hint">{upload.source === "project" ? "与此切片的导出设置同步。" : "投稿压制弹幕时使用这些设置。"}</p>
               </div>

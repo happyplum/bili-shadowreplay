@@ -10,9 +10,10 @@
     onChange?: () => void;
     layout?: "stacked" | "columns" | "rows";
     showHint?: boolean;
+    showFrameInterpolation?: boolean;
   }
 
-  let { value = $bindable(defaultRenderSettings()), disabled = false, streamCopy = false, originalResolutionSource = "first", onChange, layout = "stacked", showHint = true }: Props = $props();
+  let { value = $bindable(defaultRenderSettings()), disabled = false, streamCopy = false, originalResolutionSource = "first", onChange, layout = "stacked", showHint = true, showFrameInterpolation = false }: Props = $props();
   const bitrates = [2000, 4000, 6000, 8000, 10000, 12000, 16000, 20000, 30000, 50000];
   let labelClass = $derived(layout === "rows"
     ? "grid grid-cols-[minmax(5rem,1fr)_minmax(0,min(55%,24rem))] items-center gap-4"
@@ -67,6 +68,18 @@
       {/if}
     </select>
   </label>
+  {#if showFrameInterpolation && !streamCopy}
+    <label class="flex items-start justify-between gap-3 sm:col-span-2">
+      <span class="min-w-0">
+        <span class="block text-[12px] font-medium text-fg">补帧至 60 fps</span>
+        <span class="ui-hint block">开启后渲染耗时更长；主轨中低于 60 fps 的片段将补帧。</span>
+      </span>
+      <span class="ui-switch mt-0.5">
+        <input type="checkbox" aria-label="补帧至 60 fps" bind:checked={value.frame_interpolation} />
+        <span></span>
+      </span>
+    </label>
+  {/if}
   {#if showHint}
     <p class="ui-hint sm:col-span-2">
       {#if streamCopy}

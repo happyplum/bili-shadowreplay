@@ -68,6 +68,7 @@ export async function loadProjectEditorExport(overrides = {}) {
     get_static_url: async (base, path) => `/${base}/${path}`,
     generateEventId: () => "export-1",
     save: async () => "/export.mp4",
+    subtitleFps: [],
     announced: [],
     opened: [],
     settled: [],
@@ -77,7 +78,13 @@ export async function loadProjectEditorExport(overrides = {}) {
   };
   const timeline = await loadLibModule("project-timeline");
   const api = await loadSvelteTsModule("components/project/project-editor-export", {
-    "../../project-timeline": moduleBinding(timeline),
+    "../../project-timeline": moduleBinding({
+      ...timeline,
+      projectCues: (value, fps) => {
+        control.subtitleFps.push(fps);
+        return timeline.projectCues(value, fps);
+      },
+    }),
     "../../subtitle-ass": moduleBinding(await loadLibModule("subtitle-ass")),
     "../../task-progress": moduleBinding(await loadLibModule("task-progress")),
     "../../invoker": invokerModule(control),

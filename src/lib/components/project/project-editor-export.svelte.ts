@@ -4,6 +4,7 @@ import { generateEventId, type ExportStarted, type OverlayImage, type RenderReso
 import { get_static_url, invoke, TAURI_ENV } from "../../invoker";
 import {
   defaultRenderSettings,
+  exportSubtitleFps,
   frameRateQuery,
   projectCues,
   visibleSubtitles,
@@ -121,7 +122,8 @@ export class ProjectExport {
     return this.settings.codec !== before.codec ||
       this.settings.priority !== before.priority ||
       this.settings.bitrate_kbps !== before.bitrate_kbps ||
-      this.settings.resolution !== before.resolution;
+      this.settings.resolution !== before.resolution ||
+      Boolean(this.settings.frame_interpolation) !== Boolean(before.frame_interpolation);
   }
 
   /** Write the timeline to a file the user picks, or download it on the web. */
@@ -184,7 +186,7 @@ export class ProjectExport {
         console.warn("Failed to load the project's frame rate:", error);
       }
     }
-    const exportedAss = buildSubtitleAss(projectCues(exported, fps), this.options.getSubtitleStyle());
+    const exportedAss = buildSubtitleAss(projectCues(exported, exportSubtitleFps(exported, fps)), this.options.getSubtitleStyle());
     const eventId = generateEventId();
     this.exporting = eventId;
     try {

@@ -2757,6 +2757,7 @@ mod queued_subtitle_tests {
             priority: EncodingPriority::Quality,
             bitrate_kbps: 16_000,
             resolution: crate::project::RenderResolution::Original,
+            frame_interpolation: false,
         };
         update_auto_generate(state.clone(), true, true, Some(selected.clone()))
             .await

@@ -164,6 +164,30 @@ for (const [field, value] of [
   });
 }
 
+test("changing only interpolation persists all settings and exports cues at 60 fps", async () => {
+  const f = await fixture();
+  await f.state.openSettings();
+  assert.deepEqual(plain(f.state.settings), defaults());
+  f.state.settings.frame_interpolation = true;
+  await f.state.confirm();
+  assert.deepEqual(f.patches, [{ id: 1, danmu: null, renderSettings: { ...defaults(), frame_interpolation: true } }]);
+  assert.deepEqual(f.exports[0].timeline.render_settings, f.patches[0].renderSettings);
+  assert.deepEqual(f.control.subtitleFps, [60]);
+  assert.equal(f.frameRate ?? 30, 30);
+  assert.deepEqual(f.alerts, []);
+});
+
+test("turning interpolation off persists the complete encoding selection", async () => {
+  const f = await fixture();
+  f.saved.render_settings = { ...defaults(), frame_interpolation: true };
+  await f.state.openSettings();
+  f.state.settings.frame_interpolation = false;
+  await f.state.confirm();
+  assert.deepEqual(f.patches, [{ id: 1, danmu: null, renderSettings: { ...defaults(), frame_interpolation: false } }]);
+  assert.deepEqual(f.exports[0].timeline.render_settings, { ...defaults(), frame_interpolation: false });
+  assert.deepEqual(f.alerts, []);
+});
+
 test("cancelling the file picker persists nothing and keeps the export dialog editable", async () => {
   const f = await fixture({ pick: async () => null });
   await f.state.openSettings();
@@ -182,11 +206,13 @@ test("cancelling the file picker persists nothing and keeps the export dialog ed
 
 test("options restored to their opening values do not overwrite remote updates", async () => {
   const f = await fixture();
+  f.saved.render_settings = { ...defaults(), frame_interpolation: false };
   await f.state.openSettings();
   f.state.danmu = true;
   f.state.settings = { ...defaults(), priority: "quality" };
   f.state.danmu = false;
   f.state.settings = defaults();
+  // Explicit false and an absent key are the same untouched off state.
   f.saved.danmu = true;
   f.saved.render_settings = { ...defaults(), codec: "h264", bitrate_kbps: 4000 };
   await f.state.confirm();

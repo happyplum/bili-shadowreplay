@@ -1,3 +1,5 @@
+mod interpolation;
+
 use std::sync::{Arc, Mutex};
 use std::time::UNIX_EPOCH;
 
@@ -50,7 +52,8 @@ fn portrait_and_square_canvases_fit_the_entire_main_picture() {
     let segment = one_segment(&[2.5], 30.0);
     for resolution in [RenderResolution::Portrait, RenderResolution::Square] {
         let canvas = resolution.dimensions(1920, 1080);
-        let filter = concat_filter_for_canvas(&[clip(false, 30.0)], &segment, 30.0, "outa", canvas);
+        let filter =
+            concat_filter_for_canvas(&[clip(false, 30.0)], &segment, 30.0, "outa", canvas, false);
         let size = format!("{}:{}", canvas.0, canvas.1);
         assert!(filter.contains(&format!(
                 "scale={size}:force_original_aspect_ratio=decrease,pad={size}:(ow-iw)/2:(oh-ih)/2,setsar=1"
@@ -306,6 +309,7 @@ fn a_part_cut_within_a_clip_goes_on_in_project_time() {
             parts: vec![crate::ffmpeg::project_plan::Part {
                 clip: 0,
                 skip: 4.6,
+                video_skip: 4.6,
                 frames: 30,
                 samples: 48000,
             }],

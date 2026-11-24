@@ -96,6 +96,16 @@ test("stream copy locks the displayed resolution without losing the encoding cho
   assert.doesNotMatch(encoded, /<fieldset[^>]* disabled[\s=>]/);
 });
 
+test("frame interpolation is an accessible opt-in hidden from generic and stream-copy forms", () => {
+  const value = { codec: "h264", priority: "quality", bitrate_kbps: 16000, resolution: "2k", frame_interpolation: true };
+  const project = render(component.namespace.default, { props: { value, showFrameInterpolation: true } }).body;
+  assert.match(project, /<input type="checkbox" aria-label="补帧至 60 fps"[^>]*checked/);
+  const generic = render(component.namespace.default, { props: { value } }).body;
+  assert.doesNotMatch(generic, /aria-label="补帧至 60 fps"/);
+  const passthrough = render(component.namespace.default, { props: { value, showFrameInterpolation: true, streamCopy: true } }).body;
+  assert.doesNotMatch(passthrough, /aria-label="补帧至 60 fps"/);
+});
+
 test("whole recordings describe the largest original canvas without changing editor guidance", () => {
   const body = render(component.namespace.default, { props: { originalResolutionSource: "largest" } }).body;
   assert.match(body, /按像素面积最大的片段尺寸输出/);

@@ -47,6 +47,9 @@ pub struct Part {
     pub clip: usize,
     /// Seconds into the clip where the part starts.
     pub skip: f64,
+    /// Offset of the first rendered picture. Sound keeps `skip` when an
+    /// internal split falls between two ticks of a different output grid.
+    pub video_skip: f64,
     pub frames: u64,
     pub samples: u64,
 }
@@ -132,6 +135,7 @@ pub fn plan_segments(clips: &[PlanClip], fps: f64, limits: SegmentLimits) -> Vec
             segment.parts.push(Part {
                 clip: index,
                 skip,
+                video_skip: skip,
                 frames: to - from,
                 samples,
             });

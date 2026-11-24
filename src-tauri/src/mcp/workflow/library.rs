@@ -329,6 +329,7 @@ fn render_settings(args: &Value) -> Result<RenderSettings, String> {
         priority: argument(settings, "priority")?,
         bitrate_kbps: argument(settings, "bitrate_kbps")?,
         resolution: optional(settings, "resolution")?.unwrap_or_default(),
+        ..Default::default()
     };
     settings.validate()?;
     Ok(settings)

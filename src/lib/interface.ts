@@ -314,6 +314,8 @@ export interface RenderSettings {
   bitrate_kbps: number;
   /** Presets use fixed canvases; original preserves source dimensions. */
   resolution: RenderResolution;
+  /** Interpolate lower-frame-rate main clips to 60 fps for project output; absent is off. */
+  frame_interpolation?: boolean;
 }
 
 export interface ProjectTimeline {
