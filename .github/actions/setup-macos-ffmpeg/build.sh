@@ -8,7 +8,7 @@ minimum=$(node -p "JSON.parse(require('fs').readFileSync('src-tauri/tauri.macos.
 codec_cflags=""
 codec_ldflags=""
 codec_pkg_config=""
-for formula in lame opus x264 x265; do
+for formula in lame opus x264 x265 dav1d; do
   dependency=$(brew --prefix "$formula")
   codec_cflags="$codec_cflags -I$dependency/include"
   codec_ldflags="$codec_ldflags -L$dependency/lib"
@@ -35,6 +35,7 @@ export MACOSX_DEPLOYMENT_TARGET="$minimum"
   --disable-static --enable-shared \
   --enable-gpl --enable-version3 \
   --enable-libmp3lame --enable-libopus --enable-libx264 --enable-libx265 \
+  --enable-libdav1d \
   --enable-securetransport --enable-zlib \
   --enable-vulkan --enable-videotoolbox --enable-audiotoolbox \
   --extra-cflags="-mmacosx-version-min=$minimum -I$(brew --prefix vulkan-headers)/include$codec_cflags" \

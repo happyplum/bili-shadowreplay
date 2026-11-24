@@ -16,7 +16,7 @@ runs:
         packages: >-
           build-essential pkg-config nasm clang libass-dev libfontconfig1-dev
           libfreetype-dev libharfbuzz-dev libmp3lame-dev libopus-dev libx264-dev
-          libx265-dev libssl-dev zlib1g-dev ${{ inputs.packages }}
+          libx265-dev libdav1d-dev libssl-dev zlib1g-dev ${{ inputs.packages }}
 
     - id: platform
       shell: bash
@@ -53,6 +53,8 @@ runs:
           test "$(pkg-config --variable=prefix "$library")" = "$RUNNER_TEMP/ffmpeg-sdk"
           pkg-config --modversion "$library"
         done
+        ffmpeg -hide_banner -decoders > "$RUNNER_TEMP/ffmpeg-decoders.txt"
+        grep -w libdav1d "$RUNNER_TEMP/ffmpeg-decoders.txt"
 
     - uses: actions/cache/save@v4
       if: steps.cache.outputs.cache-hit != 'true' && github.ref == 'refs/heads/main'

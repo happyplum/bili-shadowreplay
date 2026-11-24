@@ -8,8 +8,8 @@ runs:
       id: dependencies
       shell: bash
       run: |
-        brew install pkg-config nasm lame opus x264 x265 vulkan-headers molten-vk
-        identity=$(brew list --versions lame opus x264 x265 vulkan-headers | shasum -a 256 | cut -d ' ' -f 1)
+        brew install pkg-config nasm lame opus x264 x265 dav1d vulkan-headers molten-vk
+        identity=$(brew list --versions lame opus x264 x265 dav1d vulkan-headers | shasum -a 256 | cut -d ' ' -f 1)
         echo "identity=$identity" >> "$GITHUB_OUTPUT"
 
     - id: cache
@@ -46,6 +46,8 @@ runs:
           grep -w "$encoder" "$RUNNER_TEMP/ffmpeg-encoders.txt"
         done
         ffmpeg -hide_banner -hwaccels | grep -w vulkan
+        ffmpeg -hide_banner -decoders > "$RUNNER_TEMP/ffmpeg-decoders.txt"
+        grep -w libdav1d "$RUNNER_TEMP/ffmpeg-decoders.txt"
 
     - name: Check deployment baseline before compiling the application
       shell: bash

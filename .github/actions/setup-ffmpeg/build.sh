@@ -24,6 +24,7 @@ cd "$source_dir"
   --enable-gpl --enable-version3 \
   --enable-libass --enable-libfontconfig --enable-libfreetype --enable-libharfbuzz \
   --enable-libmp3lame --enable-libopus --enable-libx264 --enable-libx265 \
+  --enable-libdav1d \
   --enable-openssl --enable-zlib
 make -j"$(nproc)"
 make install

@@ -163,3 +163,81 @@ async fn parallel_video_decode_drains_high_resolution_tail_with_bounded_pending_
         .all(|p| p[0].pts < p[1].pts));
     assert_clean(directory.path());
 }
+
+fn av1_fixture() -> std::path::PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/video/av1-aac.mp4")
+}
+
+fn reencode_av1(output: &Path, seek: Option<f64>, duration: Option<f64>) -> MediaPlan {
+    let mut request = plan(
+        &av1_fixture(),
+        output,
+        StreamMode::Video(VideoEncodeOptions {
+            threads: Some(1),
+            options: [("preset".into(), "ultrafast".into())].into(),
+            ..Default::default()
+        }),
+        StreamMode::Copy,
+    );
+    request.outputs[0].seek = seek;
+    request.outputs[0].duration = duration;
+    request
+}
+
+fn stream_of(movie: &Movie, kind: media::Type) -> &Stream {
+    movie.streams.iter().find(|item| item.kind == kind).unwrap()
+}
+
+fn assert_copied_aac(actual: &Stream, expected: &[CodedPacket]) {
+    assert_eq!(actual.codec, ffmpeg::codec::Id::AAC);
+    assert_eq!(actual.audio, (44_100, 1));
+    assert_eq!(actual.packets.len(), expected.len());
+    for (index, (actual, expected)) in actual.packets.iter().zip(expected).enumerate() {
+        assert_eq!(actual.payload, expected.payload, "audio packet {index}");
+    }
+}
+
+#[tokio::test]
+async fn software_av1_reencode_emits_every_picture_and_copies_audio() {
+    let directory = tempfile::tempdir().unwrap();
+    let output = directory.path().join("full.mp4");
+    let result = execute_media_plan(reencode_av1(&output, None, None), None)
+        .await
+        .unwrap();
+    assert_eq!(result.video_frames, 48);
+    let encoded = snapshot(&output);
+    let video = stream_of(&encoded, media::Type::Video);
+    assert_eq!(
+        (video.codec, video.size, video.packets.len()),
+        (ffmpeg::codec::Id::H264, (320, 180), 48)
+    );
+    let source = snapshot(&av1_fixture());
+    assert_copied_aac(
+        stream_of(&encoded, media::Type::Audio),
+        &stream_of(&source, media::Type::Audio).packets,
+    );
+    assert_clean(directory.path());
+}
+
+#[tokio::test]
+async fn software_av1_reencode_trims_one_second_of_picture_and_audio() {
+    let directory = tempfile::tempdir().unwrap();
+    let output = directory.path().join("trimmed.mp4");
+    let result = execute_media_plan(reencode_av1(&output, Some(0.5), Some(1.0)), None)
+        .await
+        .unwrap();
+    assert_eq!(result.video_frames, 24);
+    let encoded = snapshot(&output);
+    let video = stream_of(&encoded, media::Type::Video);
+    assert_eq!(
+        (video.codec, video.size, video.packets.len()),
+        (ffmpeg::codec::Id::H264, (320, 180), 24)
+    );
+    let source = snapshot(&av1_fixture());
+    // AAC packets whose DTS, in microseconds, lies in [0.5s, 1.5s).
+    assert_copied_aac(
+        stream_of(&encoded, media::Type::Audio),
+        &stream_of(&source, media::Type::Audio).packets[23..66],
+    );
+    assert_clean(directory.path());
+}
