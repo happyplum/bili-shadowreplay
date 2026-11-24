@@ -5,7 +5,7 @@ title: "FFmpeg 配置"
 
 FFmpeg 是支持多种音视频格式的开源工具。BSR 通过 `ffmpeg-next` 直接链接它的共享库：`libavformat`、`libavcodec`、`libavutil`、`libswresample` 和 `libavfilter`。正常运行不会启动 `ffmpeg`、`ffprobe` 或 `ffplay` 进程；部分开发回归测试可用与 SDK 匹配的 CLI 作独立对照。
 
-这些库用于探测媒体元数据、音频时间信息和 HLS 分片。音频处理包括计算波形、提取转写用的完整 WAV、30 秒 WAV 分块或指定范围的 WAV，以及 PowerLive 的 Opus 编码、编辑器预览 FLAC 分块、音频库导入和 MP3 导出。视频处理包括生成缩略图、提帧、FLV 到 HLS 的录制、单输入转封装、素材转码，以及复制或编码裁剪。跨输入滤镜拼接、项目合成、SRT 字幕与弹幕画面合成使用共享的原生滤镜图和编码管线。
+这些库用于探测媒体元数据、音频时间信息和 HLS 分片。音频处理包括计算波形、提取转写用的完整 WAV、30 秒 WAV 分块或指定范围的 WAV，以及 PowerLive 的 Opus 编码、编辑器预览 FLAC 分块、音频库导入和 MP3 导出。视频处理包括生成缩略图、提帧、FLV 到 HLS 的录制、单输入转封装、素材转码，以及复制或编码裁剪。跨输入滤镜拼接、项目合成、SRT 字幕与弹幕画面合成使用共享的原生滤镜图和编码管线；项目导出可选的运动补帧（把低于 60 fps 的主轨片段插值到 60 fps，`minterpolate` 运动估计滤镜）同样跑在这条管线上。
 
 范围 WAV 提取保留原 `-ss ... -i ... -t ...` 的时间行为，包括 AAC 预滚、容器起点、采样率变化及末帧边界。输出固定为 16 kHz 单声道 PCM；由于沿用 CLI 的逐帧截止规则，样本数不保证恰好等于请求秒数乘以采样率。
 
@@ -22,6 +22,8 @@ PowerLive 上传音频使用 128 kbps VBR，保留源声道布局，采样率由
 FLV 直播录制直接复制音视频包到 event HLS，保留请求头、User-Agent、读取超时、四秒目标分片和已有列表追加行为，忽略字幕流。关闭录制开关会中断网络读取并完成最后一个分片，再关闭播放列表；任务取消则中断输入／输出。录制器在结束时补报最后分片的时长和大小，避免快速结束或尾段未进入定时进度更新。
 
 单输入视频操作使用结构化媒体计划。复制裁剪保留关键帧预滚；编码裁剪区分输入定位与输出裁剪，保留帧率同步、旋转、颜色、SAR、负时间戳和编码器延迟。音视频及字幕编码包逐个进入封装器；临时输出在文件尾和关闭成功后原子发布，最后才报告完成。MKV 沿用容器默认 ASS 字幕编码，MP4 沿用自动字幕选轨规则；字幕事件保留旧 CLI 的定位和时长行为，不会按音视频滤镜的规则重新截断事件。
+
+需要解码 AV1 素材时，原生媒体管线可用 `libdav1d` 进行软件解码。Windows 的固定 Gyan SDK 已自带该解码器，Linux 和 macOS 的发布 SDK 在构建时显式启用它。切片导出仍只提供 H.264 或 HEVC 编码，不提供 AV1 编码选项。
 
 兼容完整片段的无损拼接和无转场合并使用原生 concat demuxer，保留时长提示、H.264 参数集转换和 MPEG-TS 默认封装延迟。临时列表由工作线程保留至输入关闭，任务取消后也会清理；不兼容片段、时间轴范围片段与转场也已迁移到共享原生滤镜图，逐输入解码以保留 AAC 预滚和 edit list 行为，支持缺失音轨补静音以及 xfade／acrossfade。
 
@@ -49,6 +51,10 @@ Windows、macOS 和 Linux 桌面安装包携带原生媒体处理所需的动态
 
 Windows 安装包中的 FFmpeg 资源为原生媒体运行 DLL；不再捆绑 `ffmpeg.exe`、`ffprobe.exe` 或 `ffplay.exe`，也无需用户另行安装。
 
+### 切片导出的硬件加速
+
+选择「速度优先」时，程序先探测所选格式的 Vulkan Video 编码器。如果 Vulkan Video 编码失败，但 Vulkan 合成和 AMD AMF 编码都可用，则保留 GPU 合成，经内存中转后交给 AMF 编码。若 Vulkan 合成也不可用，则改用 CPU 合成，仍可使用通过探测的 AMF 等硬件编码器；没有可用的硬件编码器时才用软件编码。选择「画质优先」会直接使用 CPU 合成，编码器仍按既有策略选择。
+
 
 ## 从源码构建
 
@@ -56,7 +62,7 @@ Windows 安装包中的 FFmpeg 资源为原生媒体运行 DLL；不再捆绑 `f
 
 可选 CLI 对照测试需另将同一个 SDK 的 `ffmpeg` 和 `ffprobe` 放到 `PATH`；基于已存 fixture 的原生测试无需可执行文件。
 
-所链接的 SDK 还必须启用 `libopus`、`libmp3lame`、`libx264`、`libx265`、AAC、FLAC、PCM S16、MJPEG、PNG 和所需字幕编码器，以及 Ogg/Opus、MP3、WAV、FLAC、M4A muxer。系统 `ffmpeg` 可执行文件具备这些能力，不代表另一个自定义 SDK 也已启用；原生实现缺少组件时会返回错误。
+所链接的 SDK 还必须启用 `libopus`、`libmp3lame`、`libx264`、`libx265`、AAC、FLAC、PCM S16、MJPEG、PNG 和所需字幕编码器，以及 Ogg/Opus、MP3、WAV、FLAC、M4A muxer。自定义 SDK 应为 AV1 软件解码启用 `libdav1d`，并保留项目补帧使用的 `minterpolate` 滤镜。系统 `ffmpeg` 可执行文件具备这些能力，不代表另一个自定义 SDK 也已启用；原生实现缺少组件时会返回错误。
 
 ### macOS
 
