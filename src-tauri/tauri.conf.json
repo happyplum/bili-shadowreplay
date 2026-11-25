@@ -10,6 +10,8 @@
     "resources": {
       "silero_vad.onnx": "silero_vad.onnx",
       "licenses/MoltenVK-LICENSE": "licenses/MoltenVK-LICENSE",
+      "licenses/AOM-LICENSE": "licenses/AOM-LICENSE",
+      "licenses/AOM-PATENTS": "licenses/AOM-PATENTS",
       "crates/native-overlay/assets/EMOJI-OFL.txt": "licenses/Noto-Emoji-OFL.txt",
       "crates/native-overlay/assets/UNICODE-LICENSE.txt": "licenses/Unicode.txt"
     },

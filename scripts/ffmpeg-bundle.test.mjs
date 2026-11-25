@@ -61,7 +61,7 @@ int main(void) {
         // A hardened executable doesn't honor DYLD_PRINT_LIBRARIES.
         for (uint32_t i = 0; i < _dyld_image_count(); i++) fprintf(stderr, "%s\n", _dyld_get_image_name(i));
     }
-    const char *encoders[] = { "libopus", "libmp3lame", "libx264", "libx265", "aac", "flac", "pcm_s16le", "mjpeg", "png", "ass", "mov_text" };
+    const char *encoders[] = { "libopus", "libmp3lame", "libx264", "libx265", "libaom-av1", "aac", "flac", "pcm_s16le", "mjpeg", "png", "ass", "mov_text" };
     const char *muxers[] = { "opus", "mp3", "wav", "flac", "ipod", "mp4", "mpegts", "hls", "matroska" };
     // Subtitle and danmaku burn-in use Skia, not FFmpeg's optional libass filter.
     const char *filters[] = { "overlay", "concat", "xfade", "acrossfade", "amix", "scale", "pad", "aresample", "color", "anullsrc" };

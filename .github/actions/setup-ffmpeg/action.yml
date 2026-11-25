@@ -16,17 +16,28 @@ runs:
         packages: >-
           build-essential pkg-config nasm clang libass-dev libfontconfig1-dev
           libfreetype-dev libharfbuzz-dev libmp3lame-dev libopus-dev libx264-dev
-          libx265-dev libdav1d-dev libssl-dev zlib1g-dev ${{ inputs.packages }}
+          libx265-dev libdav1d-dev libaom-dev libssl-dev zlib1g-dev ${{ inputs.packages }}
 
     - id: platform
       shell: bash
       run: echo "image=$ImageOS" >> "$GITHUB_OUTPUT"
 
+    - id: codecs
+      shell: bash
+      run: |
+        # Package versions, not just names. A libaom security update must
+        # rebuild the SDK even when these action files are unchanged.
+        identity=$(dpkg-query -W -f '${Package}=${Version}\n' \
+          libaom-dev libass-dev libdav1d-dev libfontconfig1-dev libfreetype-dev \
+          libharfbuzz-dev libmp3lame-dev libopus-dev libssl-dev libx264-dev \
+          libx265-dev zlib1g-dev | sort | sha256sum | cut -d ' ' -f 1)
+        echo "identity=$identity" >> "$GITHUB_OUTPUT"
+
     - id: cache
       uses: actions/cache/restore@v4
       with:
         path: ${{ runner.temp }}/ffmpeg-sdk
-        key: ffmpeg-${{ steps.platform.outputs.image }}-${{ runner.arch }}-${{ hashFiles('.github/actions/setup-ffmpeg/**') }}
+        key: ffmpeg-${{ steps.platform.outputs.image }}-${{ runner.arch }}-${{ steps.codecs.outputs.identity }}-${{ hashFiles('.github/actions/setup-ffmpeg/**') }}
 
     - name: Build FFmpeg
       if: steps.cache.outputs.cache-hit != 'true'
@@ -55,6 +66,13 @@ runs:
         done
         ffmpeg -hide_banner -decoders > "$RUNNER_TEMP/ffmpeg-decoders.txt"
         grep -w libdav1d "$RUNNER_TEMP/ffmpeg-decoders.txt"
+        # libaom supplies the CPU encoder only. libdav1d stays the AV1 decoder.
+        if grep -w libaom-av1 "$RUNNER_TEMP/ffmpeg-decoders.txt"; then
+          echo "Unexpected libaom AV1 decoder; the decoder should be libdav1d"
+          exit 1
+        fi
+        ffmpeg -hide_banner -encoders > "$RUNNER_TEMP/ffmpeg-encoders.txt"
+        grep -w libaom-av1 "$RUNNER_TEMP/ffmpeg-encoders.txt"
 
     - uses: actions/cache/save@v4
       if: steps.cache.outputs.cache-hit != 'true' && github.ref == 'refs/heads/main'
