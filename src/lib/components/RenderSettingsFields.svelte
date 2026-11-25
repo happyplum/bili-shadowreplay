@@ -16,6 +16,8 @@
   let { value = $bindable(defaultRenderSettings()), disabled = false, streamCopy = false, originalResolutionSource = "first", onChange, layout = "stacked", showHint = true, showFrameInterpolation = false }: Props = $props();
   const componentId = $props.id();
   const interpolationHintId = `${componentId}-interpolation-hint`;
+  const av1HintId = `${componentId}-av1-hint`;
+  let showAv1Hint = $derived(value.codec === "av1" && !streamCopy);
   const bitrates = [2000, 4000, 6000, 8000, 10000, 12000, 16000, 20000, 30000, 50000];
   let labelClass = $derived(layout === "rows"
     ? "grid grid-cols-[minmax(5rem,1fr)_minmax(0,min(55%,24rem))] items-center gap-4"
@@ -47,9 +49,10 @@
   </label>
   <label class={labelClass}>
     <span class={captionClass}>编码格式</span>
-    <select class="ui-input w-full" aria-label="编码格式" bind:value={value.codec}>
+    <select class="ui-input w-full" aria-label="编码格式" aria-describedby={showAv1Hint ? av1HintId : undefined} bind:value={value.codec}>
       <option value="h264">H.264 (AVC)</option>
       <option value="hevc">H.265 (HEVC)</option>
+      <option value="av1">AV1</option>
     </select>
   </label>
   <label class={labelClass}>
@@ -70,6 +73,12 @@
       {/if}
     </select>
   </label>
+  {#if showAv1Hint}
+    <p id={av1HintId} class="text-xs leading-relaxed text-fg-secondary sm:col-span-2">
+      <span class="block">速度优先：NVIDIA NVENC → AMD AMF → CPU。</span>
+      <span class="block">硬编不可用才回退。画质优先直接用 CPU。</span>
+    </p>
+  {/if}
   {#if showFrameInterpolation && !streamCopy}
     <label class="flex items-start justify-between gap-3 sm:col-span-2">
       <span class="min-w-0">

@@ -167,6 +167,12 @@ jobs:
         env:
           RUST_BACKTRACE: 1
 
+      - name: Run native AV1 export regressions against the release SDK
+        working-directory: src-tauri
+        run: cargo test --package bili-shadowreplay --no-default-features --features headless --locked explicit_av1
+        env:
+          RUST_BACKTRACE: 1
+
       # Reuse this job's native SDK, Skia build and Cargo targets. The runner's
       # Google Chrome can decode H.264/AAC; Playwright needs its own video helper.
       - uses: actions/setup-node@v6

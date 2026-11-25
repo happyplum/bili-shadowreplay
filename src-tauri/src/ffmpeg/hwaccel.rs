@@ -16,6 +16,8 @@ const TARGET_ENCODERS: [&str; 14] = [
     "hevc_vaapi",
     "hevc_v4l2m2m",
 ];
+const AV1_HARDWARE_ENCODERS: [&str; 2] = ["av1_nvenc", "av1_amf"];
+const AV1_SOFTWARE_ENCODER: &str = "libaom-av1";
 
 #[cfg(test)]
 pub const H264_SCALE_PAD_FILTER: &str =
@@ -160,7 +162,10 @@ pub fn vaapi_filter_suffix() -> &'static str {
 pub fn output_format_filter(encoder: &str) -> &'static str {
     if is_vaapi_encoder(encoder) {
         vaapi_filter_suffix()
-    } else if TARGET_ENCODERS.contains(&encoder) || is_vulkan_encoder(encoder) {
+    } else if TARGET_ENCODERS.contains(&encoder)
+        || AV1_HARDWARE_ENCODERS.contains(&encoder)
+        || is_vulkan_encoder(encoder)
+    {
         "format=nv12"
     } else {
         "format=yuv420p"
@@ -249,6 +254,9 @@ pub fn project_quality_args(
     use crate::project::EncodingPriority;
     let quality = settings.priority == EncodingPriority::Quality;
     let options: &[&str] = match encoder {
+        "av1_nvenc" => &["-preset", "p1", "-rc", "vbr"],
+        "av1_amf" => &["-quality", "speed", "-rc", "vbr_peak"],
+        AV1_SOFTWARE_ENCODER => &["-cpu-used", if quality { "4" } else { "6" }, "-row-mt", "1"],
         "h264_vulkan" | "hevc_vulkan" => &["-rc_mode", "vbr", "-async_depth", "3"],
         "h264_nvenc" | "hevc_nvenc" => {
             &["-preset", if quality { "p7" } else { "p1" }, "-rc", "vbr"]
@@ -285,6 +293,10 @@ pub async fn get_render_pipeline(settings: &crate::project::RenderSettings) -> R
     use crate::project::{EncodingPriority, VideoCodec};
     static CACHES: [tokio::sync::OnceCell<RenderPipeline>; 4] =
         [const { tokio::sync::OnceCell::const_new() }; 4];
+    if settings.codec == VideoCodec::Av1 {
+        // AV1 hardware encoders consume software NV12, not Vulkan frames.
+        return RenderPipeline::cpu(get_av1_encoder(settings.priority).await);
+    }
     let hevc = settings.codec == VideoCodec::Hevc;
     let index = usize::from(hevc) * 2 + usize::from(settings.priority == EncodingPriority::Quality);
     *CACHES[index]
@@ -316,6 +328,36 @@ pub async fn get_render_pipeline(settings: &crate::project::RenderSettings) -> R
         .await
 }
 
+async fn get_av1_encoder(priority: crate::project::EncodingPriority) -> &'static str {
+    use crate::project::{EncodingPriority, RenderSettings, VideoCodec};
+    static CACHES: [tokio::sync::OnceCell<&'static str>; 2] =
+        [const { tokio::sync::OnceCell::const_new() }; 2];
+    CACHES[usize::from(priority == EncodingPriority::Quality)]
+        .get_or_init(|| async {
+            let mut encoder = AV1_SOFTWARE_ENCODER;
+            if priority == EncodingPriority::Speed {
+                let available = ffmpeg_utils::available_video_encoders();
+                // Encoder usability is cached, so probe with a fixed profile,
+                // not the bitrate of whichever export made it here first.
+                let probe_settings = RenderSettings {
+                    codec: VideoCodec::Av1,
+                    ..RenderSettings::default()
+                };
+                for candidate in AV1_HARDWARE_ENCODERS {
+                    if available.iter().any(|name| name == candidate)
+                        && test_encoder_with_settings(candidate, Some(&probe_settings)).await
+                    {
+                        encoder = candidate;
+                        break;
+                    }
+                }
+            }
+            log::info!("Selected AV1 encoder: priority={priority:?}, encoder={encoder}");
+            encoder
+        })
+        .await
+}
+
 /// CPU composition with the existing hardware/software encoder profiles. This
 /// is selected before starting a plan when its source is outside the GPU's SDR
 /// colour contract, or when GPU initialization is unavailable.
@@ -325,6 +367,9 @@ pub(super) async fn get_cpu_render_encoder(
     use crate::project::{EncodingPriority, VideoCodec};
     static CACHES: [tokio::sync::OnceCell<&'static str>; 4] =
         [const { tokio::sync::OnceCell::const_new() }; 4];
+    if settings.codec == VideoCodec::Av1 {
+        return get_av1_encoder(settings.priority).await;
+    }
     let hevc = settings.codec == VideoCodec::Hevc;
     let index = usize::from(hevc) * 2 + usize::from(settings.priority == EncodingPriority::Quality);
     CACHES[index]
@@ -403,7 +448,7 @@ pub fn native_video_options(
             }
             "-tag:v" => options.tag = Some(value.to_owned()),
             "-preset" | "-crf" | "-cq" | "-rc" | "-rc_mode" | "-quality" | "-prio_speed"
-            | "-rate_control" | "-compression_level" | "-async_depth" => {
+            | "-rate_control" | "-compression_level" | "-async_depth" | "-cpu-used" | "-row-mt" => {
                 options
                     .options
                     .insert(flag[1..].to_owned(), value.to_owned());
@@ -419,6 +464,15 @@ pub fn native_video_options(
             device: Some(device.to_string_lossy().into_owned()),
         });
         options.filter = Some(build_vaapi_filter(filter.unwrap_or_default()));
+    } else if AV1_HARDWARE_ENCODERS.contains(&encoder) || encoder == AV1_SOFTWARE_ENCODER {
+        // Pin the software-frame format for both the native probe and material
+        // encodes. Compositors that supply their own graph already use this format.
+        let format = output_format_filter(encoder);
+        options.filter = Some(match filter {
+            Some(filter) if filter.rsplit(',').next() == Some(format) => filter.to_owned(),
+            Some(filter) if !filter.trim().is_empty() => format!("{filter},{format}"),
+            _ => format.to_owned(),
+        });
     }
     Ok(options)
 }
@@ -617,7 +671,10 @@ mod tests {
 
     #[test]
     fn composited_output_uses_nv12_only_for_hardware_encoders() {
-        for encoder in super::TARGET_ENCODERS {
+        for encoder in super::TARGET_ENCODERS
+            .into_iter()
+            .chain(super::AV1_HARDWARE_ENCODERS)
+        {
             let expected = if super::is_vaapi_encoder(encoder) {
                 "format=nv12,hwupload"
             } else {
@@ -625,8 +682,55 @@ mod tests {
             };
             assert_eq!(super::output_format_filter(encoder), expected, "{encoder}");
         }
-        for encoder in ["libx264", "libx265"] {
+        for encoder in ["libx264", "libx265", "libaom-av1"] {
             assert_eq!(super::output_format_filter(encoder), "format=yuv420p");
+        }
+    }
+
+    #[test]
+    fn explicit_av1_native_profiles_pin_pixel_format_bitrate_and_gop() {
+        use crate::project::{EncodingPriority, RenderSettings, VideoCodec};
+        for (encoder, priority, filter, opts) in [
+            (
+                "av1_nvenc",
+                EncodingPriority::Speed,
+                "format=nv12",
+                [("preset", "p1"), ("rc", "vbr")],
+            ),
+            (
+                "av1_amf",
+                EncodingPriority::Speed,
+                "format=nv12",
+                [("quality", "speed"), ("rc", "vbr_peak")],
+            ),
+            (
+                "libaom-av1",
+                EncodingPriority::Speed,
+                "format=yuv420p",
+                [("cpu-used", "6"), ("row-mt", "1")],
+            ),
+            (
+                "libaom-av1",
+                EncodingPriority::Quality,
+                "format=yuv420p",
+                [("cpu-used", "4"), ("row-mt", "1")],
+            ),
+        ] {
+            let settings = RenderSettings {
+                codec: VideoCodec::Av1,
+                priority,
+                bitrate_kbps: 4_000,
+                ..Default::default()
+            };
+            let options =
+                super::native_video_options(encoder, None, None, Some(&settings)).unwrap();
+            assert_eq!(options.filter.as_deref(), Some(filter));
+            assert_eq!(options.bit_rate, Some(4_000_000));
+            assert_eq!(options.gop, Some(120));
+            assert_eq!(options.options.len(), opts.len());
+            for (name, value) in opts {
+                assert_eq!(options.options.get(name).map(String::as_str), Some(value));
+            }
         }
     }
 

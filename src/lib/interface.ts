@@ -309,7 +309,7 @@ export type RenderResolution = "original" | "4k" | "2k" | "1080p" | "portrait" |
 export type FrameInterpolationEngine = "amd_frc" | "rife_vulkan";
 
 export interface RenderSettings {
-  codec: "h264" | "hevc";
+  codec: "h264" | "hevc" | "av1";
   priority: "quality" | "speed";
   /** Target video bitrate in Kbps, independent of encoding priority. */
   bitrate_kbps: number;

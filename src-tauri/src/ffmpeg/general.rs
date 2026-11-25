@@ -647,9 +647,10 @@ async fn encode_filter_concat(
     ensure_output_folder(output_path)?;
     let video_encoder = hwaccel::material_encoder(settings).await;
     let mut video = hwaccel::native_video_options(video_encoder, None, bitrate, settings)?;
-    // Keep upload in the shared graph so negotiation spans the composition.
-    video.filter = None;
     let video_label = if hwaccel::is_vaapi_encoder(video_encoder) {
+        // Keep VAAPI upload in the shared graph; retain other encoders'
+        // software-frame format filters on the video route.
+        video.filter = None;
         filter_complex.push_str(&format!(
             ";[outv]{}[outv_hw]",
             hwaccel::vaapi_filter_suffix()

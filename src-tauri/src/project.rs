@@ -97,6 +97,7 @@ pub enum VideoCodec {
     #[default]
     Hevc,
     H264,
+    Av1,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -1811,6 +1812,14 @@ mod tests {
         assert_eq!(explicit.priority, EncodingPriority::Speed);
         assert_eq!(explicit.bitrate_kbps, 10_000);
         assert_eq!(explicit.resolution, RenderResolution::Original);
+
+        let av1 = json!({
+            "codec": "av1", "priority": "quality", "bitrate_kbps": 4000, "resolution": "original"
+        });
+        let settings: RenderSettings = serde_json::from_value(av1.clone()).unwrap();
+        assert_eq!(settings.codec, VideoCodec::Av1);
+        assert!(settings.validate().is_ok());
+        assert_eq!(serde_json::to_value(settings).unwrap(), av1);
     }
 
     #[test]

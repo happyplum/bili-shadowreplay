@@ -1,3 +1,4 @@
+mod av1;
 mod interpolation;
 
 use std::sync::{Arc, Mutex};
