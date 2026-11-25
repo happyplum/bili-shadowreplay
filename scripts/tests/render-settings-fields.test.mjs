@@ -2,12 +2,12 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
 import vm from "node:vm";
+import { JSDOM } from "jsdom";
 import { compile } from "svelte/compiler";
 import { render } from "svelte/server";
 import ts from "typescript";
 
-// Render the actual shared form, including Svelte's select bindings, without
-// introducing a browser dependency into the unit test suite.
+// Render the actual shared form without running the app.
 const context = vm.createContext({});
 const timelineSource = await readFile(new URL("../../src/lib/project-timeline.ts", import.meta.url), "utf8");
 const timeline = new vm.SourceTextModule(ts.transpileModule(timelineSource, {
@@ -16,15 +16,20 @@ const timeline = new vm.SourceTextModule(ts.transpileModule(timelineSource, {
 await timeline.link(() => { throw new Error("Unexpected timeline dependency"); });
 await timeline.evaluate();
 const source = await readFile(new URL("../../src/lib/components/RenderSettingsFields.svelte", import.meta.url), "utf8");
-const component = new vm.SourceTextModule(compile(source, { generate: "server" }).js.code, { context });
-await component.link(async (name) => {
-  if (name === "../project-timeline") return timeline;
-  const exports = await import(name);
-  return new vm.SyntheticModule(Object.keys(exports), function () {
-    for (const [key, value] of Object.entries(exports)) this.setExport(key, value);
-  }, { context });
-});
-await component.evaluate();
+async function loadComponent(generate) {
+  const component = new vm.SourceTextModule(compile(source, { generate }).js.code, { context });
+  await component.link(async (name) => {
+    if (name === "../project-timeline") return timeline;
+    const exports = await import(name);
+    return new vm.SyntheticModule(Object.keys(exports), function () {
+      for (const [key, value] of Object.entries(exports)) this.setExport(key, value);
+    }, { context });
+  });
+  await component.evaluate();
+  return component;
+}
+
+const component = await loadComponent("server");
 
 function selected(html, label) {
   const select = html.match(new RegExp(`<select[^>]*aria-label="${label}"[^>]*>([\\s\\S]*?)</select>`))?.[1];
@@ -97,13 +102,68 @@ test("stream copy locks the displayed resolution without losing the encoding cho
 });
 
 test("frame interpolation is an accessible opt-in hidden from generic and stream-copy forms", () => {
-  const value = { codec: "h264", priority: "quality", bitrate_kbps: 16000, resolution: "2k", frame_interpolation: true };
+  const value = { ...timeline.namespace.defaultRenderSettings(), frame_interpolation: true };
+  const defaults = render(component.namespace.default, { props: { showFrameInterpolation: true } }).body;
+  assert.match(defaults, /<input type="checkbox" aria-label="补帧至 60 fps"(?![^>]*checked)/);
+  assert.doesNotMatch(defaults, /aria-label="补帧引擎"/);
   const project = render(component.namespace.default, { props: { value, showFrameInterpolation: true } }).body;
   assert.match(project, /<input type="checkbox" aria-label="补帧至 60 fps"[^>]*checked/);
+  assert.equal(selected(project, "补帧引擎"), "cpu");
   const generic = render(component.namespace.default, { props: { value } }).body;
-  assert.doesNotMatch(generic, /aria-label="补帧至 60 fps"/);
+  assert.doesNotMatch(generic, /aria-label="(?:补帧至 60 fps|补帧引擎)"/);
   const passthrough = render(component.namespace.default, { props: { value, showFrameInterpolation: true, streamCopy: true } }).body;
-  assert.doesNotMatch(passthrough, /aria-label="补帧至 60 fps"/);
+  assert.doesNotMatch(passthrough, /aria-label="(?:补帧至 60 fps|补帧引擎)"/);
+});
+
+test("the motion controls send edits and keep the selected engine when toggled off and on", async (t) => {
+  const { window } = new JSDOM();
+  const restore = ["window", "document", "navigator", "Element", "Node", "Text", "Comment", "MutationObserver"].map((key) => {
+    const descriptor = Object.getOwnPropertyDescriptor(globalThis, key);
+    Object.defineProperty(globalThis, key, { configurable: true, value: key === "window" ? window : window[key] });
+    return () => descriptor ? Object.defineProperty(globalThis, key, descriptor) : delete globalThis[key];
+  });
+  t.after(() => {
+    window.close();
+    restore.forEach((fn) => fn());
+  });
+  // Node resolves Svelte's server entry by default; mount with its client entry in this DOM test.
+  const { mount, flushSync, unmount } = await import(new URL("./index-client.js", import.meta.resolve("svelte")));
+  const { proxy } = await import("svelte/internal/client");
+  const client = await loadComponent("client");
+  const value = proxy({ ...timeline.namespace.defaultRenderSettings(), frame_interpolation_engine: "amd_frc" });
+  const changes = [];
+  const target = window.document.body;
+  const app = mount(client.namespace.default, {
+    target, props: { value, showFrameInterpolation: true, onChange: () => changes.push(JSON.parse(JSON.stringify(value))) },
+  });
+  try {
+    flushSync();
+    const toggle = target.querySelector('input[type="checkbox"]');
+    const engine = () => target.querySelector('select[aria-label="补帧引擎"]');
+    const choose = (backend) => flushSync(() => {
+      engine().value = backend;
+      engine().dispatchEvent(new window.Event("change", { bubbles: true }));
+    });
+    assert.equal(toggle.checked, false);
+    assert.equal(engine(), null);
+    flushSync(() => toggle.click());
+    assert.equal(engine().value, "amd_frc");
+    assert.ok(target.querySelector(`[id="${engine().getAttribute("aria-describedby")}"]`));
+    choose("rife_vulkan");
+    assert.equal(changes.at(-1).frame_interpolation_engine, "rife_vulkan");
+    flushSync(() => toggle.click());
+    assert.equal(engine(), null);
+    assert.equal(changes.at(-1).frame_interpolation, false);
+    assert.equal(changes.at(-1).frame_interpolation_engine, "rife_vulkan");
+    flushSync(() => toggle.click());
+    assert.equal(engine().value, "rife_vulkan");
+    choose("cpu");
+    assert.equal(engine().value, "cpu");
+    assert.equal(changes.at(-1).frame_interpolation, true);
+    assert.equal(Object.hasOwn(changes.at(-1), "frame_interpolation_engine"), false);
+  } finally {
+    await unmount(app);
+  }
 });
 
 test("whole recordings describe the largest original canvas without changing editor guidance", () => {

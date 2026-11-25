@@ -41,6 +41,7 @@ recording_storage = { workspace = true }
 recording_catalog = { path = "crates/recording_catalog" }
 serde_json = "1.0"
 sha2 = "0.10"
+png = "0.17.16"
 reqwest = { workspace = true}
 serde_derive = "1.0.158"
 serde = "1.0.158"

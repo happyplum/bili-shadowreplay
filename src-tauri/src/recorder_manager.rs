@@ -2475,6 +2475,7 @@ mod live_end_tests {
             bitrate_kbps: 16_000,
             resolution: crate::project::RenderResolution::Original,
             frame_interpolation: false,
+            frame_interpolation_engine: Default::default(),
         };
         {
             let mut config = config.write().await;

@@ -99,6 +99,7 @@ fn settings() -> RenderSettings {
         bitrate_kbps: 1000,
         resolution: RenderResolution::Original,
         frame_interpolation: false,
+        frame_interpolation_engine: Default::default(),
     }
 }
 

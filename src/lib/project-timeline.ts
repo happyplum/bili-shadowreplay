@@ -91,10 +91,11 @@ export function renderDimensions(resolution: RenderResolution, sourceWidth: numb
   return { width, height };
 }
 
-/** Read timelines saved before codec and encoding priority were configurable. */
+/** Read saved settings, including legacy encoding presets and the implicit CPU backend. */
 export function normalizeRenderSettings(value?: Partial<RenderSettings> & { quality?: string } | null): RenderSettings {
   const defaults = defaultRenderSettings();
   const legacy = value?.codec == null && value?.priority == null;
+  const engine = value?.frame_interpolation_engine;
   return {
     codec: value?.codec ?? defaults.codec,
     priority: value?.priority ?? (legacy && value?.quality === "high" ? "quality" : defaults.priority),
@@ -104,6 +105,7 @@ export function normalizeRenderSettings(value?: Partial<RenderSettings> & { qual
     resolution: value?.resolution && Object.keys(RENDER_PRESETS).includes(value.resolution)
       ? value.resolution : defaults.resolution,
     ...(value?.frame_interpolation === true ? { frame_interpolation: true } : {}),
+    ...(engine === "amd_frc" || engine === "rife_vulkan" ? { frame_interpolation_engine: engine } : {}),
   };
 }
 

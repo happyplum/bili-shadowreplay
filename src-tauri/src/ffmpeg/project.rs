@@ -40,10 +40,14 @@ use super::{
     project_plan::{plan_segments, PlanClip, SegmentLimits},
 };
 
+mod amf;
 mod audio;
 mod cache;
 mod filter;
 mod interpolation;
+mod motion;
+mod motion_io;
+mod rife;
 pub(crate) use interpolation::CACHE_VERSION as INTERPOLATION_VERSION;
 mod segment;
 
@@ -420,6 +424,8 @@ async fn render_with_pipeline_and_resources<R: ProgressReporterTrait>(
         _temporary: temporary,
         _resources: resources,
     });
+    let motion = motion::Motion::for_project(job, canvas).await?;
+    let limits = motion.limits(canvas, limits);
     let clips: Vec<PlanClip> = job
         .clips
         .iter()
@@ -505,12 +511,15 @@ async fn render_with_pipeline_and_resources<R: ProgressReporterTrait>(
     } else {
         NativeFonts::default()
     };
+    let motion_key = motion.cache_key();
     let render = Render {
         job,
         directory: &directory,
         resource: Some(workspace.clone()),
         canvas,
         pipeline,
+        motion,
+        motion_key,
         files,
         pictures,
         subtitles,

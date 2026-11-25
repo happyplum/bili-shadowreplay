@@ -119,16 +119,17 @@ test("an untouched export dialog uses settings saved by another window", async (
 test("editing only danmaku preserves encoding changed while the file picker is open", async () => {
   const f = await fixture({ pick: async () => {
     assert.deepEqual(f.patches, []);
-    f.saved.render_settings = { ...defaults(), codec: "h264", priority: "quality", bitrate_kbps: 16000 };
+    f.saved.render_settings = {
+      ...defaults(), codec: "h264", priority: "quality", bitrate_kbps: 16000,
+      frame_interpolation: true, frame_interpolation_engine: "rife_vulkan",
+    };
     return "/export.mp4";
   } });
   await f.state.openSettings();
   f.state.danmu = true;
   await f.state.confirm();
   assert.deepEqual(f.patches, [{ id: 1, danmu: true, renderSettings: null }]);
-  assert.equal(f.exports[0].timeline.render_settings.bitrate_kbps, 16000);
-  assert.equal(f.exports[0].timeline.render_settings.codec, "h264");
-  assert.equal(f.exports[0].timeline.render_settings.priority, "quality");
+  assert.deepEqual(f.exports[0].timeline.render_settings, f.saved.render_settings);
   assert.equal(f.exports[0].timeline.danmu, true);
   assert.ok(f.calls.indexOf("pick") < f.calls.indexOf("update_project_output_settings"));
   assert.deepEqual(f.alerts, []);
@@ -177,14 +178,37 @@ test("changing only interpolation persists all settings and exports cues at 60 f
   assert.deepEqual(f.alerts, []);
 });
 
-test("turning interpolation off persists the complete encoding selection", async () => {
+test("changing only the backend saves the complete settings; returning to CPU omits the engine", async () => {
   const f = await fixture();
   f.saved.render_settings = { ...defaults(), frame_interpolation: true };
+  for (const engine of ["amd_frc", "rife_vulkan", undefined]) {
+    await f.state.openSettings();
+    const expected = { ...defaults(), frame_interpolation: true };
+    if (engine) {
+      f.state.settings.frame_interpolation_engine = expected.frame_interpolation_engine = engine;
+    } else {
+      delete f.state.settings.frame_interpolation_engine;
+    }
+    await f.state.confirm();
+    assert.deepEqual(f.patches.at(-1), { id: 1, danmu: null, renderSettings: expected });
+    assert.deepEqual(f.exports.at(-1).timeline.render_settings, expected);
+    // The export fixture doesn't receive the asynchronous task-completion event.
+    f.state.exporting = null;
+  }
+  assert.equal(f.patches.length, 3);
+  assert.deepEqual(f.alerts, []);
+});
+
+test("turning interpolation off preserves the selected backend and uses the base subtitle fps", async () => {
+  const f = await fixture();
+  f.saved.render_settings = { ...defaults(), frame_interpolation: true, frame_interpolation_engine: "rife_vulkan" };
   await f.state.openSettings();
   f.state.settings.frame_interpolation = false;
   await f.state.confirm();
-  assert.deepEqual(f.patches, [{ id: 1, danmu: null, renderSettings: { ...defaults(), frame_interpolation: false } }]);
-  assert.deepEqual(f.exports[0].timeline.render_settings, { ...defaults(), frame_interpolation: false });
+  const expected = { ...defaults(), frame_interpolation: false, frame_interpolation_engine: "rife_vulkan" };
+  assert.deepEqual(f.patches, [{ id: 1, danmu: null, renderSettings: expected }]);
+  assert.deepEqual(f.exports[0].timeline.render_settings, expected);
+  assert.deepEqual(f.control.subtitleFps, [30]);
   assert.deepEqual(f.alerts, []);
 });
 
@@ -193,7 +217,7 @@ test("cancelling the file picker persists nothing and keeps the export dialog ed
   await f.state.openSettings();
   const before = plain(f.saved);
   f.state.danmu = true;
-  f.state.settings = { ...defaults(), bitrate_kbps: 16000 };
+  f.state.settings = { ...defaults(), frame_interpolation: true, frame_interpolation_engine: "amd_frc" };
   await f.state.confirm();
   assert.deepEqual(f.patches, []);
   assert.deepEqual(f.exports, []);

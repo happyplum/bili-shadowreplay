@@ -1176,6 +1176,7 @@ mod auto_generate_tests {
             bitrate_kbps: 16_000,
             resolution: crate::project::RenderResolution::Original,
             frame_interpolation: false,
+            frame_interpolation_engine: Default::default(),
         };
         loaded.try_save().unwrap();
         let reloaded = Config::load(&path, directory.path(), directory.path()).unwrap();

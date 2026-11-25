@@ -107,6 +107,21 @@ pub enum EncodingPriority {
     Quality,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FrameInterpolationEngine {
+    #[default]
+    Cpu,
+    AmdFrc,
+    RifeVulkan,
+}
+
+impl FrameInterpolationEngine {
+    fn is_cpu(&self) -> bool {
+        *self == Self::Cpu
+    }
+}
+
 /// Presets use fixed canvases; original preserves source dimensions.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum RenderResolution {
@@ -152,6 +167,8 @@ pub struct RenderSettings {
     pub resolution: RenderResolution,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub frame_interpolation: bool,
+    #[serde(skip_serializing_if = "FrameInterpolationEngine::is_cpu")]
+    pub frame_interpolation_engine: FrameInterpolationEngine,
 }
 
 impl Default for RenderSettings {
@@ -162,6 +179,7 @@ impl Default for RenderSettings {
             bitrate_kbps: 10_000,
             resolution: RenderResolution::default(),
             frame_interpolation: false,
+            frame_interpolation_engine: FrameInterpolationEngine::Cpu,
         }
     }
 }
@@ -178,6 +196,8 @@ struct StoredRenderSettings {
     resolution: RenderResolution,
     #[serde(default)]
     frame_interpolation: bool,
+    #[serde(default)]
+    frame_interpolation_engine: FrameInterpolationEngine,
 }
 
 fn default_bitrate_kbps() -> u32 {
@@ -203,11 +223,16 @@ impl From<StoredRenderSettings> for RenderSettings {
             },
             resolution: stored.resolution,
             frame_interpolation: stored.frame_interpolation,
+            frame_interpolation_engine: stored.frame_interpolation_engine,
         }
     }
 }
 
 impl RenderSettings {
+    pub fn accelerated_interpolation(&self) -> bool {
+        self.frame_interpolation && !self.frame_interpolation_engine.is_cpu()
+    }
+
     pub fn is_default(&self) -> bool {
         self == &Self::default()
     }
@@ -1928,6 +1953,7 @@ mod tests {
             bitrate_kbps: 12_000,
             resolution: RenderResolution::Qhd2k,
             frame_interpolation: true,
+            frame_interpolation_engine: FrameInterpolationEngine::RifeVulkan,
         };
         edited.clips[0].end = 20.0;
         edited.merge_saved_edits(&base, &saved).unwrap();

@@ -52,6 +52,39 @@ pub async fn video_supports_gpu_sdr(path: &Path) -> Result<bool, String> {
     video_has_supported_sdr_transfer(path, true).await
 }
 
+/// The optional motion engines stage 8-bit SDR pictures on an exact integer
+/// grid. Check both advertised rates (not just r_frame_rate). Staging still
+/// normalizes picture timestamps, which can be rounded by the container.
+pub async fn video_supports_motion_grid(path: &Path, fps: u32) -> Result<bool, String> {
+    use ffi::{AVColorRange::*, AVColorSpace::*, AVPixelFormat::*};
+    use ffmpeg_next::{format::stream::Disposition, media::Type};
+
+    let path = path.to_owned();
+    crate::metadata::run_media(move |cancelled| {
+        let input = crate::metadata::open_input(&path, cancelled)?;
+        let Some(stream) = input.streams().find(|stream| {
+            stream.parameters().medium() == Type::Video
+                && !stream.disposition().contains(Disposition::ATTACHED_PIC)
+        }) else {
+            return Ok(false);
+        };
+        let exact = |rate: ffmpeg_next::Rational| {
+            rate.denominator() > 0
+                && i64::from(rate.numerator()) == i64::from(rate.denominator()) * i64::from(fps)
+        };
+        let parameters = stream.parameters();
+        // Parameters are borrowed from the live input.
+        let raw = unsafe { &*parameters.as_ptr() };
+        Ok(exact(stream.rate())
+            && exact(stream.avg_frame_rate())
+            && raw.format == AV_PIX_FMT_YUV420P as i32
+            && gpu_sdr_transfer(raw.color_primaries, raw.color_trc) == Some(SdrTransfer::Bt709)
+            && matches!(raw.color_space, AVCOL_SPC_UNSPECIFIED | AVCOL_SPC_BT709)
+            && matches!(raw.color_range, AVCOL_RANGE_UNSPECIFIED | AVCOL_RANGE_MPEG))
+    })
+    .await
+}
+
 async fn video_has_supported_sdr_transfer(path: &Path, allow_srgb: bool) -> Result<bool, String> {
     let path = path.to_owned();
     crate::metadata::run_media(move |cancelled| {

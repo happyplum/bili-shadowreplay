@@ -32,7 +32,7 @@
     type ProjectItem,
     type UploadItem,
   } from "../../interface";
-  import { defaultRenderSettings, exportSubtitleFps, frameRateQuery, parseTimeline } from "../../project-timeline";
+  import { defaultRenderSettings, exportSubtitleFps, frameRateQuery, normalizeRenderSettings, parseTimeline } from "../../project-timeline";
   import { activeTasks, announceTask, openTaskCenter, settleTask } from "../../stores/tasks";
   import {
     createUploadStatusLabel,
@@ -72,7 +72,13 @@
   let fallbackTid: number | undefined = $state();
   let uid = $state(untrack(() => base.uid));
   let danmu = $state(untrack(() => base.danmu));
-  let renderSettings = $state(untrack(() => ({ ...(base.render_settings ?? defaultRenderSettings()) })));
+  let renderSettings = $state(
+    untrack(() =>
+      base.source === "project"
+        ? normalizeRenderSettings(base.render_settings)
+        : { ...(base.render_settings ?? defaultRenderSettings()) },
+    ),
+  );
   type Covers = { cover: string; project: CoverProject };
   let covers: Covers | null = $state.raw(null);
   let saving = $state(false);
@@ -92,7 +98,11 @@
   let editable = $derived(isUploadEditable(upload));
   let busy = $derived(saving || posting || openingCover);
   let originalProfile = $derived(parseProfile(base.profile));
-  let originalSettings = $derived(base.render_settings ?? defaultRenderSettings());
+  let originalSettings = $derived(
+    base.source === "project"
+      ? normalizeRenderSettings(base.render_settings)
+      : (base.render_settings ?? defaultRenderSettings()),
+  );
   let settingsChanged = $derived(JSON.stringify(renderSettings) !== JSON.stringify(originalSettings));
   let dirty = $derived(uid !== base.uid || JSON.stringify(profile) !== JSON.stringify(originalProfile)
     || danmu !== base.danmu || settingsChanged || covers !== null);
@@ -165,7 +175,10 @@
     uid = item.uid;
     profile = parseProfile(item.profile);
     danmu = item.danmu;
-    renderSettings = { ...(item.render_settings ?? defaultRenderSettings()) };
+    renderSettings =
+      item.source === "project"
+        ? normalizeRenderSettings(item.render_settings)
+        : { ...(item.render_settings ?? defaultRenderSettings()) };
     covers = null;
   }
 

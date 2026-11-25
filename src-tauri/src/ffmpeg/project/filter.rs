@@ -14,8 +14,8 @@ use super::super::{
     project_plan::{Segment, SAMPLE_RATE},
 };
 use super::{
-    interpolation, OverlayLayer, ProjectRender, RenderClip, RenderOverlay, VideoLayer, EPSILON,
-    LAST_FRAME_MARGIN, PREROLL,
+    interpolation, motion, OverlayLayer, ProjectRender, RenderClip, RenderOverlay, VideoLayer,
+    EPSILON, LAST_FRAME_MARGIN, PREROLL,
 };
 
 /// Where the input of a part of `clip` starting `skip` seconds into it is
@@ -52,7 +52,7 @@ pub(super) fn concat_filter(
     fps: f64,
     audio: &str,
 ) -> String {
-    concat_filter_for_canvas(clips, segment, fps, audio, (1920, 1080), false)
+    concat_filter_for_canvas(clips, segment, fps, audio, (1920, 1080), false, None)
 }
 
 pub(super) fn concat_filter_for_canvas(
@@ -62,6 +62,7 @@ pub(super) fn concat_filter_for_canvas(
     audio: &str,
     (width, height): (u32, u32),
     interpolate: bool,
+    staged: Option<&(usize, motion::Staged)>,
 ) -> String {
     let mut filter = String::new();
     let mut pictures = String::new();
@@ -70,32 +71,34 @@ pub(super) fn concat_filter_for_canvas(
         let clip = &clips[part.clip];
         let (_, preroll) = part_input(clip, part.skip);
         let (frames, samples) = (part.frames, part.samples);
-        // Moved `lead` later, the in point is frame `first` of the grid. The
-        // frames before it are kept until it, so that a file ending before the
-        // part still has its last frame to hold.
-        let video_preroll = preroll + (part.video_skip - part.skip);
-        let first = (video_preroll * fps).ceil() as u64;
-        let lead = first as f64 / fps - video_preroll;
-        let padding = (first + frames) as f64 / fps;
-        let mut cadence = format!("setpts=PTS+{lead:.6}/TB,");
-        if let Some(window) = interpolation::window(interpolate, clip, part) {
-            // Cut off hidden future material first. Cloning before the lower
-            // trim also retains the last picture if EOF precedes the in point.
-            // Four more source periods cover MCI's lookahead on one-picture inputs.
-            cadence = format!(
-                "trim=end={:.6},tpad=stop_mode=clone:stop_duration={:.6},\
-                 trim=start={:.6},settb=AVTB,{cadence}minterpolate=fps={fps}:mi_mode=mci:scd=fdiff,",
-                window.end, window.start + 4.0 / clip.fps, window.start,
-            );
+        if let Some((_, staged)) = staged.filter(|(at, _)| *at == index) {
+            filter.push_str(&staged.filter(segment.parts.len(), index, frames));
+        } else {
+            // Moved `lead` later, the in point is frame `first` of the grid.
+            // Keep the earlier pictures so EOF doesn't lose its last frame.
+            let video_preroll = preroll + (part.video_skip - part.skip);
+            let first = (video_preroll * fps).ceil() as u64;
+            let lead = first as f64 / fps - video_preroll;
+            let padding = (first + frames) as f64 / fps;
+            let mut cadence = format!("setpts=PTS+{lead:.6}/TB,");
+            if let Some(window) = interpolation::window(interpolate, clip, part) {
+                // No hidden future material. Clone before the lower trim to
+                // retain the last picture, plus four periods for MCI lookahead.
+                cadence = format!(
+                    "trim=end={:.6},tpad=stop_mode=clone:stop_duration={:.6},\
+                     trim=start={:.6},settb=AVTB,{cadence}minterpolate=fps={fps}:mi_mode=mci:scd=fdiff,",
+                    window.end, window.start + 4.0 / clip.fps, window.start,
+                );
+            }
+            filter.push_str(&format!(
+                "[{index}:v]{cadence}fps={fps}:start_time=0,\
+                 tpad=stop_mode=clone:stop_duration={padding:.6},\
+                 trim=start_frame={first}:end_frame={},setpts=PTS-STARTPTS,{},\
+                 format=yuv420p[pv{index}];\n",
+                first + frames,
+                hwaccel::scale_pad_filter(width, height, false),
+            ));
         }
-        filter.push_str(&format!(
-            "[{index}:v]{cadence}fps={fps}:start_time=0,\
-             tpad=stop_mode=clone:stop_duration={padding:.6},\
-             trim=start_frame={first}:end_frame={},setpts=PTS-STARTPTS,{},\
-             format=yuv420p[pv{index}];\n",
-            first + frames,
-            hwaccel::scale_pad_filter(width, height, false),
-        ));
         if clip.has_audio && clip.volume > 0.0 {
             filter.push_str(&format!(
                 "[{index}:a]aresample={SAMPLE_RATE}:async=1:first_pts=0,atrim=start_sample={},\

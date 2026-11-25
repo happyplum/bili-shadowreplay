@@ -56,10 +56,39 @@ test("legacy render settings gain codec and priority without losing a chosen bit
   });
 });
 
-test("subtitle output uses 60 fps only for interpolated exports", () => {
-  for (const [enabled, expected] of [[false, 29.97], [true, 60]]) {
-    const timeline = api.parseTimeline(JSON.stringify({ render_settings: { frame_interpolation: enabled } }));
-    assert.equal(api.exportSubtitleFps(timeline, 29.97), expected);
+test("timeline settings keep a disabled backend preference and canonicalize CPU to absence", () => {
+  for (const engine of ["amd_frc", "rife_vulkan", "cpu", undefined, "unknown"]) {
+    const parsed = api.parseTimeline(JSON.stringify({
+      render_settings: { frame_interpolation: false, frame_interpolation_engine: engine },
+    }));
+    const expected = plain(api.defaultRenderSettings());
+    if (engine === "amd_frc" || engine === "rife_vulkan") expected.frame_interpolation_engine = engine;
+    assert.deepEqual(plain(parsed.render_settings), expected);
+    assert.deepEqual(plain(api.parseTimeline(JSON.stringify(parsed)).render_settings), expected);
+  }
+});
+
+test("a remote backend-only change merges without dropping a pending timeline edit", () => {
+  const t = timeline([clip("a", 1, 0, 30)]);
+  const base = { ...t, render_settings: { ...t.render_settings, frame_interpolation: true } };
+  const local = api.trimClip(base, "a", "end", 20, 30);
+  const remote = api.parseTimeline(JSON.stringify({
+    ...base, render_settings: { ...base.render_settings, frame_interpolation_engine: "amd_frc" },
+  }));
+  const merged = api.mergeRemoteTimeline(local, base, remote);
+  assert.equal(merged.clips, local.clips);
+  assert.equal(merged.clips[0].end, 20);
+  assert.deepEqual(plain(merged.render_settings), plain(remote.render_settings));
+});
+
+test("subtitle output uses 60 fps with any enabled interpolation backend", () => {
+  for (const engine of [undefined, "amd_frc", "rife_vulkan"]) {
+    for (const [enabled, expected] of [[false, 29.97], [true, 60]]) {
+      const timeline = api.parseTimeline(JSON.stringify({
+        render_settings: { frame_interpolation: enabled, frame_interpolation_engine: engine },
+      }));
+      assert.equal(api.exportSubtitleFps(timeline, 29.97), expected);
+    }
   }
 });
 

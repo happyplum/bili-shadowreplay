@@ -36,6 +36,7 @@ pub use audio::{
 };
 pub use capabilities::{
     available_video_encoders, linked_ffmpeg_version, video_is_sdr_bt709, video_supports_gpu_sdr,
+    video_supports_motion_grid,
 };
 pub use command::path_str;
 #[cfg(any(test, feature = "cli-test-oracles"))]

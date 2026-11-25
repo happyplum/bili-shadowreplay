@@ -1432,9 +1432,12 @@ async fn upload_render(
     let pipeline = hwaccel::get_render_pipeline(&source.timeline.render_settings).await;
     let hash = source.render_hash(pipeline);
     let target = directory.join(format!("{UPLOAD_RENDER_PREFIX}{hash}.mp4"));
-    if target.is_file() {
+    if target.is_file() && !source.timeline.render_settings.accelerated_interpolation() {
         return Ok((target, None));
     }
+    // Complete upload filenames do not include the probed GPU route or the
+    // locally installed RIFE assets. Reassemble from versioned segments
+    // instead of returning a result from a different engine on retry.
     remove_upload_renders(directory).await;
     let (_, done) = queue_export(
         state,
@@ -2432,6 +2435,7 @@ mod tests {
             bitrate_kbps: 12_000,
             resolution: crate::project::RenderResolution::Original,
             frame_interpolation: true,
+            frame_interpolation_engine: crate::project::FrameInterpolationEngine::AmdFrc,
         };
         // Another dialog and the editor save after this export dialog opened.
         edit_project_timeline(&db, project.id, |timeline| {
@@ -2601,6 +2605,7 @@ mod tests {
                 bitrate_kbps: 12_000,
                 resolution: crate::project::RenderResolution::Original,
                 frame_interpolation: true,
+                frame_interpolation_engine: crate::project::FrameInterpolationEngine::RifeVulkan,
             };
             true
         })

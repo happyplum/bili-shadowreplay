@@ -1,5 +1,5 @@
 <script lang="ts">
-  import type { RenderResolution, RenderSettings } from "../interface";
+  import type { FrameInterpolationEngine, RenderResolution, RenderSettings } from "../interface";
   import { defaultRenderSettings, RENDER_PRESETS } from "../project-timeline";
 
   interface Props {
@@ -14,6 +14,8 @@
   }
 
   let { value = $bindable(defaultRenderSettings()), disabled = false, streamCopy = false, originalResolutionSource = "first", onChange, layout = "stacked", showHint = true, showFrameInterpolation = false }: Props = $props();
+  const componentId = $props.id();
+  const interpolationHintId = `${componentId}-interpolation-hint`;
   const bitrates = [2000, 4000, 6000, 8000, 10000, 12000, 16000, 20000, 30000, 50000];
   let labelClass = $derived(layout === "rows"
     ? "grid grid-cols-[minmax(5rem,1fr)_minmax(0,min(55%,24rem))] items-center gap-4"
@@ -79,6 +81,29 @@
         <span></span>
       </span>
     </label>
+    {#if value.frame_interpolation}
+      <div class="space-y-1 sm:col-span-2">
+        <label class={labelClass}>
+          <span class={captionClass}>补帧引擎</span>
+          <select
+            class="ui-input w-full"
+            aria-label="补帧引擎"
+            aria-describedby={interpolationHintId}
+            bind:value={() => value.frame_interpolation_engine ?? "cpu", (engine: FrameInterpolationEngine | "cpu") => {
+              if (engine === "cpu") delete value.frame_interpolation_engine;
+              else value.frame_interpolation_engine = engine;
+            }}
+          >
+            <option value="cpu">CPU（默认）</option>
+            <option value="amd_frc">AMD FRC</option>
+            <option value="rife_vulkan">RIFE Vulkan</option>
+          </select>
+        </label>
+        <p id={interpolationHintId} class="ui-hint">
+          AMD FRC（Windows）支持 30 fps；RIFE Vulkan（Windows x64）需本地运行时，支持 15/20/24/25/30 fps。其他低帧率用 CPU，60 fps 及以上不补帧。
+        </p>
+      </div>
+    {/if}
   {/if}
   {#if showHint}
     <p class="ui-hint sm:col-span-2">

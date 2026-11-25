@@ -52,8 +52,15 @@ fn portrait_and_square_canvases_fit_the_entire_main_picture() {
     let segment = one_segment(&[2.5], 30.0);
     for resolution in [RenderResolution::Portrait, RenderResolution::Square] {
         let canvas = resolution.dimensions(1920, 1080);
-        let filter =
-            concat_filter_for_canvas(&[clip(false, 30.0)], &segment, 30.0, "outa", canvas, false);
+        let filter = concat_filter_for_canvas(
+            &[clip(false, 30.0)],
+            &segment,
+            30.0,
+            "outa",
+            canvas,
+            false,
+            None,
+        );
         let size = format!("{}:{}", canvas.0, canvas.1);
         assert!(filter.contains(&format!(
                 "scale={size}:force_original_aspect_ratio=decrease,pad={size}:(ow-iw)/2:(oh-ih)/2,setsar=1"
@@ -1435,6 +1442,8 @@ fn document_render<'a>(job: &'a ProjectRender<'a>, subtitle: &str, danmu: &str) 
         resource: None,
         canvas: (1920, 1080),
         pipeline: hwaccel::RenderPipeline::cpu("libx264"),
+        motion: motion::Motion::default(),
+        motion_key: None,
         files: HashMap::new(),
         pictures: vec![None; job.overlays.len()],
         subtitles: Some(Subtitles {
@@ -1988,6 +1997,8 @@ fn keys(job: &ProjectRender, ass: &str) -> Vec<String> {
         resource: None,
         canvas: (1920, 1080),
         pipeline: hwaccel::RenderPipeline::cpu("libx264"),
+        motion: motion::Motion::default(),
+        motion_key: None,
         files: HashMap::new(),
         pictures: job
             .overlays

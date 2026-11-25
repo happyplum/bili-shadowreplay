@@ -123,7 +123,8 @@ export class ProjectExport {
       this.settings.priority !== before.priority ||
       this.settings.bitrate_kbps !== before.bitrate_kbps ||
       this.settings.resolution !== before.resolution ||
-      Boolean(this.settings.frame_interpolation) !== Boolean(before.frame_interpolation);
+      Boolean(this.settings.frame_interpolation) !== Boolean(before.frame_interpolation) ||
+      this.settings.frame_interpolation_engine !== before.frame_interpolation_engine;
   }
 
   /** Write the timeline to a file the user picks, or download it on the web. */

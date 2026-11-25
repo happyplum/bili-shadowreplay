@@ -25,8 +25,8 @@ use super::filter::{
     SegmentOverlay,
 };
 use super::{
-    interpolation, OverlayLayer, ProjectRender, EPSILON, INTERPOLATION_VERSION, RENDER_STAGE,
-    RENDER_VERSION,
+    interpolation, motion, OverlayLayer, ProjectRender, EPSILON, INTERPOLATION_VERSION,
+    RENDER_STAGE, RENDER_VERSION,
 };
 
 // The command-based path formatted input times to six decimal places before
@@ -328,6 +328,8 @@ pub(super) struct Render<'a> {
     pub(super) resource: Option<ffmpeg_utils::MediaResourceLease>,
     pub(super) canvas: (u32, u32),
     pub(super) pipeline: hwaccel::RenderPipeline,
+    pub(super) motion: motion::Motion,
+    pub(super) motion_key: Option<String>,
     /// What each input file is now, by path.
     pub(super) files: HashMap<PathBuf, String>,
     /// A digest of each overlay's picture, by its index.
@@ -392,6 +394,17 @@ impl Render<'_> {
                     clip.fps,
                     part.video_skip - part.skip
                 );
+                if let (Some(rate), Some(engine_key)) =
+                    (self.motion.rate(clip, part), self.motion_key.as_deref())
+                {
+                    // Motion context is relative to the whole editorial clip,
+                    // not just to the source time at the start of this part.
+                    let _ = write!(
+                        key,
+                        " {engine_key} {rate} {:.6} {:.6} {:.6}",
+                        clip.start, clip.duration, part.video_skip,
+                    );
+                }
             }
             key.push('\n');
         }
@@ -594,9 +607,33 @@ impl Render<'_> {
         let (job, fps) = (self.job, self.job.render_fps());
         let (start, end) = (segment.start(fps), segment.end(fps));
         let overlays = shown_in_segment(job, segment);
+        // picture_grid groups at most one eligible motion part in a segment.
+        let staged = if let Some((at, part)) = segment
+            .parts
+            .iter()
+            .enumerate()
+            .find(|(_, part)| self.motion.rate(&job.clips[part.clip], part).is_some())
+        {
+            // A blocking worker can finish cancellation after the render's
+            // transient workspace drops. Stage beside it, not underneath it.
+            let stage_root = if job.segment_cache.is_some() {
+                self.directory
+            } else {
+                self.directory.parent().unwrap_or(self.directory)
+            };
+            Some((
+                at,
+                self.motion
+                    .stage(stage_root, &job.clips[part.clip], part, self.canvas)
+                    .await?,
+            ))
+        } else {
+            None
+        };
+        let overlay_input = segment.parts.len() + usize::from(staged.is_some());
         let graph = overlay_filter_for_canvas(
             &overlays,
-            segment.parts.len(),
+            overlay_input,
             fps,
             (start, segment.samples),
             "joined",
@@ -615,6 +652,7 @@ impl Render<'_> {
             joined_audio,
             self.canvas,
             interpolate,
+            staged.as_ref(),
         );
         filter.push_str(&graph.filter);
         if !graph.audio.is_empty() {
@@ -626,7 +664,7 @@ impl Render<'_> {
         if !gpu && native.is_some() {
             filter.push_str(&native_overlay_filter(
                 &current,
-                segment.parts.len() + overlays.len(),
+                overlay_input + overlays.len(),
                 start,
             ));
             current = "native_overlaid".to_string();
@@ -654,7 +692,7 @@ impl Render<'_> {
         let mut inputs = Vec::new();
         let (frame_rate_num, frame_rate_den) =
             ffmpeg_utils::parse_frame_rate(fps).map_err(|error| error.to_string())?;
-        for part in &segment.parts {
+        for (at, part) in segment.parts.iter().enumerate() {
             let clip = &job.clips[part.clip];
             let (seek, preroll) = part_input(clip, part.skip);
             let length = (part.frames as f64 / fps).max(part.samples as f64 / SAMPLE_RATE);
@@ -671,12 +709,16 @@ impl Render<'_> {
                 inputs.push(input);
                 continue;
             }
-            let duration = if let Some(window) = interpolation::window(interpolate, clip, part) {
+            let cpu_motion = interpolate && !staged.as_ref().is_some_and(|(index, _)| *index == at);
+            let duration = if let Some(window) = interpolation::window(cpu_motion, clip, part) {
                 (preroll + length).max(window.end)
             } else {
                 preroll + length
             };
             inputs.push(seeked_input(&clip.path, Some(seek), duration)?);
+        }
+        if let Some((_, staged)) = &staged {
+            inputs.push(staged.input.clone());
         }
         let mut raw_video = Vec::new();
         let mut motion_pixels = 0_u64;
@@ -782,7 +824,14 @@ impl Render<'_> {
                     }),
                 },
             ],
-            resources: self.resource.iter().cloned().collect(),
+            resources: self
+                .resource
+                .iter()
+                .cloned()
+                .chain(staged.as_ref().map(|(_, staged)| {
+                    ffmpeg_utils::MediaResourceLease::new(staged.scratch.clone())
+                }))
+                .collect(),
             ..Default::default()
         };
         log::info!("Render project segment {index}: {plan:?}");

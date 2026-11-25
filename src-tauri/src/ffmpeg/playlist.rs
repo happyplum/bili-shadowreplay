@@ -1314,6 +1314,7 @@ seg-3.mp4
             bitrate_kbps: 4000,
             resolution: crate::project::RenderResolution::Original,
             frame_interpolation: false,
+            frame_interpolation_engine: Default::default(),
         };
         for burn in [false, true] {
             assert_whole_clip_uses_largest_source(Some(&settings), burn).await;
@@ -1431,6 +1432,7 @@ seg-3.mp4
                         bitrate_kbps: 4000,
                         resolution: crate::project::RenderResolution::FullHd1080p,
                         frame_interpolation: false,
+                        frame_interpolation_engine: Default::default(),
                     };
                     let mut tracks = vec![None; count];
                     let entries = if burn {

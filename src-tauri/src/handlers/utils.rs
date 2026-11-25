@@ -194,7 +194,7 @@ pub struct DiskInfo {
 
 impl DiskInfo {
     /// Keep one GiB free after all planned writes to this filesystem.
-    pub(super) fn can_fit_write(&self, bytes: u64) -> bool {
+    pub(crate) fn can_fit_write(&self, bytes: u64) -> bool {
         self.free.saturating_sub(bytes) >= 1024 * 1024 * 1024
     }
 }
@@ -236,7 +236,7 @@ async fn output_probe_path(directory: &Path) -> Result<PathBuf, String> {
 
 /// A failed capacity probe does not block writing, but resolving a relative
 /// output path still requires a working directory.
-pub(super) async fn output_disk_info(directory: &Path) -> Result<Option<DiskInfo>, String> {
+pub(crate) async fn output_disk_info(directory: &Path) -> Result<Option<DiskInfo>, String> {
     let target = output_probe_path(directory).await?;
     Ok(get_disk_info_inner(target).await.ok())
 }

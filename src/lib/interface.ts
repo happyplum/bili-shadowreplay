@@ -306,6 +306,7 @@ export interface AudioFile {
 }
 
 export type RenderResolution = "original" | "4k" | "2k" | "1080p" | "portrait" | "square";
+export type FrameInterpolationEngine = "amd_frc" | "rife_vulkan";
 
 export interface RenderSettings {
   codec: "h264" | "hevc";
@@ -316,6 +317,8 @@ export interface RenderSettings {
   resolution: RenderResolution;
   /** Interpolate lower-frame-rate main clips to 60 fps for project output; absent is off. */
   frame_interpolation?: boolean;
+  /** Project-only backend preference, kept while disabled. Absent selects CPU. */
+  frame_interpolation_engine?: FrameInterpolationEngine;
 }
 
 export interface ProjectTimeline {
