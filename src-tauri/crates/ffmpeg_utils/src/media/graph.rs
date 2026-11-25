@@ -26,6 +26,7 @@ use std::{
 };
 use tempfile::NamedTempFile;
 
+mod device_graph;
 mod normalize;
 
 struct LiveGuard(Vec<RawVideoCancelHandle>);
@@ -905,22 +906,24 @@ impl Job {
             parts.push(format!("[{}]{}[{name}]", output.label, filters.join(",")));
             sinks.push((route_index, name));
         }
-        let mut parser = filter::graph::Parser::new(&mut graph);
-        for source in &sources {
-            parser = parser
-                .output(source, 0)
-                .map_err(|e| util::error("连接共享图输入失败", e))?;
-        }
-        for (_, sink) in &sinks {
-            parser = parser
-                .input(sink, 0)
-                .map_err(|e| util::error("连接共享图输出失败", e))?;
-        }
-        parser
-            .parse(&parts.join(";"))
-            .map_err(|e| util::error("解析共享滤镜图失败", e))?;
+        let script = parts.join(";");
         if let Some(device) = &self.device {
-            device.attach(&mut graph)?;
+            device_graph::parse(&mut graph, device, &script, &sources, &sinks)?;
+        } else {
+            let mut parser = filter::graph::Parser::new(&mut graph);
+            for source in &sources {
+                parser = parser
+                    .output(source, 0)
+                    .map_err(|e| util::error("连接共享图输入失败", e))?;
+            }
+            for (_, sink) in &sinks {
+                parser = parser
+                    .input(sink, 0)
+                    .map_err(|e| util::error("连接共享图输出失败", e))?;
+            }
+            parser
+                .parse(&script)
+                .map_err(|e| util::error("解析共享滤镜图失败", e))?;
         }
         graph
             .validate()
