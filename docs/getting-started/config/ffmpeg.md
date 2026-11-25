@@ -23,7 +23,7 @@ FLV 直播录制直接复制音视频包到 event HLS，保留请求头、User-A
 
 单输入视频操作使用结构化媒体计划。复制裁剪保留关键帧预滚；编码裁剪区分输入定位与输出裁剪，保留帧率同步、旋转、颜色、SAR、负时间戳和编码器延迟。音视频及字幕编码包逐个进入封装器；临时输出在文件尾和关闭成功后原子发布，最后才报告完成。MKV 沿用容器默认 ASS 字幕编码，MP4 沿用自动字幕选轨规则；字幕事件保留旧 CLI 的定位和时长行为，不会按音视频滤镜的规则重新截断事件。
 
-需要解码 AV1 素材时，原生媒体管线可用 `libdav1d` 进行软件解码。Windows 的固定 Gyan SDK 已自带该解码器，Linux 和 macOS 的发布 SDK 在构建时显式启用它。切片导出仍只提供 H.264 或 HEVC 编码，不提供 AV1 编码选项。
+AV1 素材可通过 `libdav1d` 软件解码。切片也能编码导出为 AV1 MP4，软件编码用的是 `libaom-av1`，与解码器是两项独立能力。Windows 的固定 Gyan SDK 已包含两者，Linux 和 macOS 的发布 SDK 在构建时显式启用两者。
 
 兼容完整片段的无损拼接和无转场合并使用原生 concat demuxer，保留时长提示、H.264 参数集转换和 MPEG-TS 默认封装延迟。临时列表由工作线程保留至输入关闭，任务取消后也会清理；不兼容片段、时间轴范围片段与转场也已迁移到共享原生滤镜图，逐输入解码以保留 AAC 预滚和 edit list 行为，支持缺失音轨补静音以及 xfade／acrossfade。
 
@@ -53,7 +53,9 @@ Windows 安装包中的 FFmpeg 资源为原生媒体运行 DLL；不再捆绑 `f
 
 ### 切片导出的硬件加速
 
-选择「速度优先」时，程序先探测所选格式的 Vulkan Video 编码器。如果 Vulkan Video 编码失败，但 Vulkan 合成和 AMD AMF 编码都可用，则保留 GPU 合成，经内存中转后交给 AMF 编码。若 Vulkan 合成也不可用，则改用 CPU 合成，仍可使用通过探测的 AMF 等硬件编码器；没有可用的硬件编码器时才用软件编码。选择「画质优先」会直接使用 CPU 合成，编码器仍按既有策略选择。
+H.264 和 HEVC 选择「速度优先」时，程序先探测相应的 Vulkan Video 编码器。如果 Vulkan Video 编码失败，但 Vulkan 合成和 AMD AMF 编码都可用，则保留 GPU 合成，经内存中转后交给 AMF 编码。若 Vulkan 合成也不可用，则改用 CPU 合成，仍可使用通过探测的 AMF 等硬件编码器；没有可用的硬件编码器时才用软件编码。选择「画质优先」会直接使用 CPU 合成，编码器仍按既有策略选择。
+
+AV1 使用 CPU 合成，编码则独立选择：「速度优先」按 NVIDIA NVENC（`av1_nvenc`）、AMD AMF（`av1_amf`）的顺序探测硬件编码，均不可用时使用 `libaom-av1`；「画质优先」直接使用 `libaom-av1` 的较慢配置。两种模式都输出 AV1，不会切换成 H.264 或 HEVC。硬编需要支持 AV1 **编码**的显卡和可用驱动；安装包名称中的 CPU/CUDA 不决定 FFmpeg 的编码能力。Linux 和 macOS 官方桌面 SDK 的 AV1 导出使用 CPU；自定义 SDK 只有提供相应硬件编码器且探测通过，才能使用硬编。
 
 ## RIFE Vulkan 运行时
 
@@ -74,7 +76,7 @@ Windows 上设置用户级环境变量后需要重启应用才能生效。
 
 可选 CLI 对照测试需另将同一个 SDK 的 `ffmpeg` 和 `ffprobe` 放到 `PATH`；基于已存 fixture 的原生测试无需可执行文件。
 
-所链接的 SDK 还必须启用 `libopus`、`libmp3lame`、`libx264`、`libx265`、AAC、FLAC、PCM S16、MJPEG、PNG 和所需字幕编码器，以及 Ogg/Opus、MP3、WAV、FLAC、M4A muxer。自定义 SDK 应为 AV1 软件解码启用 `libdav1d`，并保留项目补帧使用的 `minterpolate` 滤镜；AMD FRC 引擎还需要 SDK 构建 `--enable-amf` 并包含 `frc_amf` 滤镜（仅 Windows 有效，且要求安装了 AMD 显卡驱动）。系统 `ffmpeg` 可执行文件具备这些能力，不代表另一个自定义 SDK 也已启用；原生实现缺少组件时会返回错误。
+所链接的 SDK 还必须启用 `libopus`、`libmp3lame`、`libx264`、`libx265`、AAC、FLAC、PCM S16、MJPEG、PNG 和所需字幕编码器，以及 Ogg/Opus、MP3、WAV、FLAC、M4A muxer。自定义 SDK 应为 AV1 软件解码启用 `libdav1d`，为 AV1 软件编码启用 `--enable-libaom`，并保留项目补帧使用的 `minterpolate` 滤镜；AMD FRC 引擎还需要 SDK 构建 `--enable-amf` 并包含 `frc_amf` 滤镜（仅 Windows 有效，且要求安装了 AMD 显卡驱动）。系统 `ffmpeg` 可执行文件具备这些能力，不代表另一个自定义 SDK 也已启用；原生实现缺少组件时会返回错误。
 
 ### macOS
 
