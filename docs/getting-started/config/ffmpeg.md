@@ -5,7 +5,7 @@ title: "FFmpeg 配置"
 
 FFmpeg 是支持多种音视频格式的开源工具。BSR 通过 `ffmpeg-next` 直接链接它的共享库：`libavformat`、`libavcodec`、`libavutil`、`libswresample` 和 `libavfilter`。正常运行不会启动 `ffmpeg`、`ffprobe` 或 `ffplay` 进程；部分开发回归测试可用与 SDK 匹配的 CLI 作独立对照。
 
-这些库用于探测媒体元数据、音频时间信息和 HLS 分片。音频处理包括计算波形、提取转写用的完整 WAV、30 秒 WAV 分块或指定范围的 WAV，以及 PowerLive 的 Opus 编码、编辑器预览 FLAC 分块、音频库导入和 MP3 导出。视频处理包括生成缩略图、提帧、FLV 到 HLS 的录制、单输入转封装、素材转码，以及复制或编码裁剪。跨输入滤镜拼接、项目合成、SRT 字幕与弹幕画面合成使用共享的原生滤镜图和编码管线；项目导出可选的运动补帧（把低于 60 fps 的主轨片段插值到 60 fps，`minterpolate` 运动估计滤镜）同样跑在这条管线上。
+这些库用于探测媒体元数据、音频时间信息和 HLS 分片。音频处理包括计算波形、提取转写用的完整 WAV、30 秒 WAV 分块或指定范围的 WAV，以及 PowerLive 的 Opus 编码、编辑器预览 FLAC 分块、音频库导入和 MP3 导出。视频处理包括生成缩略图、提帧、FLV 到 HLS 的录制、单输入转封装、素材转码，以及复制或编码裁剪。跨输入滤镜拼接、项目合成、SRT 字幕与弹幕画面合成使用共享的原生滤镜图和编码管线；项目导出可选的运动补帧（把低于 60 fps 的主轨片段插值到 60 fps）也跑在这条管线上：CPU 引擎使用 `minterpolate` 运动估计滤镜；选择 AMD FRC 引擎时，30 fps 的 8 位 SDR 片段改为通过显式 D3D11 设备调用 AMF 的 `frc_amf` 硬件帧率转换滤镜，其余片段仍由 CPU 滤镜处理；选择 RIFE Vulkan 引擎时，符合条件的片段（8 位 SDR、15/20/24/25/30 fps）先转成 RGB24 帧序列，再交给本机安装的 rife-ncnn-vulkan 官方便携包补帧，应用内没有下载或内置任何 RIFE 组件，详见[素材与切片文档](/usage/features/clip)的补帧部分。
 
 范围 WAV 提取保留原 `-ss ... -i ... -t ...` 的时间行为，包括 AAC 预滚、容器起点、采样率变化及末帧边界。输出固定为 16 kHz 单声道 PCM；由于沿用 CLI 的逐帧截止规则，样本数不保证恰好等于请求秒数乘以采样率。
 
@@ -55,6 +55,18 @@ Windows 安装包中的 FFmpeg 资源为原生媒体运行 DLL；不再捆绑 `f
 
 选择「速度优先」时，程序先探测所选格式的 Vulkan Video 编码器。如果 Vulkan Video 编码失败，但 Vulkan 合成和 AMD AMF 编码都可用，则保留 GPU 合成，经内存中转后交给 AMF 编码。若 Vulkan 合成也不可用，则改用 CPU 合成，仍可使用通过探测的 AMF 等硬件编码器；没有可用的硬件编码器时才用软件编码。选择「画质优先」会直接使用 CPU 合成，编码器仍按既有策略选择。
 
+## RIFE Vulkan 运行时
+
+补帧引擎选「RIFE Vulkan」时，应用会启动本机安装的 [rife-ncnn-vulkan](https://github.com/nihui/rife-ncnn-vulkan/releases/tag/20221029) 官方便携包来生成中间帧。这个程序不随应用分发，也不会自动下载，需要自行准备：
+
+1. 从上面的官方发布页（20221029 版）下载 Windows 压缩包（`rife-ncnn-vulkan-20221029-windows.zip`）并解压到本地固定目录。
+2. 在启动应用的环境中设置环境变量 `BILI_SHADOWREPLAY_RIFE_DIR`，值为这个目录的绝对路径（例如 `D:\rife-ncnn-vulkan-20221029-windows`）。
+
+Windows 上设置用户级环境变量后需要重启应用才能生效。
+
+包内应包含 `rife-ncnn-vulkan.exe`、`vcomp140.dll`、`rife-v4.6\flownet.param` 和 `rife-v4.6\flownet.bin`。请使用本地磁盘上的短路径，且上级目录名不能包含 `rife-v2` 或 `rife-v3`，否则程序会误判模型版本。官方发布未提供哈希，应用无法确认下载的来源，请从官方渠道获取；该便携包自带的 libwebp 版本也较旧。
+
+本次导出读取组件的 SHA-256 用于区分补帧缓存；如果预检后、处理前组件被替换，这次导出会失败。下一次导出按当时文件重新获取身份。该引擎只支持 Windows x64，使用 Vulkan 设备 0。若没有适用片段，不会调用运行时；适用片段的 GPU 处理失败会中止导出，不会静默改用 CPU。
 
 ## 从源码构建
 
@@ -62,7 +74,7 @@ Windows 安装包中的 FFmpeg 资源为原生媒体运行 DLL；不再捆绑 `f
 
 可选 CLI 对照测试需另将同一个 SDK 的 `ffmpeg` 和 `ffprobe` 放到 `PATH`；基于已存 fixture 的原生测试无需可执行文件。
 
-所链接的 SDK 还必须启用 `libopus`、`libmp3lame`、`libx264`、`libx265`、AAC、FLAC、PCM S16、MJPEG、PNG 和所需字幕编码器，以及 Ogg/Opus、MP3、WAV、FLAC、M4A muxer。自定义 SDK 应为 AV1 软件解码启用 `libdav1d`，并保留项目补帧使用的 `minterpolate` 滤镜。系统 `ffmpeg` 可执行文件具备这些能力，不代表另一个自定义 SDK 也已启用；原生实现缺少组件时会返回错误。
+所链接的 SDK 还必须启用 `libopus`、`libmp3lame`、`libx264`、`libx265`、AAC、FLAC、PCM S16、MJPEG、PNG 和所需字幕编码器，以及 Ogg/Opus、MP3、WAV、FLAC、M4A muxer。自定义 SDK 应为 AV1 软件解码启用 `libdav1d`，并保留项目补帧使用的 `minterpolate` 滤镜；AMD FRC 引擎还需要 SDK 构建 `--enable-amf` 并包含 `frc_amf` 滤镜（仅 Windows 有效，且要求安装了 AMD 显卡驱动）。系统 `ffmpeg` 可执行文件具备这些能力，不代表另一个自定义 SDK 也已启用；原生实现缺少组件时会返回错误。
 
 ### macOS
 
