@@ -38,12 +38,12 @@ use crate::{
         cover_ai::{suggest_upload_cover, CoverSuggestion},
         message::{delete_message, get_messages, read_message},
         project::{
-            create_project, delete_project, export_project, generate_materials, get_material_danmu,
-            get_material_peaks, get_material_usage, get_media_list_item, get_project,
-            get_project_frame_rate, get_projects, update_project_info,
-            update_project_output_settings, update_project_timeline, ExportStarted,
-            GeneratedMaterials, MediaKind, MediaListItem, OverlayImage, ProjectBrief,
-            ProjectFrameRate, ProjectView,
+            create_project, create_project_from_material_range, delete_project, export_project,
+            generate_materials, get_material_danmu, get_material_peaks, get_material_usage,
+            get_media_list_item, get_project, get_project_frame_rate, get_projects,
+            update_project_info, update_project_output_settings, update_project_timeline,
+            ExportStarted, GeneratedMaterials, MediaKind, MediaListItem, OverlayImage,
+            ProjectBrief, ProjectFrameRate, ProjectView,
         },
         recorder::{
             add_recorder, delete_archive, delete_archives, export_danmu, fetch_hls,
@@ -1483,6 +1483,22 @@ async fn handler_create_project(
     )
     .await?;
     Ok(Json(ApiResponse::success(project)))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CreateProjectFromMaterialRangeRequest {
+    material_id: i64,
+    range: crate::project::MaterialClipRange,
+}
+
+async fn handler_create_project_from_material_range(
+    state: axum::extract::State<State>,
+    Json(param): Json<CreateProjectFromMaterialRangeRequest>,
+) -> Result<Json<ApiResponse<ProjectView>>, ApiError> {
+    Ok(Json(ApiResponse::success(
+        create_project_from_material_range(state.0, param.material_id, param.range).await?,
+    )))
 }
 
 #[derive(Debug, Serialize, Deserialize)]

@@ -354,6 +354,10 @@ fn workspace_write_routes() -> Router<State> {
     Router::new()
         .route("/api/create_project", post(handler_create_project))
         .route(
+            "/api/create_project_from_material_range",
+            post(handler_create_project_from_material_range),
+        )
+        .route(
             "/api/update_project_info",
             post(handler_update_project_info),
         )

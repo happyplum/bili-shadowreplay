@@ -6,6 +6,7 @@
   import type { DanmuEntry, VideoItem } from "../interface";
   import TitleBar from "./TitleBar.svelte";
   import MaterialPlaybackControls from "./MaterialPlaybackControls.svelte";
+  import MaterialQuickCut from "./MaterialQuickCut.svelte";
 
   interface Props {
     materialId: number;
@@ -196,6 +197,9 @@
           bind:showDanmu
           hasDanmu={danmus.length > 0}
         />
+        {#if material}
+          <MaterialQuickCut materialId={material.id} materialDuration={material.duration || material.length} {video} hidden={fullscreen} />
+        {/if}
       </div>
 
       <aside inert={TAURI_ENV && fullscreen} class="material-sidebar flex w-72 shrink-0 flex-col border-l border-[#222a35] bg-[#171c25]">
@@ -233,12 +237,12 @@
             </dl>
             <button
               type="button"
-              class="mt-2 inline-flex h-8 w-full items-center justify-center gap-1.5 rounded-lg bg-[#0a84ff] text-[12px] font-medium hover:bg-[#0a84ff]/90 disabled:opacity-60"
+              class="ui-btn mt-2 h-8 w-full"
               disabled={creating}
               onclick={createProject}
             >
               <Clapperboard class="h-3.5 w-3.5" />
-              用此素材新建切片
+              用整段素材新建切片
             </button>
           </div>
         {/if}

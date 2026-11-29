@@ -36,7 +36,8 @@ use crate::image_signature::has_png_signature;
 use crate::material::Peaks;
 use crate::progress::progress_reporter::{ProgressReporter, ProgressReporterTrait};
 use crate::project::{
-    srt_cues, AudioSource, OverlayContent, RenderSettings, Timeline, TimelineClip,
+    srt_cues, AudioSource, MaterialClipRange, OverlayContent, RenderSettings, Timeline,
+    TimelineClip,
 };
 use crate::recorder_manager::{ClipRangeParams, DanmuCache};
 use crate::state::State;
@@ -539,6 +540,33 @@ pub async fn create_project(
             materials: &materials,
             cover: None,
             timeline: None,
+        },
+    )
+    .await
+}
+
+/// Save the selected range in the initial insert, without creating a full-length
+/// project first or writing another media file.
+#[cfg_attr(feature = "gui", tauri::command)]
+pub async fn create_project_from_material_range(
+    state: state_type!(),
+    material_id: i64,
+    range: MaterialClipRange,
+) -> Result<ProjectView, String> {
+    let material = state.db.get_video(material_id).await?;
+    let material = ensure_material_duration(&state, material).await;
+    let timeline = range
+        .timeline(material.id, material_duration(&material))
+        .map_err(|error| error.to_string())?;
+    create_project_inner(
+        &state,
+        NewProject {
+            title: String::new(),
+            room_id: String::new(),
+            platform: String::new(),
+            materials: std::slice::from_ref(&material),
+            cover: None,
+            timeline: Some(timeline),
         },
     )
     .await

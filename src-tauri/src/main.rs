@@ -1396,6 +1396,7 @@ fn setup_invoke_handlers(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<
         crate::handlers::project::get_media_list_item,
         crate::handlers::project::get_project,
         crate::handlers::project::create_project,
+        crate::handlers::project::create_project_from_material_range,
         crate::handlers::project::update_project_info,
         crate::handlers::project::update_project_timeline,
         crate::handlers::project::update_project_output_settings,
