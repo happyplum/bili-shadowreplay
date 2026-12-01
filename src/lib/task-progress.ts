@@ -85,6 +85,8 @@ export function taskTypeName(taskType: string) {
       return "素材生成";
     case "export_project":
       return "切片导出";
+    case "export_project_materials":
+      return "选区导出为素材";
     case "render_material_danmu":
       return "素材压制弹幕";
     case "upload":
@@ -148,7 +150,11 @@ export function describeTask(task: Pick<TaskRow, "metadata">) {
   if (typeof metadata?.profile?.title === "string" && metadata.profile.title) {
     return metadata.profile.title;
   }
-  if (typeof metadata?.title === "string" && metadata.title) return metadata.title;
+  if (typeof metadata?.title === "string" && metadata.title) {
+    return Number.isInteger(metadata.range_count) && metadata.range_count > 0
+      ? `${metadata.title} · ${metadata.range_count} 个选区`
+      : metadata.title;
+  }
   if (metadata?.project_id !== undefined) return `切片 #${metadata.project_id}`;
   if (metadata?.video_id !== undefined) return `素材 #${metadata.video_id}`;
   return "";
@@ -159,6 +165,7 @@ const CANCELLABLE_TASK_TYPES = new Set([
   "clip_range",
   "generate_materials",
   "export_project",
+  "export_project_materials",
   "render_material_danmu",
   "encode_video_subtitle",
   "generate_whole_clip",

@@ -24,6 +24,7 @@ use super::filter::{
     overlay_filter_for_canvas, part_input, segment_danmaku, shown_in_segment, volume_filter,
     SegmentOverlay,
 };
+use super::PREROLL;
 use super::{
     interpolation, motion, OverlayLayer, ProjectRender, EPSILON, INTERPOLATION_VERSION,
     RENDER_STAGE, RENDER_VERSION,
@@ -601,6 +602,7 @@ impl Render<'_> {
         &self,
         index: usize,
         segment: &Segment,
+        original: Option<&Segment>,
         key: &str,
         reporter: &R,
     ) -> Result<(), String> {
@@ -651,8 +653,8 @@ impl Render<'_> {
             fps,
             joined_audio,
             self.canvas,
-            interpolate,
-            staged.as_ref(),
+            (interpolate, staged.as_ref()),
+            original.is_some(),
         );
         filter.push_str(&graph.filter);
         if !graph.audio.is_empty() {
@@ -714,6 +716,27 @@ impl Render<'_> {
                 (preroll + length).max(window.end)
             } else {
                 preroll + length
+            };
+            // fps can need the next source picture to decide the final output
+            // tick. Don't treat the range out point as a new editorial EOF,
+            // but never expose frames beyond the original part's input.
+            let duration = if let Some(part_before_cut) =
+                original.and_then(|s| s.parts.iter().find(|p| p.clip == part.clip))
+            {
+                let original_end = clip.start
+                    + part_before_cut.skip
+                    + (part_before_cut.frames as f64 / fps)
+                        .max(part_before_cut.samples as f64 / SAMPLE_RATE);
+                let lookahead = if clip.fps > 0.0 {
+                    1.0 / clip.fps
+                } else {
+                    PREROLL
+                };
+                let picture_end =
+                    clip.start + part.video_skip + part.frames as f64 / fps + lookahead;
+                duration.max(picture_end.min(original_end) - seek)
+            } else {
+                duration
             };
             inputs.push(seeked_input(&clip.path, Some(seek), duration)?);
         }

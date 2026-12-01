@@ -52,7 +52,15 @@ pub(super) fn concat_filter(
     fps: f64,
     audio: &str,
 ) -> String {
-    concat_filter_for_canvas(clips, segment, fps, audio, (1920, 1080), false, None)
+    concat_filter_for_canvas(
+        clips,
+        segment,
+        fps,
+        audio,
+        (1920, 1080),
+        (false, None),
+        false,
+    )
 }
 
 pub(super) fn concat_filter_for_canvas(
@@ -61,19 +69,25 @@ pub(super) fn concat_filter_for_canvas(
     fps: f64,
     audio: &str,
     (width, height): (u32, u32),
-    interpolate: bool,
-    staged: Option<&(usize, motion::Staged)>,
+    (interpolate, staged): (bool, Option<&(usize, motion::Staged)>),
+    bounded: bool,
 ) -> String {
     let mut filter = String::new();
     let mut pictures = String::new();
     let mut sounds = String::new();
+    let mut picture_count = 0;
+    let mut sound_count = 0;
     for (index, part) in segment.parts.iter().enumerate() {
         let clip = &clips[part.clip];
         let (_, preroll) = part_input(clip, part.skip);
         let (frames, samples) = (part.frames, part.samples);
+        if !bounded || frames > 0 {
+            pictures.push_str(&format!("[pv{index}]"));
+            picture_count += 1;
+        }
         if let Some((_, staged)) = staged.filter(|(at, _)| *at == index) {
             filter.push_str(&staged.filter(segment.parts.len(), index, frames));
-        } else {
+        } else if !bounded || frames > 0 {
             // Moved `lead` later, the in point is frame `first` of the grid.
             // Keep the earlier pictures so EOF doesn't lose its last frame.
             let video_preroll = preroll + (part.video_skip - part.skip);
@@ -99,6 +113,11 @@ pub(super) fn concat_filter_for_canvas(
                 hwaccel::scale_pad_filter(width, height, false),
             ));
         }
+        if bounded && samples == 0 {
+            continue;
+        }
+        sounds.push_str(&format!("[pa{index}]"));
+        sound_count += 1;
         if clip.has_audio && clip.volume > 0.0 {
             filter.push_str(&format!(
                 "[{index}:a]aresample={SAMPLE_RATE}:async=1:first_pts=0,atrim=start_sample={},\
@@ -113,16 +132,14 @@ pub(super) fn concat_filter_for_canvas(
                  aformat=sample_fmts=fltp:channel_layouts=stereo[pa{index}];\n"
             ));
         }
-        pictures.push_str(&format!("[pv{index}]"));
-        sounds.push_str(&format!("[pa{index}]"));
     }
     // Numbered from the segment's first frame, the frames carry project time,
     // which the overlays, subtitles and danmaku are laid out in. Concat would
     // also time a part of one frame as lasting none.
-    let (count, first) = (segment.parts.len(), segment.first_frame);
+    let first = segment.first_frame;
     filter.push_str(&format!(
-        "{pictures}concat=n={count}:v=1:a=0,setpts=(N+{first})/{fps}/TB[joined];\n\
-         {sounds}concat=n={count}:v=0:a=1[{audio}];\n"
+        "{pictures}concat=n={picture_count}:v=1:a=0,setpts=(N+{first})/{fps}/TB[joined];\n\
+         {sounds}concat=n={sound_count}:v=0:a=1[{audio}];\n"
     ));
     filter
 }

@@ -39,11 +39,11 @@ use crate::{
         message::{delete_message, get_messages, read_message},
         project::{
             create_project, create_project_from_material_range, delete_project, export_project,
-            generate_materials, get_material_danmu, get_material_peaks, get_material_usage,
-            get_media_list_item, get_project, get_project_frame_rate, get_projects,
-            update_project_info, update_project_output_settings, update_project_timeline,
-            ExportStarted, GeneratedMaterials, MediaKind, MediaListItem, OverlayImage,
-            ProjectBrief, ProjectFrameRate, ProjectView,
+            export_project_materials, generate_materials, get_material_danmu, get_material_peaks,
+            get_material_usage, get_media_list_item, get_project, get_project_frame_rate,
+            get_projects, update_project_info, update_project_output_settings,
+            update_project_timeline, ExportStarted, GeneratedMaterials, MediaKind, MediaListItem,
+            OverlayImage, ProjectBrief, ProjectFrameRate, ProjectView,
         },
         recorder::{
             add_recorder, delete_archive, delete_archives, export_danmu, fetch_hls,
@@ -79,7 +79,7 @@ use crate::{
     },
     http_server::websocket,
     material::Peaks,
-    project::{RenderSettings, Timeline},
+    project::{ProjectExportRange, RenderSettings, Timeline},
     recorder_manager::{
         ArchiveRecord, ClipRangeParams, GenerateWholeClipParams, RecorderList, RecorderStatus,
     },
@@ -1602,6 +1602,34 @@ async fn handler_export_project(
     )
     .await?;
     Ok(Json(ApiResponse::success(started)))
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ExportProjectMaterialsRequest {
+    event_id: String,
+    id: i64,
+    timeline: Timeline,
+    ranges: Vec<ProjectExportRange>,
+    subtitle_ass: Option<String>,
+    overlays: Option<Vec<OverlayImage>>,
+}
+
+async fn handler_export_project_materials(
+    state: axum::extract::State<State>,
+    Json(param): Json<ExportProjectMaterialsRequest>,
+) -> Result<Json<ApiResponse<TaskRow>>, ApiError> {
+    let task = export_project_materials(
+        state.0,
+        param.event_id,
+        param.id,
+        param.timeline,
+        param.ranges,
+        param.subtitle_ass,
+        param.overlays,
+    )
+    .await?;
+    Ok(Json(ApiResponse::success(task)))
 }
 
 #[derive(Deserialize)]

@@ -1,5 +1,6 @@
 mod av1;
 mod interpolation;
+mod project_range;
 
 use std::sync::{Arc, Mutex};
 use std::time::UNIX_EPOCH;
@@ -59,8 +60,8 @@ fn portrait_and_square_canvases_fit_the_entire_main_picture() {
             30.0,
             "outa",
             canvas,
+            (false, None),
             false,
-            None,
         );
         let size = format!("{}:{}", canvas.0, canvas.1);
         assert!(filter.contains(&format!(

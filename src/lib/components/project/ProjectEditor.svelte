@@ -186,6 +186,7 @@
   import { renderOverlayImages, StickerLoadError } from "./overlay-render";
   import ShapePanel from "./ShapePanel.svelte";
   import OverlayStage, { type OverlayChanges } from "./OverlayStage.svelte";
+  import ProjectRangeExport from "./ProjectRangeExport.svelte";
   import ProjectTimelineView, { artworkLabel, type AudioDrop, type MaterialInfo } from "./ProjectTimeline.svelte";
   import "./project-editor.css";
 
@@ -197,6 +198,7 @@
   }
 
   let { projectId, preview }: Props = $props();
+  let rangeExport: ReturnType<typeof ProjectRangeExport> | undefined = $state();
 
   /** How long a text or sticker lasts when added. */
   const OVERLAY_DURATION = 3;
@@ -1696,10 +1698,11 @@
     }
     if (showStyleEditor || showShortcutHelp || showAiModal || uploadDraft) return;
     const target = event.target instanceof Element ? event.target : null;
-    if (target?.closest("input, textarea, select, [contenteditable], [data-hotkey-block], [role=dialog]") || event.altKey) {
+    if (target?.closest("input, textarea, select, [contenteditable], [data-hotkey-block], [role=dialog]") || event.altKey || event.isComposing) {
       return;
     }
     if (event.key === "Enter" && target?.closest(".transport button")) return;
+    if ((event.code === "Enter" || event.code === "Space") && target?.closest("[data-project-range-export] button")) return;
     if (event.key === "Escape" && selectedOverlayId) {
       event.preventDefault();
       selectOverlay(null);
@@ -1747,6 +1750,8 @@
       KeyO: () => setPreview("end"),
       Delete: deleteSelection,
       Backspace: deleteSelection,
+      BracketLeft: () => rangeExport?.markIn(),
+      BracketRight: () => rangeExport?.markOut(),
       Enter: () => {
         if (selectedOverlay?.kind === "text") startEditing(selectedOverlay.id, true);
       },
@@ -2343,6 +2348,16 @@
       </div>
     </div>
 
+    {#if !preview}
+      <ProjectRangeExport
+        bind:this={rangeExport}
+        {time}
+        {duration}
+        enabled={doc.project !== null && timeline.clips.length > 0 && !exporter.pendingResolution}
+        onSeek={seek}
+        onSubmit={(id, ranges) => exporter.exportRangesAsMaterials(id, ranges)}
+      />
+    {/if}
     <ProjectTimelineView
       readOnly={!!preview}
       {timeline}

@@ -139,7 +139,7 @@ test("queue enforces UTF-8 document and retained PNG cache bounds", async () => 
   assert.equal(h.requests.length, 11, "large PNG is displayed but not retained");
 });
 
-test("generated preview and export callers share the native subtitle document", async () => {
+test("the editors mount native subtitle preview and upload submits the native subtitle document", async () => {
   const root = new URL("../../src/lib/components/", import.meta.url);
   const project = await readFile(new URL("project/ProjectEditor.svelte", root), "utf8");
   const exporter = await readFile(new URL("project/project-editor-export.svelte.ts", root), "utf8");

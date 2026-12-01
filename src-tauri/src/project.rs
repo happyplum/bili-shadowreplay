@@ -30,7 +30,9 @@ mod artwork;
 mod dock;
 pub use artwork::{ArtworkEasing, ArtworkKeyframe};
 pub(crate) use dock::{subtitle_space, MotionDock};
+mod export_range;
 mod material_range;
+pub use export_range::ProjectExportRange;
 pub use material_range::MaterialClipRange;
 
 pub const TIMELINE_VERSION: u32 = 1;

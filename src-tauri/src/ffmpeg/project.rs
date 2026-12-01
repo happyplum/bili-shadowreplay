@@ -33,7 +33,9 @@ use recorder::danmu::DanmuEntry;
 
 use crate::danmu2ass::Danmu2AssOptions;
 use crate::progress::progress_reporter::ProgressReporterTrait;
-use crate::project::{ArtworkAnimation, ArtworkKeyframe, VideoCrop, VideoMotion, MAX_FPS};
+use crate::project::{
+    ArtworkAnimation, ArtworkKeyframe, ProjectExportRange, VideoCrop, VideoMotion, MAX_FPS,
+};
 
 use super::{
     danmu, hwaccel,
@@ -47,6 +49,7 @@ mod filter;
 mod interpolation;
 mod motion;
 mod motion_io;
+mod range;
 mod rife;
 pub(crate) use interpolation::CACHE_VERSION as INTERPOLATION_VERSION;
 mod segment;
@@ -61,7 +64,7 @@ impl ProjectRender<'_> {
     }
 }
 
-use audio::join_segments;
+use audio::{join_segments, place_sounds};
 use cache::{
     clean_cache, digest, file_identity, overlay_image_name, segment_sound_name, segment_video_name,
     CacheKeep, RenderWorkspace,
@@ -315,6 +318,29 @@ pub async fn render_project_with_resources<R: ProgressReporterTrait>(
     Ok(())
 }
 
+/// Render just the selected project frames. Use a private workspace so a
+/// partial export never prunes the persistent cache of a full export.
+pub async fn render_project_range_with_resources<R: ProgressReporterTrait>(
+    reporter: &R,
+    mut job: ProjectRender<'_>,
+    range: ProjectExportRange,
+    resources: Vec<ffmpeg_utils::MediaResourceLease>,
+) -> Result<(), String> {
+    range.validate(job.clips.iter().map(|clip| clip.duration).sum())?;
+    job.segment_cache = None;
+    let pipeline = hwaccel::get_render_pipeline(&job.render_settings).await;
+    render_selection(
+        reporter,
+        &job,
+        SEGMENT_LIMITS,
+        pipeline,
+        resources,
+        Some(range),
+    )
+    .await?;
+    Ok(())
+}
+
 /// How many segments a render had, and how many of them it found rendered.
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct RenderStats {
@@ -347,8 +373,19 @@ async fn render_with_pipeline_and_resources<R: ProgressReporterTrait>(
     reporter: &R,
     job: &ProjectRender<'_>,
     limits: SegmentLimits,
+    pipeline: hwaccel::RenderPipeline,
+    resources: Vec<ffmpeg_utils::MediaResourceLease>,
+) -> Result<RenderStats, String> {
+    render_selection(reporter, job, limits, pipeline, resources, None).await
+}
+
+async fn render_selection<R: ProgressReporterTrait>(
+    reporter: &R,
+    job: &ProjectRender<'_>,
+    limits: SegmentLimits,
     mut pipeline: hwaccel::RenderPipeline,
     resources: Vec<ffmpeg_utils::MediaResourceLease>,
+    range: Option<ProjectExportRange>,
 ) -> Result<RenderStats, String> {
     job.render_settings.validate()?;
     if job.clips.is_empty() {
@@ -436,13 +473,31 @@ async fn render_with_pipeline_and_resources<R: ProgressReporterTrait>(
         .collect();
     let segments = plan_segments(&clips, base_fps, limits);
     let fps = job.render_fps();
-    let segments = if job.render_settings.frame_interpolation {
-        let segments = interpolation::picture_grid(segments, &job.clips, base_fps);
-        interpolation::validate_inputs(&job.clips, &segments).await?;
-        segments
+    let grid = if job.render_settings.frame_interpolation {
+        interpolation::picture_grid(segments, &job.clips, base_fps)
     } else {
         segments
     };
+    let selection = range
+        .map(|range| {
+            range::Selection::new(
+                &grid,
+                fps,
+                range,
+                job.clips.iter().map(|clip| clip.duration).sum(),
+            )
+        })
+        .transpose()?;
+    let mut mixed = place_sounds(&job.sounds, &grid);
+    let segments = if let Some(selected) = &selection {
+        selected.cut_sounds(&mut mixed);
+        &selected.segments
+    } else {
+        &grid
+    };
+    if job.render_settings.frame_interpolation {
+        interpolation::validate_inputs(&job.clips, segments).await?;
+    }
 
     let mut pictures = Vec::with_capacity(job.overlays.len());
     let mut files = HashMap::new();
@@ -529,9 +584,16 @@ async fn render_with_pipeline_and_resources<R: ProgressReporterTrait>(
 
     let keys: Vec<String> = segments
         .iter()
-        .map(|segment| {
+        .enumerate()
+        .map(|(index, segment)| {
             let overlays = shown_in_segment(job, segment);
-            render.key(segment, &overlays)
+            if selection.is_some() {
+                // Private range workspace. Distinct positions can have
+                // different decoder lookahead at an original part boundary.
+                format!("{index:032x}")
+            } else {
+                render.key(segment, &overlays)
+            }
         })
         .collect();
     let total = segments.iter().map(|segment| segment.frames).sum::<u64>() as f64 / fps;
@@ -580,12 +642,15 @@ async fn render_with_pipeline_and_resources<R: ProgressReporterTrait>(
     };
     stream::iter(pending.into_iter().map(Ok::<_, String>))
         .try_for_each_concurrent(workers, |(index, segment, key)| {
+            let original = selection.as_ref().map(|s| &grid[s.originals[index]]);
             let (render, progress) = (
                 &render,
                 progress.segment(index, segment.frames as f64 / fps),
             );
             async move {
-                render.segment(index, segment, key, &progress).await?;
+                render
+                    .segment(index, segment, original, key, &progress)
+                    .await?;
                 progress.finished().await;
                 Ok(())
             }
@@ -595,8 +660,8 @@ async fn render_with_pipeline_and_resources<R: ProgressReporterTrait>(
     join_segments(
         reporter,
         &directory,
-        (&segments, &keys),
-        &job.sounds,
+        (segments, &keys),
+        mixed,
         fps,
         &output,
         workspace,

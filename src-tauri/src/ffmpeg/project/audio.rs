@@ -34,15 +34,17 @@ pub(super) struct PlacedSound<'a> {
     pub(super) sound: &'a RenderSound,
     pub(super) first: u64,
     pub(super) samples: u64,
+    original_samples: u64,
+    pub(super) offset: u64,
     pub(super) duck: Vec<(u64, f32)>,
 }
 
 impl PlacedSound<'_> {
     /// Where the sound's input is seeked to in its file, and how much of the
     /// input comes before what is heard.
-    fn seek(&self) -> (f64, f64) {
-        let start = self.sound.source_start.max(0.0);
-        let seek = if self.sound.seek {
+    pub(super) fn seek(&self) -> (f64, f64) {
+        let start = self.sound.source_start.max(0.0) + self.offset as f64 / SAMPLE_RATE;
+        let seek = if self.sound.seek || self.offset != 0 {
             (start - PREROLL).max(0.0)
         } else {
             0.0
@@ -80,6 +82,8 @@ pub(super) fn place_sounds<'a>(
                 sound,
                 first,
                 samples,
+                original_samples: samples,
+                offset: 0,
                 duck,
             }
         })
@@ -123,16 +127,26 @@ pub(super) fn sound_filter(
     for (index, placed) in sounds.iter_mut().enumerate() {
         let (sound, samples) = (placed.sound, placed.samples);
         let (_, skip) = placed.seek();
-        let (fade_in, fade_out) = fade_samples(sound, samples);
+        let (fade_in, fade_out) = fade_samples(sound, placed.original_samples);
+        let shifted = placed.offset != 0 && (fade_in != 0 || fade_out != 0);
         let mut fades = String::new();
+        if shifted {
+            fades.push_str(&format!(
+                ",asettb=1/{SAMPLE_RATE},asetpts=N+{}",
+                placed.offset
+            ));
+        }
         if fade_in > 0 {
             fades.push_str(&format!(",afade=t=in:ns={fade_in}"));
         }
         if fade_out > 0 {
             fades.push_str(&format!(
                 ",afade=t=out:ss={}:ns={fade_out}",
-                samples - fade_out
+                placed.original_samples - fade_out
             ));
+        }
+        if shifted {
+            fades.push_str(",asetpts=PTS-STARTPTS");
         }
         // One streamed multiplier per affected sound, independent of cue count.
         // Apply after trim and fades, before combining with any other sound.
@@ -189,7 +203,7 @@ pub(super) async fn join_segments<R: ProgressReporterTrait>(
     reporter: &R,
     directory: &Path,
     (segments, keys): (&[Segment], &[String]),
-    mixed: &[RenderSound],
+    mut mixed: Vec<PlacedSound<'_>>,
     fps: f64,
     output: &Path,
     resource: ffmpeg_utils::MediaResourceLease,
@@ -221,7 +235,6 @@ pub(super) async fn join_segments<R: ProgressReporterTrait>(
         input.format = Some("concat".into());
         inputs.push(input);
     }
-    let mut mixed = place_sounds(mixed, segments);
     let (filter_graph, audio_source) = if mixed.is_empty() {
         (
             None,

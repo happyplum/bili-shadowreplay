@@ -10,17 +10,17 @@ const defaults = () => ({ codec: "hevc", priority: "speed", bitrate_kbps: 10000,
 
 // Load the real export controller module. Static services and I/O come through
 // the module's own imports, replaced by the fixture's synthetic bindings.
-async function fixture({ desktop = true, pick = async () => "/export.mp4", danmu = false } = {}) {
-  const calls = [], patches = [], exports = [], alerts = [], downloads = [];
+async function fixture({ desktop = true, pick = async () => "/export.mp4", danmu = false, subtitles = false } = {}) {
+  const calls = [], patches = [], exports = [], alerts = [], downloads = [], batches = [];
   const saved = {
     ...timelineApi.emptyTimeline(),
     clips: [{ id: "clip", material_id: 1, start: 0, end: 10 }],
-    subtitles: [],
+    subtitles: subtitles ? [{ id: "sub", clip_id: "clip", start: 0.5, end: 2.5, text: "fixture cue" }] : [],
     danmu,
     render_settings: defaults(),
   };
   const f = {
-    calls, patches, exports, alerts, downloads, saved,
+    calls, patches, exports, alerts, downloads, batches, saved,
     desktop, pick,
     invoke: async (command, args) => defaultInvoke(command, args),
   };
@@ -30,6 +30,11 @@ async function fixture({ desktop = true, pick = async () => "/export.mp4", danmu
       patches.push(plain(args));
       if (args.danmu != null) saved.danmu = args.danmu;
       if (args.renderSettings != null) saved.render_settings = plain(args.renderSettings);
+    } else if (command === "get_project_frame_rate") {
+      return 30;
+    } else if (command === "export_project_materials") {
+      batches.push(plain(args));
+      return { id: args.eventId };
     } else if (command === "export_project") {
       exports.push(plain(args));
       return { path: args.target ?? "/export.mp4", download: desktop ? null : "clip-1.mp4" };
@@ -256,6 +261,38 @@ test("web export saves explicit false and new settings without opening a file pi
   assert.equal(f.exports[0].timeline.danmu, false);
   assert.deepEqual(f.alerts, []);
 });
+
+test("range export submits independent windows and the original-time ASS without saving the project", async () => {
+  const f = await fixture({ subtitles: true });
+  const ranges = [{ start: 1.5, end: 3 }, { start: 7, end: 8 }];
+  const snapshot = plain(f.doc.timeline);
+  const task = await f.state.exportRangesAsMaterials("batch-1", ranges);
+  assert.equal(task.id, "batch-1");
+  assert.deepEqual(f.calls, ["get_project_frame_rate", "export_project_materials"]);
+  assert.deepEqual(f.batches[0].ranges, ranges);
+  assert.deepEqual(f.batches[0].timeline, snapshot);
+  // 30 fps ASS boundaries use the previous frame's midpoint, in centiseconds.
+  const cue = f.batches[0].subtitleAss.split("\n").find((line) => line.startsWith("Dialogue: "));
+  assert.deepEqual(cue.split(",").slice(1, 3), ["0:00:00.48", "0:00:02.48"]);
+  assert.ok(cue.endsWith(",fixture cue"));
+  assert.deepEqual(f.doc.timeline, snapshot);
+
+  // The file export must still send the same native subtitle document.
+  await f.state.openSettings();
+  await f.state.confirm();
+  assert.equal(f.exports[0].subtitleAss, f.batches[0].subtitleAss);
+});
+
+test("both export destinations omit the ASS document when there are no visible cues", async () => {
+  const f = await fixture({ subtitles: false });
+  await f.state.exportRangesAsMaterials("batch-1", [{ start: 1.5, end: 3 }]);
+  await f.state.openSettings();
+  await f.state.confirm();
+  assert.equal(f.batches[0].subtitleAss, null);
+  assert.equal(f.exports[0].subtitleAss, null);
+  assert.equal(f.calls.includes("get_project_frame_rate"), false);
+});
+
 
 test("editor resolution previews immediately and persists through the output settings endpoint", async () => {
   const f = await fixture({ danmu: true });

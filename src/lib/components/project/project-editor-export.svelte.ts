@@ -127,6 +127,39 @@ export class ProjectExport {
       this.settings.frame_interpolation_engine !== before.frame_interpolation_engine;
   }
 
+  private async prepareRenderAssets(exported: ExportDocument["timeline"]) {
+    const style = $state.snapshot(this.options.getSubtitleStyle());
+    const overlayImages = await this.options.renderOverlays(exported);
+    if (!overlayImages) return;
+    const exportedSubtitles = visibleSubtitles(exported).length > 0;
+    // On the frames of the render, also when exporting before the editor
+    // learned them.
+    let fps = this.options.getFrameRate();
+    if (exportedSubtitles) {
+      const sourceKey = this.options.getFrameRateKey();
+      try {
+        fps = await invoke<number>("get_project_frame_rate", frameRateQuery(exported));
+        // Kept for the edits after, as when the editor learns it itself.
+        if (!this.options.getFrameRate() && this.options.getFrameRateKey() === sourceKey) {
+          this.options.adoptFrameRate(fps, sourceKey);
+        }
+      } catch (error) {
+        console.warn("Failed to load the project's frame rate:", error);
+      }
+    }
+    const exportedAss = buildSubtitleAss(projectCues(exported, exportSubtitleFps(exported, fps)), style);
+    return { overlays: overlayImages, subtitleAss: exportedSubtitles ? exportedAss : null };
+  }
+
+  async exportRangesAsMaterials(eventId: string, ranges: { start: number; end: number }[]) {
+    const timeline = this.options.doc.timeline;
+    const assets = await this.prepareRenderAssets(timeline);
+    if (!assets) throw new Error("无法生成叠加画面");
+    return invoke<TaskRow>("export_project_materials", {
+      id: this.options.doc.projectId, eventId, timeline, ranges, ...assets,
+    });
+  }
+
   /** Write the timeline to a file the user picks, or download it on the web. */
   private async exportProject() {
     const doc = this.options.doc;
@@ -169,25 +202,8 @@ export class ProjectExport {
     // Texts and stickers are burned as drawn here, from the timeline exported.
     const exported = doc.timeline;
     const exportedBase = doc.baseSnapshot;
-    const overlayImages = await this.options.renderOverlays(exported);
-    if (!overlayImages) return;
-    const exportedSubtitles = visibleSubtitles(exported).length > 0;
-    // On the frames of the render, also when exporting before the editor
-    // learned them.
-    let fps = this.options.getFrameRate();
-    if (exportedSubtitles) {
-      const sourceKey = this.options.getFrameRateKey();
-      try {
-        fps = await invoke<number>("get_project_frame_rate", frameRateQuery(exported));
-        // Kept for the edits after, as when the editor learns it itself.
-        if (!this.options.getFrameRate() && this.options.getFrameRateKey() === sourceKey) {
-          this.options.adoptFrameRate(fps, sourceKey);
-        }
-      } catch (error) {
-        console.warn("Failed to load the project's frame rate:", error);
-      }
-    }
-    const exportedAss = buildSubtitleAss(projectCues(exported, exportSubtitleFps(exported, fps)), this.options.getSubtitleStyle());
+    const assets = await this.prepareRenderAssets(exported);
+    if (!assets) return;
     const eventId = generateEventId();
     this.exporting = eventId;
     try {
@@ -200,8 +216,7 @@ export class ProjectExport {
         eventId,
         id: doc.projectId,
         timeline: exported,
-        subtitleAss: exportedSubtitles ? exportedAss : null,
-        overlays: overlayImages,
+        ...assets,
         target,
         base: exportedBase,
       });
