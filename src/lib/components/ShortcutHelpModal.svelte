@@ -55,8 +55,8 @@
   ];
 
   const editShortcuts: Shortcut[] = [
-    { keys: [["["]], description: "在播放头处设置导出入点" },
-    { keys: [["]"]], description: "在播放头处设置出点并加入导出选区" },
+    { keys: [["["]], description: "在播放头处设置入点（再次设置会覆盖）" },
+    { keys: [["]"]], description: "在播放头处设置出点（再次设置会覆盖）" },
     { keys: [["Ctrl/⌘", "B"]], description: "在播放头处分割选中的叠加内容或片段" },
     { keys: [["Delete"], ["Backspace"]], description: "删除选中的片段、字幕或叠加内容" },
     { keys: [["Ctrl/⌘", "D"]], description: "复制选中的文字、贴纸或画中画" },

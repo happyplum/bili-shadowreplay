@@ -199,6 +199,8 @@
 
   let { projectId, preview }: Props = $props();
   let rangeExport: ReturnType<typeof ProjectRangeExport> | undefined = $state();
+  let inPoint: number | null = $state(null);
+  let outPoint: number | null = $state(null);
 
   /** How long a text or sticker lasts when added. */
   const OVERLAY_DURATION = 3;
@@ -2354,6 +2356,8 @@
         {time}
         {duration}
         enabled={doc.project !== null && timeline.clips.length > 0 && !exporter.pendingResolution}
+        bind:inPoint
+        bind:outPoint
         onSeek={seek}
         onSubmit={(id, ranges) => exporter.exportRangesAsMaterials(id, ranges)}
       />
@@ -2369,6 +2373,8 @@
       {previewRange}
       {time}
       {zoom}
+      {inPoint}
+      {outPoint}
       {selectedClipId}
       {selectedSubtitleId}
       {selectedOverlayId}

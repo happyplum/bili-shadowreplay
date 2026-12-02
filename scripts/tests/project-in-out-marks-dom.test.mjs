@@ -1,0 +1,171 @@
+import assert from "node:assert/strict";
+import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { readFile, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test from "node:test";
+import { JSDOM } from "jsdom";
+import { compile } from "svelte/compiler";
+import { register } from "node:module";
+
+// Production modules import each other without ".ts", and the compiled
+// components live in a temp dir; this hook resolves both.
+register("./ts-resolve-hook.mjs", import.meta.url);
+
+// Svelte's client runtime reads `window` when it loads, so the DOM goes up
+// before anything Svelte is imported (the pattern of ai-message-render.test).
+const dom = new JSDOM('<div id="toolbar"></div><div id="track"></div>', { pretendToBeVisual: true, url: "http://localhost/" });
+// Run as the desktop shell does: the Tauri bridge present, so the event
+// client takes its local path instead of opening a socket to a server.
+dom.window.__TAURI_INTERNALS__ = {
+  transformCallback: () => 1,
+  invoke: async (name) => name === "get_tasks" ? [{ id: "t1", status: "pending" }, { id: "q", status: "pending" }] : 1,
+};
+dom.window.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener() {} };
+for (const key of ["window", "document", "navigator", "localStorage", "location", "Element", "Node", "Text", "Comment", "HTMLElement", "HTMLMediaElement", "HTMLVideoElement", "HTMLCanvasElement", "MutationObserver", "getComputedStyle", "requestAnimationFrame", "cancelAnimationFrame"]) {
+  Object.defineProperty(globalThis, key, { configurable: true, value: key === "window" ? dom.window : dom.window[key] });
+}
+// jsdom has no layout, so the timeline's waveform-resize observer never fires.
+dom.window.HTMLCanvasElement.prototype.getContext = () => null;
+globalThis.ResizeObserver = class { observe() {} unobserve() {} disconnect() {} };
+
+// Compile the real components to real ES modules on disk, so every import is a
+// real Node module with live bindings (no vm, no export snapshots).
+const out = mkdtempSync(join(tmpdir(), "inout-dom-"));
+const componentDir = new URL("../../src/lib/components/project/", import.meta.url);
+const iconNames = new Set();
+const compiled = [];
+for (const [from, to] of [
+  ["src/lib/components/project/ProjectRangeExport.svelte", "ProjectRangeExport.js"],
+  ["src/lib/components/project/ProjectTimeline.svelte", "ProjectTimeline.js"],
+]) {
+  const source = (await readFile(new URL(`../../${from}`, import.meta.url), "utf8")).replace(/import \{([^}]+)\} from "lucide-svelte";/g, (_m, names) => {
+    for (const name of names.split(",").map((s) => s.trim())) iconNames.add(name);
+    return `import { ${names.trim()} } from "./icons.js";`;
+  });
+  const js = compile(source, { generate: "client" }).js.code;
+  // Point relative imports at the real sources, as absolute file URLs; the
+  // icon stub stays beside the compiled output.
+  const relocated = js.replace(/from (["'])(\.\.?\/[^"']+)\1/g, (_m, quote, spec) => spec === "./icons.js" ? _m : `from ${quote}${new URL(spec, componentDir).href}${quote}`);
+  compiled.push([to, relocated]);
+}
+// Icons carry no behaviour and the icon set does not load under Node: a plain
+// module exporting each icon as a component function that renders nothing.
+await writeFile(join(out, "icons.js"), `${[...iconNames].map((n) => `export const ${n} = () => null;`).join("\n")}\n`);
+for (const [to, js] of compiled) await writeFile(join(out, to), js);
+
+test("the one in point and out point land on the timeline as marks and export as one window", async () => {
+  const window = dom.window;
+  const { mount, flushSync, unmount } = await import(new URL("./index-client.js", import.meta.resolve("svelte")));
+  const { proxy } = await import("svelte/internal/client");
+  const { default: Toolbar } = await import(`file://${join(out, "ProjectRangeExport.js").replace(/\\/g, "/")}`);
+  const { default: Track } = await import(`file://${join(out, "ProjectTimeline.js").replace(/\\/g, "/")}`);
+  const { emptyTimeline } = await import("../../src/lib/project-timeline.ts");
+
+  const duration = 60;
+  const state = proxy({ time: 0, inPoint: null, outPoint: null });
+  const submitted = [];
+  const noAudio = new Map();
+  const timeline = { ...JSON.parse(JSON.stringify(emptyTimeline())), clips: [{ id: "c1", material_id: 1, start: 0, end: duration }] };
+  const materials = new Map([[1, { id: 1, name: "A", coverUrl: "", url: "", file: "a.mp4", duration }]]);
+  let toolbar, track;
+  try {
+    toolbar = mount(Toolbar, {
+      target: window.document.getElementById("toolbar"),
+      props: {
+        get time() { return state.time; },
+        duration,
+        enabled: true,
+        get inPoint() { return state.inPoint; },
+        set inPoint(value) { state.inPoint = value; },
+        get outPoint() { return state.outPoint; },
+        set outPoint(value) { state.outPoint = value; },
+        onSeek: (time) => (state.time = time),
+        onSubmit: async (_eventId, ranges) => { submitted.push(JSON.parse(JSON.stringify(ranges))); return { id: "t1", status: "pending" }; },
+      },
+    });
+    track = mount(Track, {
+      target: window.document.getElementById("track"),
+      props: {
+        timeline, materials, peaks: noAudio, audioFiles: noAudio, audioPeaks: noAudio, frameRate: 30,
+        get time() { return state.time; },
+        zoom: 1,
+        get inPoint() { return state.inPoint; },
+        get outPoint() { return state.outPoint; },
+        selectedClipId: null, selectedSubtitleId: null, selectedOverlayId: null, selectedAudioId: null, stickerUrls: noAudio,
+        onSeek: (time) => (state.time = time),
+        onPreview() {}, onCommit() {}, onSelectClip() {}, onSelectSubtitle() {}, onSelectOverlay() {}, onSelectAudio() {},
+        onDropMaterial() {}, onDropOverlay() {}, onLiftClip() {}, onDropAudio() {}, onZoom() {},
+      },
+    });
+    flushSync();
+    const doc = window.document;
+    const button = (label) => [...doc.querySelectorAll("[data-project-range-export] button")].find((b) => b.textContent.includes(label));
+    const exportButton = () => button("导出为素材");
+    // The timeline publishes its pixel scale as `--pps` on .content; each mark's
+    // `left` is its time times that scale. Compare as times, so sub-pixel
+    // formatting cannot matter.
+    const pps = () => Number.parseFloat(doc.querySelector(".content").style.getPropertyValue("--pps"));
+    const near = (value) => Math.round(value * 1e6) / 1e6;
+    const marks = () => {
+      const read = (el) => Number.parseFloat(el.style.left) / pps();
+      return {
+        in: [...doc.querySelectorAll("[data-in-mark]")].map((el) => near(read(el))),
+        out: [...doc.querySelectorAll("[data-out-mark]")].map((el) => near(read(el))),
+        span: [...doc.querySelectorAll("[data-range-span]")].map((el) => [near(read(el)), near(Number.parseFloat(el.style.width) / pps())]),
+      };
+    };
+
+    // SC1: mark in at 5 s, move, mark out at 20 s.
+    state.time = 5;
+    flushSync(() => button("设入点").click());
+    state.time = 20;
+    flushSync(() => button("设出点").click());
+    assert.deepEqual([state.inPoint, state.outPoint], [5, 20]);
+    assert.deepEqual(marks(), { in: [5], out: [20], span: [[5, 15]] });
+    state.time = 20;
+    flushSync();
+    assert.equal(exportButton().disabled, false);
+    assert.match(button("设入点").textContent, /0:0?5\.00/);
+
+    // SC2: re-marking replaces the earlier point; one mark each, never two.
+    state.time = 8;
+    flushSync(() => button("设入点").click());
+    state.time = 30;
+    flushSync(() => button("设出点").click());
+    assert.deepEqual(marks(), { in: [8], out: [30], span: [[8, 22]] });
+
+    // An out point before the in point is kept on the track, reported, and blocks export.
+    state.time = 3;
+    flushSync(() => button("设出点").click());
+    assert.deepEqual(marks(), { in: [8], out: [3], span: [] });
+    state.time = 3;
+    flushSync();
+    assert.equal(exportButton().disabled, true);
+    assert.match(doc.querySelector(".range-error").textContent, /出点必须晚于入点/);
+
+    // Clicking a mark seeks the playhead to it.
+    flushSync(() => doc.querySelector("[data-in-mark]").click());
+    assert.equal(state.time, 8);
+
+    // Back to a valid window, then export: exactly that window is submitted.
+    state.time = 30;
+    flushSync(() => button("设出点").click());
+    flushSync(() => exportButton().click());
+    await new Promise((resolve) => setImmediate(resolve));
+    flushSync();
+    assert.deepEqual(submitted, [[{ start: 8, end: 30 }]]);
+    // While the export runs, marking and exporting are locked.
+    assert.equal(button("设入点").disabled, true);
+    assert.equal(button("设出点").disabled, true);
+    assert.match(doc.querySelector(".range-result").textContent, /正在导出/);
+    state.time = 12;
+    flushSync(() => button("设入点").click());
+    assert.equal(state.inPoint, 8);
+    assert.deepEqual(marks(), { in: [8], out: [30], span: [[8, 22]] });
+  } finally {
+    await unmount(toolbar).catch(() => {});
+    await unmount(track).catch(() => {});
+    rmSync(out, { recursive: true, force: true });
+  }
+});

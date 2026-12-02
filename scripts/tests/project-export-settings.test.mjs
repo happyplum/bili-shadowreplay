@@ -262,14 +262,15 @@ test("web export saves explicit false and new settings without opening a file pi
   assert.deepEqual(f.alerts, []);
 });
 
-test("range export submits independent windows and the original-time ASS without saving the project", async () => {
+test("in/out export submits exactly the one marked window and the original-time ASS without saving the project", async () => {
   const f = await fixture({ subtitles: true });
-  const ranges = [{ start: 1.5, end: 3 }, { start: 7, end: 8 }];
+  const range = { start: 1.5, end: 3 };
   const snapshot = plain(f.doc.timeline);
-  const task = await f.state.exportRangesAsMaterials("batch-1", ranges);
-  assert.equal(task.id, "batch-1");
+  const task = await f.state.exportRangesAsMaterials("cut-1", [range]);
+  assert.equal(task.id, "cut-1");
   assert.deepEqual(f.calls, ["get_project_frame_rate", "export_project_materials"]);
-  assert.deepEqual(f.batches[0].ranges, ranges);
+  // One in point and one out point: the payload is that window and nothing else.
+  assert.deepEqual(f.batches[0].ranges, [range]);
   assert.deepEqual(f.batches[0].timeline, snapshot);
   // 30 fps ASS boundaries use the previous frame's midpoint, in centiseconds.
   const cue = f.batches[0].subtitleAss.split("\n").find((line) => line.startsWith("Dialogue: "));

@@ -98,6 +98,10 @@
     time: number;
     /** 1 fits the whole project into view. */
     zoom: number;
+    /** The one export in point on the timeline, in seconds; null when unset. */
+    inPoint?: number | null;
+    /** The one export out point on the timeline, in seconds; null when unset. */
+    outPoint?: number | null;
     selectedClipId: string | null;
     selectedSubtitleId: string | null;
     selectedOverlayId: string | null;
@@ -138,6 +142,8 @@
     previewRange,
     time,
     zoom,
+    inPoint = null,
+    outPoint = null,
     selectedClipId,
     selectedSubtitleId,
     selectedOverlayId,
@@ -1598,6 +1604,21 @@
       {#if snapTime !== null}
         <div class="snap-line" style:left="{snapTime * pxPerSecond}px"></div>
       {/if}
+      {#if inPoint !== null && outPoint !== null && outPoint > inPoint}
+        <div class="range-span" style:left="{inPoint * pxPerSecond}px" style:width="{(outPoint - inPoint) * pxPerSecond}px" style:top="{RULER_HEIGHT}px" data-range-span></div>
+      {/if}
+      {#if inPoint !== null}
+        <!-- svelte-ignore a11y_click_events_have_key_events -->
+        <!-- svelte-ignore a11y_no_static_element_interactions -->
+        <button type="button" class="point-mark in-mark" style:left="{inPoint * pxPerSecond}px" title="入点 {formatTimecode(inPoint, 2)}" aria-label="跳到入点 {formatTimecode(inPoint, 2)}" onclick={() => onSeek(inPoint)} data-in-mark>
+          <span>{"{"}</span>
+        </button>
+      {/if}
+      {#if outPoint !== null}
+        <button type="button" class="point-mark out-mark" style:left="{outPoint * pxPerSecond}px" title="出点 {formatTimecode(outPoint, 2)}" aria-label="跳到出点 {formatTimecode(outPoint, 2)}" onclick={() => onSeek(outPoint)} data-out-mark>
+          <span>{"}"}</span>
+        </button>
+      {/if}
       <div class="playhead" style:left="{time * pxPerSecond}px">
         <span></span>
       </div>
@@ -2232,5 +2253,51 @@
     transform: translateX(-50%);
     border-radius: 0 0 2px 2px;
     background: #0a84ff;
+  }
+
+  /* Export in/out points: the bracket face sits on the ruler, the stem runs the tracks. */
+  .point-mark {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    z-index: 39;
+    width: 0;
+    padding: 0;
+    border: 0;
+    background: none;
+    color: #22c55e;
+    cursor: pointer;
+    pointer-events: auto;
+  }
+
+  .point-mark::before {
+    content: "";
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    left: 0;
+    width: 2px;
+    margin-left: -1px;
+    background: currentColor;
+  }
+
+  .point-mark span {
+    position: absolute;
+    top: 0;
+    left: 0;
+    transform: translateX(-50%);
+    font: 700 13px/24px ui-monospace, monospace;
+    pointer-events: none;
+  }
+
+  .out-mark { color: #f97316; }
+
+  .range-span {
+    position: absolute;
+    bottom: 0;
+    z-index: 1;
+    background: rgb(34 197 94 / 12%);
+    border-top: 1px solid rgb(34 197 94 / 55%);
+    pointer-events: none;
   }
 </style>
