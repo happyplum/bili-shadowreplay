@@ -60,6 +60,9 @@ impl VideoMetadata {
 pub struct AudioStreamMetadata {
     pub codec: String,
     pub sample_rate: u32,
+    /// Channels in the stream's layout; a copy concat reads every piece with
+    /// the first piece's layout, so a different count cannot be joined as is.
+    pub channels: u32,
     /// Timestamp of the first sample in seconds; absent when unknown.
     pub start_time: Option<f64>,
 }
@@ -400,6 +403,8 @@ fn describe(input: &format::context::Input) -> Result<MediaProbe, String> {
                 codec: codec_name(&parameters),
                 // SAFETY: the parameters are borrowed from the live input.
                 sample_rate: unsafe { (*parameters.as_ptr()).sample_rate.max(0) as u32 },
+                // SAFETY: the parameters are borrowed from the live input.
+                channels: unsafe { (*parameters.as_ptr()).ch_layout.nb_channels.max(0) as u32 },
                 start_time: timestamp(stream.start_time(), stream.time_base()),
             }
         });

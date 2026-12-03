@@ -293,6 +293,7 @@ mod preview_audio_tests {
         let aac = audio_timing(&AudioStreamMetadata {
             codec: "aac".to_string(),
             sample_rate: 48000,
+            channels: 2,
             start_time: Some(0.0),
         });
         assert_eq!(
@@ -307,6 +308,7 @@ mod preview_audio_tests {
         let mp3 = audio_timing(&AudioStreamMetadata {
             codec: "mp3".to_string(),
             sample_rate: 44100,
+            channels: 2,
             start_time: Some(0.025057),
         })
         .unwrap();
@@ -314,6 +316,7 @@ mod preview_audio_tests {
         let unknown = audio_timing(&AudioStreamMetadata {
             codec: "opus".to_string(),
             sample_rate: 48000,
+            channels: 2,
             start_time: None,
         })
         .unwrap();
@@ -322,6 +325,7 @@ mod preview_audio_tests {
             audio_timing(&AudioStreamMetadata {
                 codec: "aac".to_string(),
                 sample_rate: 0,
+                channels: 0,
                 start_time: None,
             }),
             None

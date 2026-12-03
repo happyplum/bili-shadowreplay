@@ -99,7 +99,8 @@ pub(crate) struct QuickCutCoverage {
 }
 
 /// The stream shape a copy concat needs every piece to share: codecs and
-/// dimensions, plus the video and audio clocks the first piece imposes.
+/// dimensions, plus the video and audio clocks and layout the first piece
+/// imposes on every later one.
 #[derive(Debug, Clone, PartialEq)]
 struct StreamShape {
     width: u32,
@@ -108,6 +109,7 @@ struct StreamShape {
     audio_codec: String,
     video_time_base: Option<(u32, u32)>,
     audio_sample_rate: Option<u32>,
+    audio_channels: Option<u32>,
 }
 
 impl StreamShape {
@@ -119,6 +121,7 @@ impl StreamShape {
             audio_codec: probe.metadata.audio_codec.clone(),
             video_time_base: probe.video_time_base,
             audio_sample_rate: probe.audio.as_ref().map(|audio| audio.sample_rate),
+            audio_channels: probe.audio.as_ref().map(|audio| audio.channels),
         }
     }
 }
@@ -468,22 +471,24 @@ mod tests {
     }
 
     /// A red or blue 160x90 30 fps H.264 source, 2 s, keyframes every 1 s,
-    /// on the given video time base; silent mono AAC at `sample_rate` when
-    /// given, no sound otherwise.
+    /// on the given video time base; silent AAC at `sample_rate` with `channels`
+    /// when a rate is given, no sound otherwise.
     async fn tinted_source(
         directory: &Path,
         color: &str,
         timescale: u32,
-        sample_rate: Option<u32>,
+        audio: Option<(u32, u32)>,
     ) -> PathBuf {
-        let source = directory.join(format!("{color}-{timescale}-{}.mp4", sample_rate.unwrap_or(0)));
+        let (rate, channels) = audio.unwrap_or((0, 0));
+        let source = directory.join(format!("{color}-{timescale}-{rate}-{channels}.mp4"));
         let mut command = ffmpeg_utils::ffmpeg_command();
         command.args([
             "-f", "lavfi", "-i", &format!("color={color}:s=160x90:r=30:d=2"),
         ]);
-        if let Some(rate) = sample_rate {
+        if audio.is_some() {
             command.args([
-                "-f", "lavfi", "-i", &format!("anullsrc=r={rate}:cl=mono:d=2"), "-c:a", "aac",
+                "-f", "lavfi", "-i", &format!("anullsrc=r={rate}:cl=mono:d=2"),
+                "-ac", &channels.to_string(), "-c:a", "aac",
             ]);
         }
         let generated = command
@@ -583,8 +588,8 @@ mod tests {
     async fn pieces_on_different_audio_clocks_are_refused_before_any_join() {
         type Reporter = crate::progress::progress_reporter::ProgressReporter;
         let directory = tempfile::tempdir().unwrap();
-        let red = tinted_source(directory.path(), "red", 15360, Some(24_000)).await;
-        let blue = tinted_source(directory.path(), "blue", 15360, Some(48_000)).await;
+        let red = tinted_source(directory.path(), "red", 15360, Some((24_000, 1))).await;
+        let blue = tinted_source(directory.path(), "blue", 15360, Some((48_000, 1))).await;
         let files = |id: i64| {
             Ok::<_, String>(match id {
                 1 => red.clone(),
@@ -612,8 +617,8 @@ mod tests {
     async fn pieces_at_one_audio_clock_are_joined_with_sound_in_sync() {
         type Reporter = crate::progress::progress_reporter::ProgressReporter;
         let directory = tempfile::tempdir().unwrap();
-        let red = tinted_source(directory.path(), "red", 15360, Some(48_000)).await;
-        let blue = tinted_source(directory.path(), "blue", 15360, Some(48_000)).await;
+        let red = tinted_source(directory.path(), "red", 15360, Some((48_000, 1))).await;
+        let blue = tinted_source(directory.path(), "blue", 15360, Some((48_000, 1))).await;
         let files = |id: i64| {
             Ok::<_, String>(match id {
                 1 => red.clone(),
@@ -637,5 +642,35 @@ mod tests {
         assert!((3.9..=4.1).contains(&video), "video {video}");
         assert!((audio - video).abs() < 0.1, "audio {audio} vs video {video}");
         assert_eq!(video_frame_count(&output).await, 120);
+    }
+
+    /// The concat also fixes the audio layout from the first piece: mono
+    /// followed by 5.1 keeps every picture but the sound stops decoding at the
+    /// join. Such a pair is refused.
+    #[tokio::test]
+    async fn pieces_on_different_audio_layouts_are_refused_before_any_join() {
+        type Reporter = crate::progress::progress_reporter::ProgressReporter;
+        let directory = tempfile::tempdir().unwrap();
+        let red = tinted_source(directory.path(), "red", 15360, Some((48_000, 1))).await;
+        let blue = tinted_source(directory.path(), "blue", 15360, Some((48_000, 6))).await;
+        let files = |id: i64| {
+            Ok::<_, String>(match id {
+                1 => red.clone(),
+                2 => blue.clone(),
+                _ => unreachable!(),
+            })
+        };
+        let output = directory.path().join("joined.mp4");
+        let error = render(
+            None::<&Reporter>,
+            &[piece(1, 0.0, 2.0), piece(2, 0.0, 2.0)],
+            files,
+            &output,
+            directory.path(),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error, QuickCutBlocked::IncompatibleStreams.to_string());
+        assert!(!output.exists());
     }
 }
