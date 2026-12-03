@@ -95,6 +95,30 @@ pub enum AudioLayout {
     Other { order: i32, channels: u32 },
 }
 
+/// The video decoder configuration of one stream, copied from its codec
+/// parameters. Two MPEG-4 Part 2 streams of one codec name and size but
+/// different profiles decode differently, as do pictures of a different pixel
+/// format or color description.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VideoDecoderConfig {
+    pub codec_id: i32,
+    pub profile: i32,
+    pub level: i32,
+    pub format: i32,
+    pub codec_tag: u32,
+    pub bits_per_coded_sample: i32,
+    /// (numerator, denominator).
+    pub sample_aspect_ratio: (i32, i32),
+    pub field_order: i32,
+    pub color_range: i32,
+    pub color_primaries: i32,
+    pub color_transfer: i32,
+    pub color_space: i32,
+    pub chroma_location: i32,
+    pub video_delay: i32,
+    pub extradata: Vec<u8>,
+}
+
 /// Includes the distinct container and stream clocks needed for preview audio
 /// and overlays. They must not be replaced with the video track's duration.
 #[derive(Debug, Clone, PartialEq)]
@@ -116,6 +140,9 @@ pub struct MediaProbe {
     /// it: a copy concat decodes every piece with the first piece's audio
     /// decoder, so pieces whose configurations differ cannot be joined as is.
     pub audio_config: Option<AudioDecoderConfig>,
+    /// The same for the picture: profile, pixel format, color description and
+    /// the codec's private header.
+    pub video_config: Option<VideoDecoderConfig>,
     pub audio: Option<AudioStreamMetadata>,
 }
 
@@ -399,6 +426,24 @@ fn frame_rate(rate: Rational) -> f64 {
     }
 }
 
+/// The codec's private header. A null header with no size is the normal case
+/// for streams without one; a null pointer is never a valid slice origin, even
+/// for length zero.
+fn copy_extradata(parameters: &ffi::AVCodecParameters) -> Vec<u8> {
+    // SAFETY: the parameters are borrowed from the live input for this read.
+    unsafe {
+        if parameters.extradata.is_null() {
+            Vec::new()
+        } else {
+            std::slice::from_raw_parts(
+                parameters.extradata,
+                parameters.extradata_size.max(0) as usize,
+            )
+            .to_vec()
+        }
+    }
+}
+
 fn codec_name(parameters: &ffmpeg::codec::Parameters) -> String {
     // SAFETY: parameters retain their owning format context. Descriptors have
     // static lifetimes. Match ffprobe's descriptor name, including an empty
@@ -471,17 +516,7 @@ fn describe(input: &format::context::Input) -> Result<MediaProbe, String> {
         };
         // A null header with no size is the normal case for streams without one;
         // a null pointer is never a valid slice origin, even for length zero.
-        let extradata = unsafe {
-            if parameters.extradata.is_null() {
-                Vec::new()
-            } else {
-                std::slice::from_raw_parts(
-                    parameters.extradata,
-                    parameters.extradata_size.max(0) as usize,
-                )
-                .to_vec()
-            }
-        };
+        let extradata = copy_extradata(parameters);
         AudioDecoderConfig {
             codec_id: parameters.codec_id as i32,
             profile: parameters.profile,
@@ -494,6 +529,29 @@ fn describe(input: &format::context::Input) -> Result<MediaProbe, String> {
             trailing_padding: parameters.trailing_padding,
             seek_preroll: parameters.seek_preroll,
             extradata,
+        }
+    });
+    let video_config = video.as_ref().map(|stream| {
+        let parameters = stream.parameters();
+        // SAFETY: the parameters are borrowed from the live input, and the
+        // private header is copied out before they go away.
+        let parameters = unsafe { &*parameters.as_ptr() };
+        VideoDecoderConfig {
+            codec_id: parameters.codec_id as i32,
+            profile: parameters.profile,
+            level: parameters.level,
+            format: parameters.format,
+            codec_tag: parameters.codec_tag,
+            bits_per_coded_sample: parameters.bits_per_coded_sample,
+            sample_aspect_ratio: (parameters.sample_aspect_ratio.num, parameters.sample_aspect_ratio.den),
+            field_order: parameters.field_order as i32,
+            color_range: parameters.color_range as i32,
+            color_primaries: parameters.color_primaries as i32,
+            color_transfer: parameters.color_trc as i32,
+            color_space: parameters.color_space as i32,
+            chroma_location: parameters.chroma_location as i32,
+            video_delay: parameters.video_delay,
+            extradata: copy_extradata(parameters),
         }
     });
     let video_time_base = video.as_ref().map(|stream| {
@@ -543,6 +601,7 @@ fn describe(input: &format::context::Input) -> Result<MediaProbe, String> {
         video_average_fps,
         video_time_base,
         audio_config,
+        video_config,
         audio,
     })
 }

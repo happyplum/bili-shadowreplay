@@ -98,16 +98,16 @@ pub(crate) struct QuickCutCoverage {
     pub end: f64,
 }
 
-/// The stream shape a copy concat needs every piece to share: codecs and
-/// dimensions, the video clock, and the whole audio decoder configuration,
-/// since the first piece's decoder and clocks are imposed on every later one.
+/// The stream shape a copy concat needs every piece to share: dimensions, the
+/// video clock, and the whole decoder configuration of both picture and
+/// sound, since the first piece's decoders and clocks are imposed on every
+/// later one.
 #[derive(Debug, Clone, PartialEq)]
 struct StreamShape {
     width: u32,
     height: u32,
-    video_codec: String,
-    audio_codec: String,
     video_time_base: Option<(u32, u32)>,
+    video_config: Option<ffmpeg_utils::VideoDecoderConfig>,
     audio_config: Option<ffmpeg_utils::AudioDecoderConfig>,
 }
 
@@ -116,9 +116,8 @@ impl StreamShape {
         Self {
             width: probe.metadata.width,
             height: probe.metadata.height,
-            video_codec: probe.metadata.video_codec.clone(),
-            audio_codec: probe.metadata.audio_codec.clone(),
             video_time_base: probe.video_time_base,
+            video_config: probe.video_config.clone(),
             audio_config: probe.audio_config.clone(),
         }
     }
@@ -468,18 +467,21 @@ mod tests {
         assert!(!output.exists());
     }
 
-    /// A red or blue 160x90 30 fps H.264 source, 2 s, keyframes every 1 s,
-    /// on the given video time base; silent AAC at `sample_rate` with the
-    /// explicit channel `layout` (e.g. "mono", "3.0") when given, no sound
-    /// otherwise.
-    async fn tinted_source(
+    /// A red or blue 160x90 30 fps source, 2 s, keyframes every 1 s, on the
+    /// given video time base, encoded with `video` encoder arguments (e.g.
+    /// `["-c:v", "libx264", "-preset", "ultrafast"]`, or `["-c:v", "mpeg4",
+    /// "-profile:v", "3"]`); silent AAC at `sample_rate` with the explicit
+    /// channel `layout` when given, no sound otherwise.
+    async fn source_with(
         directory: &Path,
+        name: &str,
         color: &str,
         timescale: u32,
+        video: &[&str],
         audio: Option<(u32, &str)>,
     ) -> PathBuf {
         let (rate, layout) = audio.unwrap_or((0, ""));
-        let source = directory.join(format!("{color}-{timescale}-{rate}-{layout}.mp4"));
+        let source = directory.join(format!("{name}-{timescale}-{rate}-{layout}.mp4"));
         let mut command = ffmpeg_utils::ffmpeg_command();
         command.args([
             "-f", "lavfi", "-i", &format!("color={color}:s=160x90:r=30:d=2"),
@@ -491,7 +493,8 @@ mod tests {
             ]);
         }
         let generated = command
-            .args(["-c:v", "libx264", "-preset", "ultrafast", "-g", "30", "-bf", "0"])
+            .args(video)
+            .args(["-g", "30", "-bf", "0"])
             .arg("-video_track_timescale")
             .arg(timescale.to_string())
             .args(["-y"])
@@ -505,6 +508,24 @@ mod tests {
             String::from_utf8_lossy(&generated.stderr)
         );
         source
+    }
+
+    /// A red or blue H.264 source; see [`source_with`].
+    async fn tinted_source(
+        directory: &Path,
+        color: &str,
+        timescale: u32,
+        audio: Option<(u32, &str)>,
+    ) -> PathBuf {
+        source_with(
+            directory,
+            color,
+            color,
+            timescale,
+            &["-c:v", "libx264", "-preset", "ultrafast"],
+            audio,
+        )
+        .await
     }
 
     #[tokio::test]
@@ -695,6 +716,55 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(video_frame_count(&output).await, 120);
+    }
+
+    /// Two MPEG-4 Part 2 streams of one codec name, size and pixel format but
+    /// different profiles pass a name-and-size check, yet the second clip's
+    /// pictures decode differently from its source. The whole decoder
+    /// configuration is compared, so the pair is refused; the same profile
+    /// twice joins and every picture matches its source.
+    #[tokio::test]
+    async fn pieces_of_different_video_profiles_are_refused_before_any_join() {
+        type Reporter = crate::progress::progress_reporter::ProgressReporter;
+        let directory = tempfile::tempdir().unwrap();
+        let mpeg4 = ["-c:v", "mpeg4"];
+        let red = source_with(directory.path(), "red-simple", "red", 15360, &mpeg4, None).await;
+        let core = source_with(
+            directory.path(),
+            "blue-core",
+            "blue",
+            15360,
+            &["-c:v", "mpeg4", "-profile:v", "2"],
+            None,
+        )
+        .await;
+        let blue = source_with(directory.path(), "blue-simple", "blue", 15360, &mpeg4, None).await;
+        let pieces = [piece(1, 0.0, 2.0), piece(2, 0.0, 2.0)];
+        let output = directory.path().join("refused.mp4");
+        let error = render(
+            None::<&Reporter>,
+            &pieces,
+            |id| Ok::<_, String>(if id == 1 { red.clone() } else { core.clone() }),
+            &output,
+            directory.path(),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error, QuickCutBlocked::IncompatibleStreams.to_string());
+        assert!(!output.exists());
+        let joined = directory.path().join("joined.mp4");
+        render(
+            None::<&Reporter>,
+            &pieces,
+            |id| Ok::<_, String>(if id == 1 { red.clone() } else { blue.clone() }),
+            &joined,
+            directory.path(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(video_frame_count(&joined).await, 120);
+        assert_eq!(first_picture(&joined).await, first_picture(&red).await);
+        assert_eq!(picture_at(&joined, 2.0).await, first_picture(&blue).await);
     }
 
     /// The configuration compared is the whole decoder setup, so two AAC
