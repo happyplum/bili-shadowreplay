@@ -118,13 +118,18 @@ mod tests {
     use super::*;
     use crate::database::credentials::CredentialCipher;
     use crate::events::EventBus;
+    #[cfg(feature = "headless")]
     use crate::mcp::McpServer;
     use crate::project::{AudioItem, AudioSource, AudioTrack};
+    #[cfg(feature = "headless")]
     use crate::recorder_manager::RecorderManager;
+    #[cfg(feature = "headless")]
     use crate::task::{TaskManager, TaskManagerConfig};
+    #[cfg(feature = "headless")]
     use crate::webhook::poster::{WebhookConfig, WebhookPoster};
     use chrono::Utc;
     use std::sync::Arc;
+    #[cfg(feature = "headless")]
     use tokio::sync::RwLock;
 
     fn timeline(clips: Vec<crate::project::TimelineClip>) -> Timeline {
@@ -213,6 +218,8 @@ mod tests {
 
     /// The application state over a real in-memory database with its scheduler
     /// stopped, so a queued task is recorded without a worker picking it up.
+    /// Only the headless build has a `State` without a Tauri app handle.
+    #[cfg(feature = "headless")]
     async fn state(directory: &Path) -> State {
         let pool = sqlx::sqlite::SqlitePoolOptions::new()
             .max_connections(1)
@@ -284,6 +291,7 @@ mod tests {
 
     /// Submitting a blocked window reaches the queue and leaves the task and
     /// material stores exactly as they were.
+    #[cfg(feature = "headless")]
     #[tokio::test]
     async fn submitting_a_blocked_window_queues_no_task_and_publishes_nothing() {
         let directory = tempfile::tempdir().unwrap();

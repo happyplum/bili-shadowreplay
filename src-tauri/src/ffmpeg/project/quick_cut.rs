@@ -63,7 +63,7 @@ pub(crate) fn plan(
         return Err(QuickCutBlocked::ExtraAudio);
     }
     let mut pieces = Vec::new();
-    let mut offset = 0.0;
+    let mut offset: f64 = 0.0;
     for clip in &timeline.clips {
         let length = clip.duration();
         let start = offset.max(range.start);
@@ -98,6 +98,31 @@ pub(crate) struct QuickCutCoverage {
     pub end: f64,
 }
 
+/// The stream shape a copy concat needs every piece to share: codecs and
+/// dimensions, plus the video and audio clocks the first piece imposes.
+#[derive(Debug, Clone, PartialEq)]
+struct StreamShape {
+    width: u32,
+    height: u32,
+    video_codec: String,
+    audio_codec: String,
+    video_time_base: Option<(u32, u32)>,
+    audio_sample_rate: Option<u32>,
+}
+
+impl StreamShape {
+    fn of(probe: &ffmpeg_utils::MediaProbe) -> Self {
+        Self {
+            width: probe.metadata.width,
+            height: probe.metadata.height,
+            video_codec: probe.metadata.video_codec.clone(),
+            audio_codec: probe.metadata.audio_codec.clone(),
+            video_time_base: probe.video_time_base,
+            audio_sample_rate: probe.audio.as_ref().map(|audio| audio.sample_rate),
+        }
+    }
+}
+
 /// Trim each piece by stream copy and join the pieces into `output`, reporting
 /// where in its material each piece really starts.
 pub(crate) async fn render<R: ProgressReporterTrait>(
@@ -110,7 +135,7 @@ pub(crate) async fn render<R: ProgressReporterTrait>(
     let count = pieces.len();
     let mut cuts = Vec::with_capacity(count);
     let mut coverage = Vec::with_capacity(count);
-    let mut shape: Option<(ffmpeg_utils::VideoMetadata, Option<(u32, u32)>)> = None;
+    let mut shape: Option<StreamShape> = None;
     for (index, piece) in pieces.iter().enumerate() {
         let stage = match count {
             1 => "截取片段".to_string(),
@@ -134,11 +159,12 @@ pub(crate) async fn render<R: ProgressReporterTrait>(
         let probe = ffmpeg_utils::probe_media(&cut)
             .await
             .map_err(|error| format!("{stage}失败: {error}"))?;
-        // A copy concat reads every piece on the first piece's clock, so the
-        // pieces must share one: the comparison is on the pair as a whole.
-        let piece_shape = (probe.metadata, probe.video_time_base);
+        // A copy concat reads every piece on the first piece's clocks, video
+        // and audio alike, so the pieces must share them: the comparison is on
+        // the whole shape, as a pair.
+        let piece_shape = StreamShape::of(&probe);
         if let Some(shape) = &shape {
-            if !shape.0.same_stream_shape(&piece_shape.0) || shape.1 != piece_shape.1 {
+            if shape != &piece_shape {
                 return Err(QuickCutBlocked::IncompatibleStreams.to_string());
             }
         } else {
@@ -442,14 +468,26 @@ mod tests {
     }
 
     /// A red or blue 160x90 30 fps H.264 source, 2 s, keyframes every 1 s,
-    /// written on the given video time base and without sound.
-    async fn tinted_source(directory: &Path, color: &str, timescale: u32) -> PathBuf {
-        let source = directory.join(format!("{color}-{timescale}.mp4"));
-        let generated = ffmpeg_utils::ffmpeg_command()
-            .args([
-                "-f", "lavfi", "-i", &format!("color={color}:s=160x90:r=30:d=2"),
-                "-c:v", "libx264", "-preset", "ultrafast", "-g", "30", "-bf", "0",
-            ])
+    /// on the given video time base; silent mono AAC at `sample_rate` when
+    /// given, no sound otherwise.
+    async fn tinted_source(
+        directory: &Path,
+        color: &str,
+        timescale: u32,
+        sample_rate: Option<u32>,
+    ) -> PathBuf {
+        let source = directory.join(format!("{color}-{timescale}-{}.mp4", sample_rate.unwrap_or(0)));
+        let mut command = ffmpeg_utils::ffmpeg_command();
+        command.args([
+            "-f", "lavfi", "-i", &format!("color={color}:s=160x90:r=30:d=2"),
+        ]);
+        if let Some(rate) = sample_rate {
+            command.args([
+                "-f", "lavfi", "-i", &format!("anullsrc=r={rate}:cl=mono:d=2"), "-c:a", "aac",
+            ]);
+        }
+        let generated = command
+            .args(["-c:v", "libx264", "-preset", "ultrafast", "-g", "30", "-bf", "0"])
             .arg("-video_track_timescale")
             .arg(timescale.to_string())
             .args(["-y"])
@@ -469,8 +507,8 @@ mod tests {
     async fn pieces_of_two_compatible_materials_are_joined_and_both_play() {
         type Reporter = crate::progress::progress_reporter::ProgressReporter;
         let directory = tempfile::tempdir().unwrap();
-        let red = tinted_source(directory.path(), "red", 15360).await;
-        let blue = tinted_source(directory.path(), "blue", 15360).await;
+        let red = tinted_source(directory.path(), "red", 15360, None).await;
+        let blue = tinted_source(directory.path(), "blue", 15360, None).await;
         let files = |id: i64| {
             Ok::<_, String>(match id {
                 1 => red.clone(),
@@ -516,8 +554,8 @@ mod tests {
     async fn pieces_on_different_video_clocks_are_refused_before_any_join() {
         type Reporter = crate::progress::progress_reporter::ProgressReporter;
         let directory = tempfile::tempdir().unwrap();
-        let red = tinted_source(directory.path(), "red", 15360).await;
-        let blue = tinted_source(directory.path(), "blue", 30720).await;
+        let red = tinted_source(directory.path(), "red", 15360, None).await;
+        let blue = tinted_source(directory.path(), "blue", 30720, None).await;
         let files = |id: i64| {
             Ok::<_, String>(match id {
                 1 => red.clone(),
@@ -537,5 +575,67 @@ mod tests {
         .unwrap_err();
         assert_eq!(error, QuickCutBlocked::IncompatibleStreams.to_string());
         assert!(!output.exists());
+    }
+
+    /// The concat reads audio on the first piece's clock too: AAC at another
+    /// sample rate comes out twice as long. Such a pair is refused as well.
+    #[tokio::test]
+    async fn pieces_on_different_audio_clocks_are_refused_before_any_join() {
+        type Reporter = crate::progress::progress_reporter::ProgressReporter;
+        let directory = tempfile::tempdir().unwrap();
+        let red = tinted_source(directory.path(), "red", 15360, Some(24_000)).await;
+        let blue = tinted_source(directory.path(), "blue", 15360, Some(48_000)).await;
+        let files = |id: i64| {
+            Ok::<_, String>(match id {
+                1 => red.clone(),
+                2 => blue.clone(),
+                _ => unreachable!(),
+            })
+        };
+        let output = directory.path().join("joined.mp4");
+        let error = render(
+            None::<&Reporter>,
+            &[piece(1, 0.0, 2.0), piece(2, 0.0, 2.0)],
+            files,
+            &output,
+            directory.path(),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error, QuickCutBlocked::IncompatibleStreams.to_string());
+        assert!(!output.exists());
+    }
+
+    /// The control for the audio clock: the same pair at one sample rate is
+    /// joined, and both its sound and picture run the four seconds asked for.
+    #[tokio::test]
+    async fn pieces_at_one_audio_clock_are_joined_with_sound_in_sync() {
+        type Reporter = crate::progress::progress_reporter::ProgressReporter;
+        let directory = tempfile::tempdir().unwrap();
+        let red = tinted_source(directory.path(), "red", 15360, Some(48_000)).await;
+        let blue = tinted_source(directory.path(), "blue", 15360, Some(48_000)).await;
+        let files = |id: i64| {
+            Ok::<_, String>(match id {
+                1 => red.clone(),
+                2 => blue.clone(),
+                _ => unreachable!(),
+            })
+        };
+        let output = directory.path().join("joined.mp4");
+        render(
+            None::<&Reporter>,
+            &[piece(1, 0.0, 2.0), piece(2, 0.0, 2.0)],
+            files,
+            &output,
+            directory.path(),
+        )
+        .await
+        .unwrap();
+        let probe = ffmpeg_utils::probe_media(&output).await.unwrap();
+        let video = probe.metadata.duration;
+        let audio = probe.container_duration.unwrap();
+        assert!((3.9..=4.1).contains(&video), "video {video}");
+        assert!((audio - video).abs() < 0.1, "audio {audio} vs video {video}");
+        assert_eq!(video_frame_count(&output).await, 120);
     }
 }
