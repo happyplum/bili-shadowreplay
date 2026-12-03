@@ -3,10 +3,12 @@
 //! The window is mapped back to the material files it spans, each piece is
 //! trimmed by stream copy, and the pieces are joined by copy concat. Nothing
 //! is drawn, mixed or burned: subtitles, overlays and extra sounds are left to
-//! the final export. A copy trim keeps the packets from the keyframe before the
+//! the final export. A single cut keeps the packets from the keyframe before the
 //! in point on, and the container hides that preroll, so playback starts at the
-//! in point and ends exactly where asked. Pieces whose streams a copy concat
-//! cannot join are refused rather than published unplayable.
+//! in point and ends exactly where asked. A join applies only the first file's
+//! edit list, so each joined piece starts at its retained keyframe instead, and
+//! reports that in its coverage. Pieces whose decoders, clocks or display a
+//! copy concat cannot reconcile are refused rather than published unplayable.
 
 use std::path::{Path, PathBuf};
 
@@ -151,9 +153,27 @@ pub(crate) async fn render<R: ProgressReporterTrait>(
         // own start: the keyframe the decoder needs, which the cut then hides
         // behind the in point.
         let retained = result.copied_video_start.unwrap_or(piece.start);
+        let mut start = piece.start;
+        if count > 1 && retained < piece.start {
+            // A join applies only the first file's edit list, so preroll hidden
+            // in a later piece would play before its in point. A joined piece
+            // therefore starts where its retained keyframe is, with the same
+            // out point: nothing is hidden, and the join is exact.
+            start = retained;
+            trim_video_with_timing(
+                reporter,
+                &source,
+                &cut,
+                start,
+                piece.start + piece.duration - start,
+                ffmpeg_utils::NegativeTs::Auto,
+            )
+            .await
+            .map_err(|error| format!("{stage}失败: {error}"))?;
+        }
         coverage.push(QuickCutCoverage {
             material_id: piece.material_id,
-            start: retained,
+            start: if count == 1 { retained } else { start },
             end: piece.start + piece.duration,
         });
         let probe = ffmpeg_utils::probe_media(&cut)
@@ -480,6 +500,51 @@ mod tests {
         video: &[&str],
         audio: Option<(u32, &str)>,
     ) -> PathBuf {
+        encode_source(directory, name, color, timescale, video, audio).await
+    }
+
+    /// [`source_with`] with an MP4 display rotation in degrees applied by
+    /// remuxing the encoded file (`-display_rotation`), or none.
+    async fn source_rotated_with(
+        directory: &Path,
+        name: &str,
+        color: &str,
+        timescale: u32,
+        video: &[&str],
+        audio: Option<(u32, &str)>,
+        rotation: Option<u32>,
+    ) -> PathBuf {
+        let plain = encode_source(directory, name, color, timescale, video, audio).await;
+        let Some(degrees) = rotation else {
+            return plain;
+        };
+        let rotated = directory.join(format!("{name}-{timescale}-rot{degrees}.mp4"));
+        let remuxed = ffmpeg_utils::ffmpeg_command()
+            .args(["-v", "error", "-display_rotation"])
+            .arg(degrees.to_string())
+            .arg("-i")
+            .arg(&plain)
+            .args(["-c", "copy", "-y"])
+            .arg(&rotated)
+            .output()
+            .await
+            .unwrap();
+        assert!(
+            remuxed.status.success(),
+            "{}",
+            String::from_utf8_lossy(&remuxed.stderr)
+        );
+        rotated
+    }
+
+    async fn encode_source(
+        directory: &Path,
+        name: &str,
+        color: &str,
+        timescale: u32,
+        video: &[&str],
+        audio: Option<(u32, &str)>,
+    ) -> PathBuf {
         let (rate, layout) = audio.unwrap_or((0, ""));
         let source = directory.join(format!("{name}-{timescale}-{rate}-{layout}.mp4"));
         let mut command = ffmpeg_utils::ffmpeg_command();
@@ -767,6 +832,80 @@ mod tests {
         assert_eq!(picture_at(&joined, 2.0).await, first_picture(&blue).await);
     }
 
+    /// A join applies only the first file's edit list, so preroll hidden
+    /// behind a later piece's in point would play before it. Joined pieces
+    /// therefore start at their retained keyframe instead: the join is exact.
+    #[tokio::test]
+    async fn joined_pieces_do_not_leak_the_preroll_hidden_behind_the_in_point() {
+        type Reporter = crate::progress::progress_reporter::ProgressReporter;
+        let directory = tempfile::tempdir().unwrap();
+        let source = gop_source(directory.path()).await;
+        let files = |id: i64| Ok::<_, String>(if id == 1 { source.clone() } else { unreachable!() });
+        let output = directory.path().join("joined.mp4");
+        // Both pieces start half a second past a keyframe, as a marked window
+        // usually does; on its own each shows exactly 2 s (60 frames).
+        let coverage = render(
+            None::<&Reporter>,
+            &[piece(1, 10.5, 2.0), piece(1, 4.5, 2.0)],
+            files,
+            &output,
+            directory.path(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            coverage
+                .iter()
+                .map(|piece| (piece.start, piece.end))
+                .collect::<Vec<_>>(),
+            vec![(10.0, 12.5), (4.0, 6.5)],
+            "joined pieces report the keyframe they start at"
+        );
+        // Every picture shown is a retained one, each exactly once: the
+        // first piece's in point 0.5 s in, the second piece's keyframe at the
+        // join, and its in point 0.5 s after that.
+        assert_eq!(video_frame_count(&output).await, 75 + 75);
+        assert_eq!(picture_at(&output, 0.5).await, picture_at(&source, 10.5).await);
+        assert_eq!(picture_at(&output, 2.5).await, picture_at(&source, 4.0).await);
+        assert_eq!(picture_at(&output, 3.0).await, picture_at(&source, 4.5).await);
+    }
+
+    /// Two pieces that differ only in their display matrix join with the later
+    /// one shown rotated; such a pair is refused.
+    #[tokio::test]
+    async fn pieces_of_different_display_rotation_are_refused_before_any_join() {
+        type Reporter = crate::progress::progress_reporter::ProgressReporter;
+        let directory = tempfile::tempdir().unwrap();
+        let h264 = ["-c:v", "libx264", "-preset", "ultrafast"];
+        let upright = source_rotated_with(directory.path(), "red-0", "red", 15360, &h264, None, Some(0)).await;
+        let flipped = source_rotated_with(directory.path(), "blue-180", "blue", 15360, &h264, None, Some(180)).await;
+        let same = source_rotated_with(directory.path(), "blue-0", "blue", 15360, &h264, None, Some(0)).await;
+        let pieces = [piece(1, 0.0, 2.0), piece(2, 0.0, 2.0)];
+        let output = directory.path().join("refused.mp4");
+        let error = render(
+            None::<&Reporter>,
+            &pieces,
+            |id| Ok::<_, String>(if id == 1 { upright.clone() } else { flipped.clone() }),
+            &output,
+            directory.path(),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error, QuickCutBlocked::IncompatibleStreams.to_string());
+        assert!(!output.exists());
+        let joined = directory.path().join("joined.mp4");
+        render(
+            None::<&Reporter>,
+            &pieces,
+            |id| Ok::<_, String>(if id == 1 { upright.clone() } else { same.clone() }),
+            &joined,
+            directory.path(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(video_frame_count(&joined).await, 120);
+    }
+
     /// The configuration compared is the whole decoder setup, so two AAC
     /// profiles that share every other field still differ: the profile and the
     /// codec's private header (the AudioSpecificConfig) are part of it.
@@ -781,8 +920,6 @@ mod tests {
             codec_tag: 0x6134706D,
             sample_rate: 44_100,
             layout: AudioLayout::Native { channels: 2, mask: 0x3 },
-            initial_padding: 0,
-            trailing_padding: 0,
             seek_preroll: 0,
             extradata: vec![0x12, 0x10],
         };

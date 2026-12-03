@@ -69,8 +69,10 @@ pub struct AudioStreamMetadata {
 
 /// The audio decoder configuration of one stream, copied from its codec
 /// parameters: codec and profile, sample format, the channel layout as the
-/// stream orders it, the encoder's padding, and the codec's private header
-/// (for AAC, the AudioSpecificConfig that tells LC from HE-AAC).
+/// stream orders it, and the codec's private header (for AAC, the
+/// AudioSpecificConfig that tells LC from HE-AAC). The encoder's padding is
+/// left out: the muxer rewrites it per file from the edit list, so two cuts of
+/// one recording legitimately differ in it while decoding identically.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AudioDecoderConfig {
     pub codec_id: i32,
@@ -82,8 +84,6 @@ pub struct AudioDecoderConfig {
     /// Channel order, channel count, and for a native layout its speaker mask
     /// or for a custom one the channel ids in order.
     pub layout: AudioLayout,
-    pub initial_padding: i32,
-    pub trailing_padding: i32,
     pub seek_preroll: i32,
     pub extradata: Vec<u8>,
 }
@@ -116,6 +116,9 @@ pub struct VideoDecoderConfig {
     pub color_space: i32,
     pub chroma_location: i32,
     pub video_delay: i32,
+    /// The MP4 display matrix, as the stream carries it; two pieces that differ
+    /// only in it join with the later one shown rotated.
+    pub display_matrix: Option<[i32; 9]>,
     pub extradata: Vec<u8>,
 }
 
@@ -525,8 +528,6 @@ fn describe(input: &format::context::Input) -> Result<MediaProbe, String> {
             codec_tag: parameters.codec_tag,
             sample_rate: parameters.sample_rate.max(0) as u32,
             layout,
-            initial_padding: parameters.initial_padding,
-            trailing_padding: parameters.trailing_padding,
             seek_preroll: parameters.seek_preroll,
             extradata,
         }
@@ -536,6 +537,10 @@ fn describe(input: &format::context::Input) -> Result<MediaProbe, String> {
         // SAFETY: the parameters are borrowed from the live input, and the
         // private header is copied out before they go away.
         let parameters = unsafe { &*parameters.as_ptr() };
+        let display_matrix = stream
+            .side_data()
+            .find(|side| side.kind() == ffmpeg::packet::side_data::Type::DisplayMatrix)
+            .and_then(|side| crate::video_frame::display_matrix(side.data()));
         VideoDecoderConfig {
             codec_id: parameters.codec_id as i32,
             profile: parameters.profile,
@@ -551,6 +556,7 @@ fn describe(input: &format::context::Input) -> Result<MediaProbe, String> {
             color_space: parameters.color_space as i32,
             chroma_location: parameters.chroma_location as i32,
             video_delay: parameters.video_delay,
+            display_matrix,
             extradata: copy_extradata(parameters),
         }
     });
