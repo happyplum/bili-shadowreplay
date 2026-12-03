@@ -77,6 +77,10 @@ pub struct MediaProbe {
     pub video_start_time: Option<f64>,
     /// The first video stream's `avg_frame_rate`, `0.0` when unknown.
     pub video_average_fps: f64,
+    /// The video stream's clock as (numerator, denominator). A copy concat
+    /// reads every piece on the first piece's clock, so pieces with different
+    /// video time bases cannot be joined without re-timing their packets.
+    pub video_time_base: Option<(u32, u32)>,
     pub audio: Option<AudioStreamMetadata>,
 }
 
@@ -405,6 +409,10 @@ fn describe(input: &format::context::Input) -> Result<MediaProbe, String> {
     let video_average_fps = video
         .as_ref()
         .map_or(0.0, |stream| frame_rate(stream.avg_frame_rate()));
+    let video_time_base = video.as_ref().map(|stream| {
+        let base = stream.time_base();
+        (base.numerator() as u32, base.denominator() as u32)
+    });
     let mut metadata = VideoMetadata {
         duration: video_duration(
             video
@@ -446,6 +454,7 @@ fn describe(input: &format::context::Input) -> Result<MediaProbe, String> {
         container_start_time,
         video_start_time,
         video_average_fps,
+        video_time_base,
         audio,
     })
 }

@@ -1403,6 +1403,7 @@ fn setup_invoke_handlers(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<
         crate::handlers::project::delete_project,
         crate::handlers::project::export_project,
         crate::handlers::project::export_project_materials,
+        crate::handlers::project::export_project_quick_cut,
         crate::handlers::project::get_material_usage,
         crate::handlers::project::get_material_peaks,
         crate::handlers::project::get_project_frame_rate,

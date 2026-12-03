@@ -49,6 +49,7 @@ mod filter;
 mod interpolation;
 mod motion;
 mod motion_io;
+pub(crate) mod quick_cut;
 mod range;
 mod rife;
 pub(crate) use interpolation::CACHE_VERSION as INTERPOLATION_VERSION;

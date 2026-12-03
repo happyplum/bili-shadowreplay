@@ -142,7 +142,7 @@
   import { shownRows } from "../../virtual-list";
   import { buildSubtitleAss, loadSubtitleStyle } from "../../subtitle-ass";
   import { formatTimecode } from "../../time-format";
-  import type { RecordItem } from "../../db";
+  import type { RecordItem, TaskRow } from "../../db";
   import { platformLabel } from "../../platform";
   import {
     buildSubtitleContext,
@@ -201,6 +201,16 @@
   let rangeExport: ReturnType<typeof ProjectRangeExport> | undefined = $state();
   let inPoint: number | null = $state(null);
   let outPoint: number | null = $state(null);
+  // The same rule as the backend's quick-cut plan: a window is cut by stream
+  // copy only while it is a plain span of the main track.
+  let quickCutBlocked = $derived.by(() => {
+    if (inPoint === null || outPoint === null || outPoint <= inPoint) return null;
+    const overlaps = (start: number, end: number) => start < outPoint! && end > inPoint!;
+    if (overlays.some((item) => overlaps(item.start, item.end))) return "该区间包含叠加的画面、文字或贴纸，请用「导出为素材」";
+    if (placeAudio(timeline).some((item) => overlaps(item.start, item.end))) return "该区间包含额外加入的音频，请用「导出为素材」";
+    if (placed.some((item) => overlaps(item.offset, item.offset + item.duration) && item.clip.volume != null && item.clip.volume !== 1)) return "该区间内的片段调整了音量，请用「导出为素材」";
+    return null;
+  });
 
   /** How long a text or sticker lasts when added. */
   const OVERLAY_DURATION = 3;
@@ -1651,6 +1661,12 @@
 
   // ---- Export --------------------------------------------------------------
 
+  /** Cut the marked window out by stream copy, without re-encoding it. */
+  async function quickCutProject(eventId: string, range: { start: number; end: number }) {
+    // The editor's timeline is what the user marked, saved or not yet.
+    return invoke<TaskRow>("export_project_quick_cut", { id: projectId, eventId, timeline, range });
+  }
+
   /** Edit this project's unposted draft, starting one if it has none. */
   async function openUpload() {
     if (openingUpload || exporter.pendingResolution) return;
@@ -2358,6 +2374,8 @@
         enabled={doc.project !== null && timeline.clips.length > 0 && !exporter.pendingResolution}
         bind:inPoint
         bind:outPoint
+        {quickCutBlocked}
+        onSubmitQuickCut={quickCutProject}
         onSeek={seek}
         onSubmit={(id, ranges) => exporter.exportRangesAsMaterials(id, ranges)}
       />

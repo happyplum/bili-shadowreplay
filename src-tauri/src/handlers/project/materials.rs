@@ -81,22 +81,39 @@ pub(super) async fn queue(
         &format!("等待导出 {count} 个范围"),
         job.metadata.to_string(),
     );
-    let reporter = ProgressReporter::new(state.db.clone(), &state.events, &event_id).await?;
+    enqueue(state, task, output, move |reporter, output| async move {
+        render_batch(&reporter, job, project, probes, &output, ranges).await
+    })
+    .await
+}
+
+pub(super) async fn enqueue<F, Fut>(
+    state: &State,
+    task: TaskRow,
+    output: PathBuf,
+    render: F,
+) -> Result<TaskRow, String>
+where
+    F: FnOnce(ProgressReporter, PathBuf) -> Fut + Send + 'static,
+    Fut: std::future::Future<Output = Result<MaterialBatch, String>> + Send,
+{
+    let reporter = ProgressReporter::new(state.db.clone(), &state.events, &task.id).await?;
     state.db.add_task(&task).await?;
     let worker_state = state.clone();
+    let task_type = task.task_type.clone();
     state
         .task_manager
-        .enqueue_recorded(&state.db, &event_id, "加入导出队列失败", async move {
+        .enqueue_recorded(&state.db, &task.id, "加入导出队列失败", async move {
             let operation = crate::material::output_operation().await;
             let result = if output_dir(&worker_state).await == output {
-                render_batch(&reporter, job, project, probes, &output, ranges).await
+                render(reporter.clone(), output).await
             } else {
                 Err("素材目录已切换，请重新导出".to_string())
             };
             // Keep the output directory stable through the SQLite commit even on cancellation.
             tokio::spawn(async move {
                 let _operation = operation;
-                finalize(worker_state, reporter, result).await
+                finalize(worker_state, &task_type, reporter, result).await
             })
             .await
             .map_err(|error| format!("完成素材导出任务失败: {error}"))?
@@ -187,7 +204,7 @@ async fn render_batch(
     Ok(batch)
 }
 
-fn source_identity(project: &ProjectRow) -> (String, String) {
+pub(super) fn source_identity(project: &ProjectRow) -> (String, String) {
     let room = project.room_id.trim();
     let platform = project.platform.trim().parse::<PlatformType>();
     match platform {
@@ -196,7 +213,10 @@ fn source_identity(project: &ProjectRow) -> (String, String) {
     }
 }
 
-async fn inspect_output(path: PathBuf, _lease: MediaResourceLease) -> Result<(f64, i64), String> {
+pub(super) async fn inspect_output(
+    path: PathBuf,
+    _lease: MediaResourceLease,
+) -> Result<(f64, i64), String> {
     let probe = ffmpeg_utils::probe_media(&path).await?;
     let duration = probe
         .container_duration
@@ -210,7 +230,8 @@ async fn inspect_output(path: PathBuf, _lease: MediaResourceLease) -> Result<(f6
         return Err("输出文件没有可播放的视频".to_string());
     }
     let size = i64::try_from(
-        std::fs::metadata(&path)
+        tokio::fs::metadata(&path)
+            .await
             .map_err(|error| format!("读取导出文件失败: {error}"))?
             .len(),
     )
@@ -219,16 +240,16 @@ async fn inspect_output(path: PathBuf, _lease: MediaResourceLease) -> Result<(f6
     Ok((duration, size))
 }
 
-struct MaterialBatch {
+pub(super) struct MaterialBatch {
     output: PathBuf,
-    staging: PathBuf,
-    lease: MediaResourceLease,
-    uuid: uuid::Uuid,
-    videos: Vec<VideoRow>,
+    pub(super) staging: PathBuf,
+    pub(super) lease: MediaResourceLease,
+    pub(super) uuid: uuid::Uuid,
+    pub(super) videos: Vec<VideoRow>,
 }
 
 impl MaterialBatch {
-    fn new(output: &Path, count: usize) -> Result<Self, String> {
+    pub(super) fn new(output: &Path, count: usize) -> Result<Self, String> {
         let directory = tempfile::Builder::new()
             .prefix(".project-materials-")
             .tempdir_in(output)
@@ -278,13 +299,14 @@ impl Drop for Promotions {
 
 async fn finalize(
     state: State,
+    task_type: &str,
     reporter: ProgressReporter,
     result: Result<MaterialBatch, String>,
 ) -> Result<(), String> {
     let result = match result {
         Ok(batch) => {
             let message = format!("已导出 {} 个素材", batch.videos.len());
-            match publish_batch(&state.db, &reporter.event_id, &message, batch).await {
+            match publish_batch(task_type, &state.db, &reporter.event_id, &message, batch).await {
                 Ok(Some(videos)) => {
                     reporter.finish(true, &message).await;
                     if let Err(error) =
@@ -311,7 +333,8 @@ async fn finalize(
     Err(result)
 }
 
-async fn publish_batch(
+pub(super) async fn publish_batch(
+    task_type: &str,
     db: &Database,
     task_id: &str,
     message: &str,
@@ -324,7 +347,7 @@ async fn publish_batch(
         .collect::<Vec<_>>();
     let mut promotions = Promotions(Vec::with_capacity(names.len()));
     let result = db
-        .publish_project_materials(task_id, message, batch.videos, || {
+        .publish_project_materials(task_id, task_type, message, batch.videos, || {
             promotions.promote(&batch.staging, &batch.output, &names)
         })
         .await?;
@@ -465,7 +488,7 @@ mod tests {
         let (db, task, output) = setup().await;
         let batch = fake_batch(output.path());
         let staging = batch.staging.clone();
-        let rows = publish_batch(&db, &task.id, "done", batch)
+        let rows = publish_batch(TASK_TYPE, &db, &task.id, "done", batch)
             .await
             .unwrap()
             .unwrap();
@@ -487,7 +510,7 @@ mod tests {
         let (db, task, output) = setup().await;
         let batch = fake_batch(output.path());
         assert!(db.cancel_task_if_active(&task.id).await.unwrap());
-        assert!(publish_batch(&db, &task.id, "done", batch)
+        assert!(publish_batch(TASK_TYPE, &db, &task.id, "done", batch)
             .await
             .unwrap()
             .is_none());
@@ -502,7 +525,9 @@ mod tests {
         let batch = fake_batch(output.path());
         // Fail the last rename, after inserts and three successful renames.
         std::fs::remove_file(batch.staging.join(&batch.videos[1].cover)).unwrap();
-        assert!(publish_batch(&db, &task.id, "done", batch).await.is_err());
+        assert!(publish_batch(TASK_TYPE, &db, &task.id, "done", batch)
+            .await
+            .is_err());
         assert!(db.get_all_videos().await.unwrap().is_empty());
         assert_eq!(db.get_task(&task.id).await.unwrap().status, "pending");
         assert_eq!(std::fs::read_dir(output.path()).unwrap().count(), 0);

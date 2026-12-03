@@ -146,6 +146,7 @@ impl Database {
     pub(crate) async fn publish_project_materials(
         &self,
         task_id: &str,
+        task_type: &str,
         message: &str,
         mut videos: Vec<VideoRow>,
         promote: impl FnOnce() -> Result<(), String>,
@@ -154,11 +155,12 @@ impl Database {
         let mut transaction = self.pool.begin().await.map_err(db_error)?;
         let claimed = sqlx::query(
             "UPDATE tasks SET status = 'success', message = $1
-             WHERE id = $2 AND type = 'export_project_materials'
+             WHERE id = $2 AND type = $3
              AND status IN ('pending', 'processing')",
         )
         .bind(message)
         .bind(task_id)
+        .bind(task_type)
         .execute(&mut *transaction)
         .await
         .map_err(db_error)?;

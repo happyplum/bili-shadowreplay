@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { Download, ListChecks, X } from "lucide-svelte";
+  import { Download, ListChecks, Scissors, X } from "lucide-svelte";
   import { onDestroy } from "svelte";
   import type { TaskRow } from "../../db";
   import { generateEventId } from "../../interface";
@@ -22,8 +22,11 @@
     inPoint: number | null;
     /** The one out point on the timeline, in seconds; null until marked. */
     outPoint: number | null;
+    /** Why the window cannot be cut by stream copy, when it cannot. */
+    quickCutBlocked: string | null;
     onSeek: (time: number) => void;
     onSubmit: (eventId: string, ranges: Range[]) => Promise<TaskRow>;
+    onSubmitQuickCut: (eventId: string, range: Range) => Promise<TaskRow>;
   }
 
   let {
@@ -32,8 +35,10 @@
     enabled,
     inPoint = $bindable(null),
     outPoint = $bindable(null),
+    quickCutBlocked = null,
     onSeek,
     onSubmit,
+    onSubmitQuickCut,
   }: Props = $props();
 
   let destroyed = false;
@@ -50,6 +55,7 @@
     return { start: inPoint, end: outPoint };
   });
   let canExport = $derived(enabled && !busy && range !== null);
+  let canQuickCut = $derived(canExport && quickCutBlocked === null);
   let hint = $derived.by(() => {
     if (inPoint === null && outPoint === null) return "移动播放头，再分别设入点和出点。";
     if (inPoint === null) return "还需设置入点。";
@@ -95,17 +101,19 @@
     result = "";
   }
 
-  async function submit() {
-    if (!canExport || range === null) return;
+  async function submit(quick: boolean) {
+    if (!canExport || range === null || (quick && !canQuickCut)) return;
     const selection = range;
     preparing = true;
     error = "";
     result = "";
     try {
-      const task = await onSubmit(generateEventId(), [selection]);
+      const task = quick
+        ? await onSubmitQuickCut(generateEventId(), selection)
+        : await onSubmit(generateEventId(), [selection]);
       if (!destroyed) taskId = task.id;
     } catch (cause) {
-      if (!destroyed) error = `未能开始导出，已保留入点和出点。${cause instanceof Error ? cause.message : String(cause)}`;
+      if (!destroyed) error = `未能开始${quick ? "快速切片" : "导出"}，已保留入点和出点。${cause instanceof Error ? cause.message : String(cause)}`;
     } finally {
       if (!destroyed) preparing = false;
     }
@@ -185,9 +193,20 @@
         <button
           type="button"
           class="footer-button export-material"
+          disabled={!canQuickCut}
+          title={quickCutBlocked ?? "不重新编码，按时间段精确截取入点到出点，保存为一个素材；字幕、叠加和额外音频留给最终导出"}
+          data-quick-cut
+          onclick={() => submit(true)}
+        >
+          <Scissors class="h-3.5 w-3.5" />
+          {preparing ? "准备中…" : "快速切片"}
+        </button>
+        <button
+          type="button"
+          class="footer-button"
           disabled={!canExport}
-          title="按当前切片导出设置，把入点到出点之间保存为一个素材"
-          onclick={submit}
+          title="按当前切片导出设置渲染入点到出点，带字幕、叠加和混音，保存为一个素材"
+          onclick={() => submit(false)}
         >
           <Download class="h-3.5 w-3.5" />
           {preparing ? "准备中…" : "导出为素材"}

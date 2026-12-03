@@ -1,7 +1,7 @@
 //! Commands for materials (素材) and projects (切片).
 
 use std::collections::hash_map::Entry;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -47,6 +47,7 @@ use crate::state_type;
 use tauri::State as TauriState;
 
 mod materials;
+mod quick_cut;
 
 /// Directory of a project's own files, relative to the output directory.
 fn project_dir(id: i64) -> String {
@@ -1761,7 +1762,7 @@ pub async fn export_project(
     })
 }
 
-/// Export each marked project-time range into the material library.
+/// Cut each marked project-time range into the material library.
 #[cfg_attr(feature = "gui", tauri::command)]
 pub async fn export_project_materials(
     state: state_type!(),
@@ -1782,6 +1783,19 @@ pub async fn export_project_materials(
         overlays,
     )
     .await
+}
+
+/// Cut the marked window out of the main track by stream copy, without
+/// re-encoding, and publish it as one material.
+#[cfg_attr(feature = "gui", tauri::command)]
+pub async fn export_project_quick_cut(
+    state: state_type!(),
+    event_id: String,
+    id: i64,
+    timeline: Timeline,
+    range: ProjectExportRange,
+) -> Result<TaskRow, String> {
+    quick_cut::queue(&state, event_id, id, timeline, range).await
 }
 
 /// `path` with the `.mp4` extension the encoder writes.

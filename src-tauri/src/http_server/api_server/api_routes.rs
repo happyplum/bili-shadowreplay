@@ -375,6 +375,10 @@ fn workspace_write_routes() -> Router<State> {
             "/api/export_project_materials",
             post(handler_export_project_materials),
         )
+        .route(
+            "/api/export_project_quick_cut",
+            post(handler_export_project_quick_cut),
+        )
         .route("/api/generate_materials", post(handler_generate_materials))
         .route("/api/create_upload", post(handler_create_upload))
         .route("/api/preview_upload", post(handler_preview_upload))

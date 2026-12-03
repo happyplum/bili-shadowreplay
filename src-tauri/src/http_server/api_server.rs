@@ -39,11 +39,12 @@ use crate::{
         message::{delete_message, get_messages, read_message},
         project::{
             create_project, create_project_from_material_range, delete_project, export_project,
-            export_project_materials, generate_materials, get_material_danmu, get_material_peaks,
-            get_material_usage, get_media_list_item, get_project, get_project_frame_rate,
-            get_projects, update_project_info, update_project_output_settings,
-            update_project_timeline, ExportStarted, GeneratedMaterials, MediaKind, MediaListItem,
-            OverlayImage, ProjectBrief, ProjectFrameRate, ProjectView,
+            export_project_materials, export_project_quick_cut, generate_materials,
+            get_material_danmu, get_material_peaks, get_material_usage, get_media_list_item,
+            get_project, get_project_frame_rate, get_projects, update_project_info,
+            update_project_output_settings, update_project_timeline, ExportStarted,
+            GeneratedMaterials, MediaKind, MediaListItem, OverlayImage, ProjectBrief,
+            ProjectFrameRate, ProjectView,
         },
         recorder::{
             add_recorder, delete_archive, delete_archives, export_danmu, fetch_hls,
@@ -1627,6 +1628,30 @@ async fn handler_export_project_materials(
         param.ranges,
         param.subtitle_ass,
         param.overlays,
+    )
+    .await?;
+    Ok(Json(ApiResponse::success(task)))
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ExportProjectQuickCutRequest {
+    event_id: String,
+    id: i64,
+    timeline: Timeline,
+    range: ProjectExportRange,
+}
+
+async fn handler_export_project_quick_cut(
+    state: axum::extract::State<State>,
+    Json(param): Json<ExportProjectQuickCutRequest>,
+) -> Result<Json<ApiResponse<TaskRow>>, ApiError> {
+    let task = export_project_quick_cut(
+        state.0,
+        param.event_id,
+        param.id,
+        param.timeline,
+        param.range,
     )
     .await?;
     Ok(Json(ApiResponse::success(task)))

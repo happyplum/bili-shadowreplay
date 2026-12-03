@@ -166,6 +166,73 @@ test("the one in point and out point land on the timeline as marks and export as
   } finally {
     await unmount(toolbar).catch(() => {});
     await unmount(track).catch(() => {});
+  }
+});
+
+test("quick cut submits the one window without rendering, and steps aside when the window has overlays", async () => {
+  const window = dom.window;
+  const { mount, flushSync, unmount } = await import(new URL("./index-client.js", import.meta.resolve("svelte")));
+  const { proxy } = await import("svelte/internal/client");
+  const { default: Toolbar } = await import(`file://${join(out, "ProjectRangeExport.js").replace(/\\/g, "/")}`);
+  const host = window.document.createElement("div");
+  window.document.body.append(host);
+  const state = proxy({ time: 0, inPoint: null, outPoint: null, blocked: null });
+  const quickCuts = [], exports = [];
+  const toolbar = mount(Toolbar, {
+    target: host,
+    props: {
+      get time() { return state.time; },
+      duration: 60,
+      enabled: true,
+      get inPoint() { return state.inPoint; },
+      set inPoint(value) { state.inPoint = value; },
+      get outPoint() { return state.outPoint; },
+      set outPoint(value) { state.outPoint = value; },
+      get quickCutBlocked() { return state.blocked; },
+      onSeek() {},
+      onSubmit: async (_eventId, ranges) => { exports.push(JSON.parse(JSON.stringify(ranges))); return { id: "e", status: "pending" }; },
+      onSubmitQuickCut: async (eventId, range) => { quickCuts.push({ eventId, ...JSON.parse(JSON.stringify(range)) }); return { id: "q", status: "pending" }; },
+    },
+  });
+  try {
+    flushSync();
+    const doc = window.document;
+    const byText = (label) => [...host.querySelectorAll("button")].find((b) => b.textContent.includes(label));
+    const quick = () => byText("快速切片");
+    const exportBtn = () => byText("导出为素材");
+    // Nothing marked: both disabled.
+    assert.equal(quick().disabled, true);
+    state.time = 5;
+    flushSync(() => byText("设入点").click());
+    state.time = 20;
+    flushSync(() => byText("设出点").click());
+    // A plain window: both routes open, and the quick cut is the primary one.
+    assert.equal(quick().disabled, false);
+    assert.equal(exportBtn().disabled, false);
+    assert.match(quick().className, /export-material/);
+    // An overlay on the window blocks only the quick cut, and says why.
+    state.blocked = "该区间包含叠加的画面、文字或贴纸，请用「导出为素材」";
+    flushSync();
+    assert.equal(quick().disabled, true);
+    assert.match(quick().title, /叠加/);
+    assert.equal(exportBtn().disabled, false);
+    state.blocked = null;
+    flushSync();
+    flushSync(() => quick().click());
+    await new Promise((resolve) => setImmediate(resolve));
+    flushSync();
+    // Exactly the marked window goes to the quick-cut route, nothing to the render route.
+    assert.deepEqual(quickCuts.map(({ eventId, ...range }) => range), [{ start: 5, end: 20 }]);
+    assert.equal(quickCuts[0].eventId.length > 0, true);
+    assert.deepEqual(exports, []);
+    // While it runs, the actions give way to the task link and marking is refused.
+    assert.equal(byText("查看任务") !== undefined, true);
+    assert.equal(quick(), undefined);
+    assert.equal(exportBtn(), undefined);
+    assert.equal(byText("设入点").disabled, true);
+  } finally {
+    await unmount(toolbar).catch(() => {});
+    host.remove();
     rmSync(out, { recursive: true, force: true });
   }
 });
