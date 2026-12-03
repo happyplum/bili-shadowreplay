@@ -471,9 +471,11 @@ fn describe(input: &format::context::Input) -> Result<MediaProbe, String> {
     let container_duration = timestamp(input.duration(), container_clock);
     // SAFETY: input owns a live format context throughout this read.
     let container_start_time = unsafe { timestamp((*input.as_ptr()).start_time, container_clock) };
-    let video = input
-        .streams()
-        .find(|stream| stream.parameters().medium() == media::Type::Video);
+    // The same stream a copy trim selects, so that what is probed is what is
+    // cut: a file can carry several video tracks and the first is not always
+    // the one played.
+    let video = crate::video_frame::video_stream(&input)
+        .and_then(|index| input.streams().find(|s| s.index() == index));
     let audio_stream = input
         .streams()
         .find(|stream| stream.parameters().medium() == media::Type::Audio);
