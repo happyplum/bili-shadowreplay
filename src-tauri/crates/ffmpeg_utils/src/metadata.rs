@@ -81,6 +81,9 @@ pub struct AudioDecoderConfig {
     pub format: i32,
     pub codec_tag: u32,
     pub sample_rate: u32,
+    /// Samples per codec frame; a cut keeps whole packets, so the last one
+    /// can play this long past the out point.
+    pub frame_size: u32,
     /// Channel order, channel count, and for a native layout its speaker mask
     /// or for a custom one the channel ids in order.
     pub layout: AudioLayout,
@@ -529,6 +532,7 @@ fn describe(input: &format::context::Input) -> Result<MediaProbe, String> {
             format: parameters.format,
             codec_tag: parameters.codec_tag,
             sample_rate: parameters.sample_rate.max(0) as u32,
+            frame_size: parameters.frame_size.max(0) as u32,
             layout,
             seek_preroll: parameters.seek_preroll,
             extradata,

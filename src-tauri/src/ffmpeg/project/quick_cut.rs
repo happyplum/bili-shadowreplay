@@ -28,6 +28,12 @@ pub(crate) enum QuickCutBlocked {
     ClipVolume,
     #[error("该区间跨越了多个片段，无法无重编码拼接，请用「导出为素材」")]
     SpansClips,
+    #[error("素材使用了 B 帧，不重新编码时出点会多出几帧，请用「导出为素材」")]
+    BFrames,
+    #[error("素材的音频帧较长，不重新编码时出点会多出一小段声音，请用「导出为素材」")]
+    LongAudioFrames,
+    #[error("入点早于素材画面的开始，请用「导出为素材」")]
+    BeforeFirstPicture,
     #[error("该区间不在主轨道的画面内")]
     OffMainTrack,
 }
@@ -109,6 +115,39 @@ pub(crate) struct QuickCutCoverage {
     pub end: f64,
 }
 
+/// How far the picture and the sound of a quick cut may drift apart, the
+/// tolerance a stream copy is held to before the cut is refused.
+const A_V_TOLERANCE: f64 = 0.1;
+
+/// Whether a stream copy of this material can meet a window that starts at
+/// `start`: a copy keeps whole codec frames and whole reorder units, so a
+/// source with B-frames overshoots the out point by up to its reorder delay,
+/// long audio frames overshoot it by a frame, and a window that starts before
+/// the first picture loses the sound selected before it.
+fn preflight(probe: &ffmpeg_utils::MediaProbe, start: f64) -> Result<(), QuickCutBlocked> {
+    if probe
+        .video_config
+        .as_ref()
+        .is_some_and(|video| video.video_delay > 0)
+    {
+        return Err(QuickCutBlocked::BFrames);
+    }
+    if let Some(audio) = &probe.audio_config {
+        if audio.sample_rate > 0
+            && f64::from(audio.frame_size) / f64::from(audio.sample_rate) > A_V_TOLERANCE
+        {
+            return Err(QuickCutBlocked::LongAudioFrames);
+        }
+    }
+    if probe
+        .video_start_time
+        .is_some_and(|first| start < first)
+    {
+        return Err(QuickCutBlocked::BeforeFirstPicture);
+    }
+    Ok(())
+}
+
 /// Trim the window's one piece by stream copy into `output`, reporting
 /// where in its material the cut begins reading.
 pub(crate) async fn render<R: ProgressReporterTrait>(
@@ -127,6 +166,7 @@ pub(crate) async fn render<R: ProgressReporterTrait>(
     // clock so it can be reported beside the in point.
     let origin = {
         let probe = ffmpeg_utils::probe_media(&source).await?;
+        preflight(&probe, piece.start).map_err(|blocked| blocked.to_string())?;
         probe.video_start_time.unwrap_or(0.0) - probe.container_start_time.unwrap_or(0.0)
     };
     let result = trim_video_with_timing(
@@ -292,14 +332,20 @@ mod tests {
         );
     }
 
-    /// A 30 fps source with a keyframe every 2 s, 30 s long, with sound,
-    /// encoded at `preset` (ultrafast has no B-frames; medium does).
-    async fn gop_source_at(directory: &Path, name: &str, preset: &str) -> PathBuf {
+    /// A 30 fps source with a keyframe every 2 s, 30 s long, with a 440 Hz
+    /// tone at `sample_rate`, encoded with libx264 at `preset` (ultrafast
+    /// has no B-frames; medium does).
+    async fn source_with(
+        directory: &Path,
+        name: &str,
+        preset: &str,
+        sample_rate: u32,
+    ) -> PathBuf {
         let source = directory.join(name);
         let generated = ffmpeg_utils::ffmpeg_command()
             .args([
                 "-f", "lavfi", "-i", "testsrc2=s=320x180:r=30:d=30",
-                "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=30",
+                "-f", "lavfi", "-i", &format!("sine=frequency=440:sample_rate={sample_rate}:duration=30"),
                 "-c:v", "libx264", "-preset", preset, "-g", "60", "-keyint_min", "60",
                 "-sc_threshold", "0", "-c:a", "aac", "-y",
             ])
@@ -316,22 +362,7 @@ mod tests {
     }
 
     async fn gop_source(directory: &Path) -> PathBuf {
-        gop_source_at(directory, "gop.mp4", "ultrafast").await
-    }
-
-    /// The presentation time of the last picture a file shows.
-    async fn last_picture_time(path: &Path) -> f64 {
-        let output = ffmpeg_utils::ffprobe_command()
-            .args([
-                "-v", "error", "-select_streams", "v:0", "-show_frames",
-                "-show_entries", "frame=pts_time", "-of", "csv=p=0",
-            ])
-            .arg(path)
-            .output()
-            .await
-            .unwrap();
-        let text = String::from_utf8(output.stdout).unwrap();
-        text.trim().lines().last().unwrap().trim().parse().unwrap()
+        source_with(directory, "gop.mp4", "ultrafast", 48_000).await
     }
 
     /// SHA-256 of the first picture a file shows, as a decoder sees it.
@@ -430,36 +461,56 @@ mod tests {
         assert_eq!(coverage[0].end, 20.0);
     }
 
-    /// With B-frames the last pictures' decode times precede the out point while
-    /// they display after it, and a stream copy keeps them, as every copy tool
-    /// does: ffmpeg's own `-t` copy shows the same 287 pictures here, the last
-    /// at 9.633 s for a 9.5 s cut. The overshoot is the reorder delay plus the
-    /// muxer's padding of the last packet to the sound's frame grid, well inside
-    /// a quarter second; the first picture is still the in point.
+    /// A stream copy keeps whole reorder units, so a B-frame source shows up
+    /// to its reorder delay plus the muxer's tail padding past the out point
+    /// (measured 133 ms here, ffmpeg's own `-t` copy the same). That exceeds
+    /// the 100 ms the quick cut is held to, so such a source is refused.
     #[tokio::test]
-    async fn a_cut_of_a_b_frame_source_overshoots_the_out_point_by_a_quarter_second_at_most() {
+    async fn a_b_frame_source_is_refused_before_any_cut() {
         type Reporter = crate::progress::progress_reporter::ProgressReporter;
         let directory = tempfile::tempdir().unwrap();
-        let source = gop_source_at(directory.path(), "bframes.mp4", "medium").await;
-        let probe = ffmpeg_utils::probe_media(&source).await.unwrap();
-        assert!(probe.video_config.as_ref().map_or(false, |video| video.video_delay > 0));
+        let source = source_with(directory.path(), "bframes.mp4", "medium", 48_000).await;
         let files = |id: i64| Ok::<_, String>(if id == 1 { source.clone() } else { unreachable!() });
         let output = directory.path().join("cut.mp4");
-        render(None::<&Reporter>, &[piece(1, 10.5, 9.5)], files, &output, directory.path())
+        let error = render(None::<&Reporter>, &[piece(1, 10.5, 9.5)], files, &output, directory.path())
             .await
-            .unwrap();
-        let last = last_picture_time(&output).await;
-        assert!(last < 9.5 + 0.25, "last picture at {last}");
-        assert!((285..=287).contains(&video_frame_count(&output).await));
-        assert_eq!(first_picture(&output).await, picture_at(&source, 10.5).await);
+            .unwrap_err();
+        assert_eq!(error, QuickCutBlocked::BFrames.to_string());
+        assert!(!output.exists());
     }
 
+    /// A copy keeps whole codec frames, so a long audio frame plays past the
+    /// out point: 128 ms at 8 kHz, over the 100 ms tolerance; 21 ms at 48 kHz
+    /// is within it and cut.
     #[tokio::test]
-    async fn a_cut_whose_video_starts_after_its_sound_reports_the_keyframe_on_the_container_clock() {
+    async fn long_audio_frames_are_refused_and_short_ones_are_cut() {
         type Reporter = crate::progress::progress_reporter::ProgressReporter;
         let directory = tempfile::tempdir().unwrap();
-        // Picture 0.5 s behind the sound: the video stream's own start is then
-        // 0.5 s, and a keyframe time read on it must be moved to the container's.
+        let slow = source_with(directory.path(), "slow-audio.mp4", "ultrafast", 8_000).await;
+        let files = |id: i64| Ok::<_, String>(if id == 1 { slow.clone() } else { unreachable!() });
+        let output = directory.path().join("slow.mp4");
+        let error = render(None::<&Reporter>, &[piece(1, 6.4, 1.8)], files, &output, directory.path())
+            .await
+            .unwrap_err();
+        assert_eq!(error, QuickCutBlocked::LongAudioFrames.to_string());
+        assert!(!output.exists());
+        let fast = source_with(directory.path(), "fast-audio.mp4", "ultrafast", 48_000).await;
+        let files = |id: i64| Ok::<_, String>(if id == 1 { fast.clone() } else { unreachable!() });
+        let output = directory.path().join("fast.mp4");
+        render(None::<&Reporter>, &[piece(1, 6.4, 1.8)], files, &output, directory.path())
+            .await
+            .unwrap();
+        assert_eq!(video_frame_count(&output).await, 54);
+    }
+
+    /// A window that starts before the material's first picture: the copy
+    /// seeks the sound to the in point but the picture only to where it begins,
+    /// and the sound selected before it is lost (ffmpeg's own copy the same).
+    /// Such a window is refused.
+    #[tokio::test]
+    async fn a_window_before_the_first_picture_is_refused() {
+        type Reporter = crate::progress::progress_reporter::ProgressReporter;
+        let directory = tempfile::tempdir().unwrap();
         let source = directory.path().join("late-video.mp4");
         let generated = ffmpeg_utils::ffmpeg_command()
             .args([
@@ -482,23 +533,24 @@ mod tests {
         let probe = ffmpeg_utils::probe_media(&source).await.unwrap();
         assert!(probe.video_start_time.unwrap() > 0.4, "{:?}", probe.video_start_time);
         let files = |id: i64| Ok::<_, String>(if id == 1 { source.clone() } else { unreachable!() });
+        let output = directory.path().join("refused.mp4");
+        let error = render(None::<&Reporter>, &[piece(1, 0.25, 2.25)], files, &output, directory.path())
+            .await
+            .unwrap_err();
+        assert_eq!(error, QuickCutBlocked::BeforeFirstPicture.to_string());
+        assert!(!output.exists());
+        // A window inside the picture is cut, and reports the keyframe on the
+        // container's clock: before the in point, never after it.
+        let files = |id: i64| Ok::<_, String>(if id == 1 { source.clone() } else { unreachable!() });
         let output = directory.path().join("cut.mp4");
-        let coverage = render(
-            None::<&Reporter>,
-            &[piece(1, 10.5, 2.0)],
-            files,
-            &output,
-            directory.path(),
-        )
-        .await
-        .unwrap();
-        // The retained keyframe, on the container's clock, is the one at 10.5 s
-        // of container time minus the video's own 0.5 s offset lands on: it is
-        // reported on the same clock as the in point, so it is before it.
+        let coverage = render(None::<&Reporter>, &[piece(1, 10.5, 2.0)], files, &output, directory.path())
+            .await
+            .unwrap();
         assert!(coverage[0].start <= 10.5, "{coverage:?}");
         assert_eq!(coverage[0].end, 12.5);
         assert_eq!(video_frame_count(&output).await, 60);
     }
+
 
     #[tokio::test]
     async fn several_pieces_are_refused_by_render_as_well() {
