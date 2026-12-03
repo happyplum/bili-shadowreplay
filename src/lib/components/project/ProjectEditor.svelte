@@ -209,6 +209,8 @@
     if (overlays.some((item) => overlaps(item.start, item.end))) return "该区间包含叠加的画面、文字或贴纸，请用「导出为素材」";
     if (placeAudio(timeline).some((item) => overlaps(item.start, item.end))) return "该区间包含额外加入的音频，请用「导出为素材」";
     if (placed.some((item) => overlaps(item.offset, item.offset + item.duration) && item.clip.volume != null && item.clip.volume !== 1)) return "该区间内的片段调整了音量，请用「导出为素材」";
+    // A copy cut is exact only inside one clip; joining pieces is the export's job.
+    if (placed.filter((item) => overlaps(item.offset, item.offset + item.duration)).length > 1) return "该区间跨越了多个片段，无法无重编码拼接，请用「导出为素材」";
     return null;
   });
 
