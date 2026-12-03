@@ -292,14 +292,15 @@ mod tests {
         );
     }
 
-    /// A 30 fps source with a keyframe every 2 s, 30 s long, with sound.
-    async fn gop_source(directory: &Path) -> PathBuf {
-        let source = directory.join("gop.mp4");
+    /// A 30 fps source with a keyframe every 2 s, 30 s long, with sound,
+    /// encoded at `preset` (ultrafast has no B-frames; medium does).
+    async fn gop_source_at(directory: &Path, name: &str, preset: &str) -> PathBuf {
+        let source = directory.join(name);
         let generated = ffmpeg_utils::ffmpeg_command()
             .args([
                 "-f", "lavfi", "-i", "testsrc2=s=320x180:r=30:d=30",
                 "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=30",
-                "-c:v", "libx264", "-preset", "ultrafast", "-g", "60", "-keyint_min", "60",
+                "-c:v", "libx264", "-preset", preset, "-g", "60", "-keyint_min", "60",
                 "-sc_threshold", "0", "-c:a", "aac", "-y",
             ])
             .arg(&source)
@@ -312,6 +313,25 @@ mod tests {
             String::from_utf8_lossy(&generated.stderr)
         );
         source
+    }
+
+    async fn gop_source(directory: &Path) -> PathBuf {
+        gop_source_at(directory, "gop.mp4", "ultrafast").await
+    }
+
+    /// The presentation time of the last picture a file shows.
+    async fn last_picture_time(path: &Path) -> f64 {
+        let output = ffmpeg_utils::ffprobe_command()
+            .args([
+                "-v", "error", "-select_streams", "v:0", "-show_frames",
+                "-show_entries", "frame=pts_time", "-of", "csv=p=0",
+            ])
+            .arg(path)
+            .output()
+            .await
+            .unwrap();
+        let text = String::from_utf8(output.stdout).unwrap();
+        text.trim().lines().last().unwrap().trim().parse().unwrap()
     }
 
     /// SHA-256 of the first picture a file shows, as a decoder sees it.
@@ -408,6 +428,29 @@ mod tests {
         assert_eq!(coverage[0].material_id, 1);
         assert!((10.0 - 0.05..=10.0 + 0.05).contains(&coverage[0].start), "{coverage:?}");
         assert_eq!(coverage[0].end, 20.0);
+    }
+
+    /// With B-frames, the decode time of the last pictures precedes the out
+    /// point while they display after it. A cut bounded on decode time played
+    /// them; bounded on presentation time it shows exactly the frames asked.
+    #[tokio::test]
+    async fn a_cut_of_a_b_frame_source_shows_no_picture_past_the_out_point() {
+        type Reporter = crate::progress::progress_reporter::ProgressReporter;
+        let directory = tempfile::tempdir().unwrap();
+        let source = gop_source_at(directory.path(), "bframes.mp4", "medium").await;
+        let probe = ffmpeg_utils::probe_media(&source).await.unwrap();
+        assert!(probe.video_config.as_ref().map_or(false, |video| video.video_delay > 0));
+        let files = |id: i64| Ok::<_, String>(if id == 1 { source.clone() } else { unreachable!() });
+        let output = directory.path().join("cut.mp4");
+        render(None::<&Reporter>, &[piece(1, 10.5, 9.5)], files, &output, directory.path())
+            .await
+            .unwrap();
+        assert_eq!(video_frame_count(&output).await, 285);
+        assert!(last_picture_time(&output).await < 9.5, "last picture at {}", last_picture_time(&output).await);
+        assert_eq!(first_picture(&output).await, picture_at(&source, 10.5).await);
+        let probe = ffmpeg_utils::probe_media(&output).await.unwrap();
+        let audio_start = probe.audio.and_then(|audio| audio.start_time);
+        assert!(audio_start.is_none_or(|start| start.abs() < 0.05));
     }
 
     #[tokio::test]
