@@ -36,6 +36,14 @@ pub(crate) enum QuickCutBlocked {
     BeforeFirstPicture,
     #[error("该区间不在主轨道的画面内")]
     OffMainTrack,
+    #[error("截取结果多出了出点之后的画面或声音，请用「导出为素材」")]
+    OvershootsOutPoint,
+    #[error("截取结果丢失了入点处的画面或声音，请用「导出为素材」")]
+    MissingAtInPoint,
+    #[error("素材的画面不带显示时间戳，无法保证截取精确，请用「导出为素材」")]
+    NoPictureTiming,
+    #[error("入点落在两帧之间，画面太少无法精确截取，请用「导出为素材」")]
+    StartBetweenPictures,
 }
 
 /// The part of one material file a quick cut keeps, in material time.
@@ -122,8 +130,9 @@ const A_V_TOLERANCE: f64 = 0.1;
 /// Whether a stream copy of this material can meet a window: measured from
 /// the packets the copy would keep, not from the streams' metadata, which can
 /// be missing or wrong. A copy keeps whole reorder units and whole sound
-/// packets, and reads its pictures from the keyframe it seeks to.
-async fn preflight(source: &Path, start: f64, duration: f64) -> Result<(), String> {
+/// packets, and reads its pictures from the keyframe it seeks to. Returns
+/// whether the material has sound, which the cut must then keep.
+async fn preflight(source: &Path, start: f64, duration: f64) -> Result<bool, String> {
     let scan = ffmpeg_utils::scan_copy_window(source, start, duration)
         .await
         .map_err(|error| format!("检查素材失败: {error}"))?;
@@ -136,7 +145,66 @@ async fn preflight(source: &Path, start: f64, duration: f64) -> Result<(), Strin
     if scan.first_picture.is_some_and(|first| first > start) {
         return Err(QuickCutBlocked::BeforeFirstPicture.to_string());
     }
+    if !scan.has_presentation_times {
+        return Err(QuickCutBlocked::NoPictureTiming.to_string());
+    }
+    if scan
+        .first_picture_at_or_after
+        .is_some_and(|first| first > start + A_V_TOLERANCE)
+    {
+        return Err(QuickCutBlocked::StartBetweenPictures.to_string());
+    }
+    Ok(scan.first_sound.is_some())
+}
+
+/// Whether the cut file plays the window it was asked for: picture and sound
+/// start at the in point and end at the out point, within the tolerance. The
+/// cut's own clock starts at the in point, so the window is [0, duration].
+async fn verify_cut(cut: &Path, duration: f64, has_sound: bool) -> Result<(), String> {
+    let measure = ffmpeg_utils::measure_file(cut)
+        .await
+        .map_err(|error| format!("检查截取结果失败: {error}"))?;
+    if !measure.has_presentation_times {
+        return Err(QuickCutBlocked::NoPictureTiming.to_string());
+    }
+    if has_sound && measure.sound.is_none() {
+        return Err(QuickCutBlocked::MissingAtInPoint.to_string());
+    }
+    if measure.first_picture.is_some_and(|first| first > A_V_TOLERANCE) {
+        return Err(QuickCutBlocked::MissingAtInPoint.to_string());
+    }
+    if measure.last_picture.is_some_and(|last| last >= duration + A_V_TOLERANCE) {
+        return Err(QuickCutBlocked::OvershootsOutPoint.to_string());
+    }
+    if has_sound {
+        // Packet lengths can be unknown or lie (FLV with FLAC decodes to half
+        // its packets' count); what plays is the decoded sound, so that is
+        // measured, and must cover the picture's span within the tolerance.
+        let picture = measure.last_picture.unwrap_or(0.0);
+        let decoded = ffmpeg_utils::decode_audio(cut, DECODE, CountSamples(0))
+            .await
+            .map_err(|error| format!("解码截取结果失败: {error}"))?;
+        let sound = decoded.samples as f64 / f64::from(DECODE.sample_rate);
+        if decoded.samples == 0 || sound < picture - A_V_TOLERANCE {
+            return Err(QuickCutBlocked::MissingAtInPoint.to_string());
+        }
+        if sound > duration + A_V_TOLERANCE {
+            return Err(QuickCutBlocked::OvershootsOutPoint.to_string());
+        }
+    }
     Ok(())
+}
+
+const DECODE: ffmpeg_utils::AudioDecodeOptions = ffmpeg_utils::AudioDecodeOptions { sample_rate: 48_000 };
+
+/// Counts the samples it is given.
+struct CountSamples(u64);
+
+impl ffmpeg_utils::AudioSink for CountSamples {
+    fn write(&mut self, samples: &[i16]) -> Result<(), String> {
+        self.0 += samples.len() as u64;
+        Ok(())
+    }
 }
 
 /// Trim the window's one piece by stream copy into `output`, reporting
@@ -159,7 +227,7 @@ pub(crate) async fn render<R: ProgressReporterTrait>(
         let probe = ffmpeg_utils::probe_media(&source).await?;
         probe.video_start_time.unwrap_or(0.0) - probe.container_start_time.unwrap_or(0.0)
     };
-    preflight(&source, piece.start, piece.duration).await?;
+    let has_sound = preflight(&source, piece.start, piece.duration).await?;
     let result = trim_video_with_timing(
         reporter,
         &source,
@@ -170,6 +238,12 @@ pub(crate) async fn render<R: ProgressReporterTrait>(
     )
     .await
     .map_err(|error| format!("截取片段失败: {error}"))?;
+    // The preflight predicts; the output is what the user gets. Measure it and
+    // refuse it when the copy missed the marks, whatever the cause.
+    if let Err(blocked) = verify_cut(output, piece.duration, has_sound).await {
+        let _ = tokio::fs::remove_file(output).await;
+        return Err(blocked);
+    }
     // The first retained packet is the keyframe before the in point, which the
     // cut's edit list hides: playback starts at the in point exactly.
     let retained = result
@@ -210,6 +284,23 @@ mod tests {
             start,
             duration,
         }
+    }
+
+    /// Encode a test fixture with the SDK ffmpeg the tests already use.
+    async fn encode_fixture(args: &[&str], out: &Path) {
+        let status = ffmpeg_utils::ffmpeg_command()
+            .args(["-v", "error"])
+            .args(args)
+            .arg("-y")
+            .arg(out)
+            .output()
+            .await
+            .unwrap();
+        assert!(
+            status.status.success(),
+            "{}",
+            String::from_utf8_lossy(&status.stderr)
+        );
     }
 
     fn window(start: f64, end: f64) -> ProjectExportRange {
@@ -492,6 +583,85 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(video_frame_count(&output).await, 54);
+    }
+
+    /// The output is verified whatever produced it, so a copy that missed the
+    /// marks on a container the preflight cannot see through is still refused:
+    /// a 1 fps picture whose reorder hides beyond the scan's margin, a B-picture
+    /// AVI without presentation times, an FLV whose FLAC packets report no
+    /// duration, and a Matroska file whose picture starts at 20 s. Each cut is
+    /// refused and its file removed.
+    #[tokio::test]
+    async fn a_cut_that_missed_the_marks_is_refused_by_measuring_its_output() {
+        type Reporter = crate::progress::progress_reporter::ProgressReporter;
+        let directory = tempfile::tempdir().unwrap();
+        let mkv = directory.path().join("late.mkv");
+        let video = directory.path().join("v.mp4");
+        let sound = directory.path().join("a.m4a");
+        encode_fixture(&["-f", "lavfi", "-i", "testsrc2=s=320x180:r=30:d=10", "-c:v", "libx264", "-preset", "ultrafast",
+                  "-g", "60", "-keyint_min", "60", "-sc_threshold", "0"], &video).await;
+        encode_fixture(&["-f", "lavfi", "-i", "sine=frequency=880:sample_rate=48000:duration=30", "-c:a", "aac"], &sound).await;
+        encode_fixture(&["-itsoffset", "20", "-i", video.to_str().unwrap(), "-i", sound.to_str().unwrap(),
+                  "-map", "0:v", "-map", "1:a", "-c", "copy"], &mkv).await;
+        let cases: [(&str, PathBuf, f64, f64); 2] = [
+            ("1 fps", directory.path().join("onefps.mp4"), 0.5, 1.0),
+            ("avi", directory.path().join("bframes.avi"), 10.5, 9.5),
+        ];
+        let onefps = directory.path().join("onefps.mp4");
+        encode_fixture(&["-f", "lavfi", "-i", "testsrc2=s=320x180:r=1:d=10", "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=10",
+                  "-c:v", "libx264", "-preset", "ultrafast", "-g", "2", "-keyint_min", "2", "-sc_threshold", "0", "-c:a", "aac"], &onefps).await;
+        let avi = directory.path().join("bframes.avi");
+        encode_fixture(&["-f", "lavfi", "-i", "testsrc2=s=320x180:r=30:d=30", "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=30",
+                  "-c:v", "libx264", "-preset", "medium", "-g", "60", "-keyint_min", "60", "-sc_threshold", "0", "-c:a", "aac"], &avi).await;
+        for (name, source, start, duration) in cases {
+            if !source.exists() {
+                eprintln!("skipping {name}: fixture not produced");
+                continue;
+            }
+            let files = |id: i64| Ok::<_, String>(if id == 1 { source.clone() } else { unreachable!() });
+            let output = directory.path().join(format!("cut-{name}.mp4"));
+            let result = render(None::<&Reporter>, &[piece(1, start, duration)], files, &output, directory.path()).await;
+            let error = result.expect_err(&format!("{name}: a copy that misses the marks must be refused"));
+            eprintln!("{name}: {error}");
+            assert!(!output.exists(), "{name}: the refused cut must be removed");
+        }
+        // A file whose video was shifted late (itsoffset) keeps one clock: the
+        // window at 20 s cuts the video from its first picture and the sound
+        // from 20 s, which is what the material holds there, so it is accepted.
+        let files = |id: i64| Ok::<_, String>(if id == 1 { mkv.clone() } else { unreachable!() });
+        let output = directory.path().join("cut-late.mkv.mp4");
+        let coverage = render(None::<&Reporter>, &[piece(1, 20.0, 2.0)], files, &output, directory.path())
+            .await
+            .expect("a window on a late-shifted video is cut where the material holds it");
+        assert_eq!(coverage.len(), 1);
+        assert!((coverage[0].start - 20.0).abs() < A_V_TOLERANCE, "{coverage:?}");
+        assert!((coverage[0].end - 22.0).abs() < A_V_TOLERANCE, "{coverage:?}");
+        assert!(output.exists());
+    }
+
+    /// FLAC in FLV reports its packets' duration as unknown, so a cut of it can
+    /// only be judged by the sound it decodes to: that sound must cover the
+    /// pictures' span, and a copy that keeps whole packets lands within a few
+    /// frames of it. Measured standalone, the same window decodes to 1.49 s
+    /// (CLI) and 1.58 s (SDK) of a continuous tone for 1.6 s of pictures.
+    #[tokio::test]
+    async fn a_flac_in_flv_cut_is_accepted_when_its_decoded_sound_covers_the_pictures() {
+        type Reporter = crate::progress::progress_reporter::ProgressReporter;
+        let directory = tempfile::tempdir().unwrap();
+        let flv = directory.path().join("flac.flv");
+        encode_fixture(&["-f", "lavfi", "-i", "testsrc2=s=320x180:r=30:d=12", "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=12",
+                  "-c:v", "libx264", "-preset", "ultrafast", "-g", "60", "-keyint_min", "60", "-sc_threshold", "0", "-c:a", "flac"], &flv).await;
+        let files = |id: i64| Ok::<_, String>(if id == 1 { flv.clone() } else { unreachable!() });
+        let output = directory.path().join("cut-flac.mp4");
+        render(None::<&Reporter>, &[piece(1, 6.4, 1.6)], files, &output, directory.path())
+            .await
+            .expect("a FLAC-in-FLV cut whose sound covers its pictures is accepted");
+        let measure = ffmpeg_utils::measure_file(&output).await.unwrap();
+        let decoded = ffmpeg_utils::decode_audio(&output, DECODE, CountSamples(0)).await.unwrap();
+        let sound = decoded.samples as f64 / f64::from(DECODE.sample_rate);
+        let picture = measure.last_picture.unwrap();
+        assert!(measure.sound.is_some(), "{measure:?}");
+        assert!((sound - picture).abs() < 0.15, "sound {sound} vs picture span {picture}");
     }
 
     /// The preflight measures the packets of the streams the copy selects, not

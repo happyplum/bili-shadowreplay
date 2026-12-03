@@ -60,9 +60,10 @@ pub use media::{
 };
 pub use metadata::{
     extract_video_metadata, extract_video_metadata_from_bytes, extract_video_metadata_from_parts,
-    extract_video_metadata_with_init, probe_local_media, probe_local_media_details, probe_media,
-    probe_media_from_parts, scan_copy_window, AudioDecoderConfig, AudioLayout, AudioStreamMetadata,
-    CopyWindowScan, MediaProbe, VideoDecoderConfig, VideoMetadata,
+    extract_video_metadata_with_init, measure_file, probe_local_media, probe_local_media_details,
+    probe_media, probe_media_from_parts, scan_copy_window, AudioDecoderConfig, AudioLayout,
+    AudioStreamMetadata, CopyWindowScan, MediaMeasure, MediaProbe, VideoDecoderConfig,
+    VideoMetadata,
 };
 pub use video_frame::{
     extract_jpeg, extract_jpeg_from_bytes, extract_jpeg_previews, extract_jpeg_scaled,

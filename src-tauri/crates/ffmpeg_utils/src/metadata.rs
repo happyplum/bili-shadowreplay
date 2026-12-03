@@ -10,7 +10,7 @@ use std::{
     },
 };
 
-use ffmpeg_next::{self as ffmpeg, ffi, format, media, Rational};
+use ffmpeg_next::{self as ffmpeg, ffi, format, Rational};
 use serde::{Deserialize, Serialize};
 
 use crate::command::path_str;
@@ -168,6 +168,104 @@ pub async fn probe_media(file_path: &Path) -> Result<MediaProbe, String> {
     run_probe(ProbeSource::File(file_path.to_path_buf())).await
 }
 
+/// What a file holds, measured from the packets of the streams a copy trim
+/// selects: what a cut actually plays, as opposed to what its metadata says.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct MediaMeasure {
+    /// Pictures in the selected video stream.
+    pub pictures: u64,
+    /// Presentation time of the first and the last picture, in seconds from
+    /// the file's start; decode times when the stream carries no presentation
+    /// times. None when the stream has no pictures.
+    pub first_picture: Option<f64>,
+    pub last_picture: Option<f64>,
+    /// Presentation times went backwards: the pictures use B-frames.
+    pub has_b_pictures: bool,
+    /// The video stream carries presentation times. Without them (AVI), when
+    /// the pictures display cannot be known from the packets, and a cut of
+    /// them cannot be held to its marks.
+    pub has_presentation_times: bool,
+    /// Sound in the selected audio stream: its total packet duration and the
+    /// presentation time of its first packet, in seconds. None without sound.
+    pub sound: Option<(f64, f64)>,
+}
+
+/// Measure the streams a copy trim of this file selects, reading the whole
+/// file. Meant for the output of a cut, which is short.
+pub async fn measure_file(file_path: &Path) -> Result<MediaMeasure, String> {
+    let path = file_path.to_path_buf();
+    run_media(move |cancelled| {
+        let mut input = open_input(&path, cancelled.clone())?;
+        let video = crate::video_frame::video_stream(&input);
+        let audio = crate::audio::audio_stream(&input);
+        if video.is_none() {
+            return Err("未找到视频流".into());
+        }
+        let origin = unsafe { (*input.as_ptr()).start_time };
+        let origin = if origin == ffmpeg::ffi::AV_NOPTS_VALUE { 0 } else { origin };
+        let origin_s = origin as f64 / f64::from(ffmpeg::ffi::AV_TIME_BASE);
+        let seconds = |ticks: i64, base: ffmpeg::Rational| ticks as f64 * f64::from(base);
+        let mut measure = MediaMeasure {
+            pictures: 0,
+            first_picture: None,
+            last_picture: None,
+            has_b_pictures: false,
+            has_presentation_times: true,
+            sound: None,
+        };
+        let mut last_picture: Option<f64> = None;
+        let mut sound_length = 0.0;
+        let mut sound_start: Option<f64> = None;
+        for (stream, packet) in input.packets() {
+            if cancelled.load(Ordering::Acquire) {
+                return Err("媒体处理已取消".into());
+            }
+            let is_video = video.is_some_and(|index| index == stream.index());
+            let is_audio = audio.is_some_and(|index| index == stream.index());
+            if !is_video && !is_audio {
+                continue;
+            }
+            let base = stream.time_base();
+            if is_video {
+                measure.pictures += 1;
+                // A stream may carry no presentation times (AVI): decode times
+                // then stand in for them, and the flag says so.
+                let shown = packet
+                    .pts()
+                    .or_else(|| {
+                        measure.has_presentation_times = false;
+                        packet.dts()
+                    })
+                    .map(|ticks| seconds(ticks, base) - origin_s);
+                if let Some(shown) = shown {
+                    // Pictures arrive in decode order; the window they display
+                    // over is the range of their presentation times.
+                    measure.first_picture = Some(measure.first_picture.map_or(shown, |first| first.min(shown)));
+                    let ends = shown + seconds(packet.duration(), base);
+                    measure.last_picture = Some(measure.last_picture.map_or(ends, |last| last.max(ends)));
+                    if last_picture.is_some_and(|last| shown < last) {
+                        measure.has_b_pictures = true;
+                    }
+                    last_picture = Some(shown);
+                }
+            } else {
+                sound_length += seconds(packet.duration(), base);
+                if sound_start.is_none() {
+                    sound_start = packet
+                        .pts()
+                        .or_else(|| packet.dts())
+                        .map(|ticks| seconds(ticks, base) - origin_s);
+                }
+            }
+        }
+        if sound_start.is_some() || sound_length > 0.0 {
+            measure.sound = Some((sound_start.unwrap_or(0.0), sound_length));
+        }
+        Ok(measure)
+    })
+    .await
+}
+
 /// What a stream copy of `[start, start + duration)` of a file would actually
 /// keep, measured from the packets of the streams the copy selects rather than
 /// from the streams' metadata, which can be missing or wrong.
@@ -183,8 +281,16 @@ pub struct CopyWindowScan {
     /// Presentation time of the first picture the copy would read, on the
     /// file's clock, when one is found in or before the window.
     pub first_picture: Option<f64>,
+    /// Presentation time of the first picture that displays at or after the
+    /// window's start. A copy's shown span begins there, so when the start
+    /// falls between pictures the copy would start late by their difference.
+    pub first_picture_at_or_after: Option<f64>,
     /// Presentation time of the first sound the copy would read, when found.
     pub first_sound: Option<f64>,
+    /// The video stream carries presentation times. Without them (AVI), when
+    /// the pictures display cannot be known, and the muxer would invent
+    /// display times for the cut that hide any overshoot.
+    pub has_presentation_times: bool,
 }
 
 /// Measure the streams a copy trim of `[start, start + duration)` selects,
@@ -208,7 +314,7 @@ pub async fn scan_copy_window(
         let seek = origin
             .checked_add((start.max(0.0) * f64::from(ffmpeg::ffi::AV_TIME_BASE)) as i64)
             .ok_or("媒体定位时间溢出")?;
-        input.seek(seek, ..seek);
+        let _seek_result = input.seek(seek, ..seek);
         let seconds = |ticks: i64, base: ffmpeg::Rational| ticks as f64 * f64::from(base);
         let origin_s = origin as f64 / f64::from(ffmpeg::ffi::AV_TIME_BASE);
         let window_end = start.max(0.0) + duration;
@@ -217,7 +323,9 @@ pub async fn scan_copy_window(
             has_b_pictures: false,
             longest_audio_packet: 0.0,
             first_picture: None,
+            first_picture_at_or_after: None,
             first_sound: None,
+            has_presentation_times: true,
         };
         let mut last_picture: Option<f64> = None;
         let mut keyframe_seen = false;
@@ -238,10 +346,16 @@ pub async fn scan_copy_window(
                     continue;
                 }
                 keyframe_seen = true;
+                if pts.is_none() {
+                    scan.has_presentation_times = false;
+                }
                 if let Some(pts) = pts {
                     let shown = pts - origin_s;
                     if scan.first_picture.is_none() {
                         scan.first_picture = Some(shown);
+                    }
+                    if scan.first_picture_at_or_after.is_none() && shown >= start {
+                        scan.first_picture_at_or_after = Some(shown);
                     }
                     if last_picture.is_some_and(|last| shown < last) {
                         scan.has_b_pictures = true;
@@ -1220,7 +1334,6 @@ mod tests {
         let closed = timeout(Duration::from_secs(5), &mut server)
             .await
             .expect("cancelled native worker retained the HTTP socket")
-            .unwrap()
             .unwrap();
         assert_eq!(closed, 0);
     }
