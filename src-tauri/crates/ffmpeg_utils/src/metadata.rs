@@ -67,6 +67,34 @@ pub struct AudioStreamMetadata {
     pub start_time: Option<f64>,
 }
 
+/// The audio decoder configuration of one stream, copied from its codec
+/// parameters: codec and profile, sample format, the channel layout as the
+/// stream orders it, the encoder's padding, and the codec's private header
+/// (for AAC, the AudioSpecificConfig that tells LC from HE-AAC).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AudioDecoderConfig {
+    pub codec_id: i32,
+    pub profile: i32,
+    pub level: i32,
+    pub format: i32,
+    pub codec_tag: u32,
+    pub sample_rate: u32,
+    /// Channel order, channel count, and for a native layout its speaker mask
+    /// or for a custom one the channel ids in order.
+    pub layout: AudioLayout,
+    pub initial_padding: i32,
+    pub trailing_padding: i32,
+    pub seek_preroll: i32,
+    pub extradata: Vec<u8>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AudioLayout {
+    Native { channels: u32, mask: u64 },
+    Custom { ids: Vec<i32> },
+    Other { order: i32, channels: u32 },
+}
+
 /// Includes the distinct container and stream clocks needed for preview audio
 /// and overlays. They must not be replaced with the video track's duration.
 #[derive(Debug, Clone, PartialEq)]
@@ -84,6 +112,10 @@ pub struct MediaProbe {
     /// reads every piece on the first piece's clock, so pieces with different
     /// video time bases cannot be joined without re-timing their packets.
     pub video_time_base: Option<(u32, u32)>,
+    /// Everything the audio decoder is configured from, as the stream carries
+    /// it: a copy concat decodes every piece with the first piece's audio
+    /// decoder, so pieces whose configurations differ cannot be joined as is.
+    pub audio_config: Option<AudioDecoderConfig>,
     pub audio: Option<AudioStreamMetadata>,
 }
 
@@ -394,26 +426,67 @@ fn describe(input: &format::context::Input) -> Result<MediaProbe, String> {
     let video = input
         .streams()
         .find(|stream| stream.parameters().medium() == media::Type::Video);
-    let audio = input
+    let audio_stream = input
         .streams()
-        .find(|stream| stream.parameters().medium() == media::Type::Audio)
-        .map(|stream| {
-            let parameters = stream.parameters();
-            AudioStreamMetadata {
-                codec: codec_name(&parameters),
-                // SAFETY: the parameters are borrowed from the live input.
-                sample_rate: unsafe { (*parameters.as_ptr()).sample_rate.max(0) as u32 },
-                // SAFETY: the parameters are borrowed from the live input.
-                channels: unsafe { (*parameters.as_ptr()).ch_layout.nb_channels.max(0) as u32 },
-                start_time: timestamp(stream.start_time(), stream.time_base()),
-            }
-        });
+        .find(|stream| stream.parameters().medium() == media::Type::Audio);
+    let audio = audio_stream.as_ref().map(|stream| {
+        let parameters = stream.parameters();
+        AudioStreamMetadata {
+            codec: codec_name(&parameters),
+            // SAFETY: the parameters are borrowed from the live input.
+            sample_rate: unsafe { (*parameters.as_ptr()).sample_rate.max(0) as u32 },
+            // SAFETY: the parameters are borrowed from the live input.
+            channels: unsafe { (*parameters.as_ptr()).ch_layout.nb_channels.max(0) as u32 },
+            start_time: timestamp(stream.start_time(), stream.time_base()),
+        }
+    });
     let video_start_time = video
         .as_ref()
         .and_then(|stream| timestamp(stream.start_time(), stream.time_base()));
     let video_average_fps = video
         .as_ref()
         .map_or(0.0, |stream| frame_rate(stream.avg_frame_rate()));
+    let audio_config = audio_stream.as_ref().map(|stream| {
+        let parameters = stream.parameters();
+        // SAFETY: the parameters are borrowed from the live input, and the
+        // private header is copied out before they go away.
+        let parameters = unsafe { &*parameters.as_ptr() };
+        let layout = unsafe {
+            let layout = &parameters.ch_layout;
+            match layout.order {
+                ffi::AVChannelOrder::AV_CHANNEL_ORDER_NATIVE => AudioLayout::Native {
+                    channels: layout.nb_channels.max(0) as u32,
+                    mask: layout.u.mask,
+                },
+                ffi::AVChannelOrder::AV_CHANNEL_ORDER_CUSTOM => AudioLayout::Custom {
+                    ids: (0..layout.nb_channels.max(0) as usize)
+                        .map(|index| (*layout.u.map.add(index)).id as i32)
+                        .collect(),
+                },
+                order => AudioLayout::Other {
+                    order: order as i32,
+                    channels: layout.nb_channels.max(0) as u32,
+                },
+            }
+        };
+        let extradata = unsafe {
+            std::slice::from_raw_parts(parameters.extradata, parameters.extradata_size.max(0) as usize)
+                .to_vec()
+        };
+        AudioDecoderConfig {
+            codec_id: parameters.codec_id as i32,
+            profile: parameters.profile,
+            level: parameters.level,
+            format: parameters.format,
+            codec_tag: parameters.codec_tag,
+            sample_rate: parameters.sample_rate.max(0) as u32,
+            layout,
+            initial_padding: parameters.initial_padding,
+            trailing_padding: parameters.trailing_padding,
+            seek_preroll: parameters.seek_preroll,
+            extradata,
+        }
+    });
     let video_time_base = video.as_ref().map(|stream| {
         let base = stream.time_base();
         (base.numerator() as u32, base.denominator() as u32)
@@ -460,6 +533,7 @@ fn describe(input: &format::context::Input) -> Result<MediaProbe, String> {
         video_start_time,
         video_average_fps,
         video_time_base,
+        audio_config,
         audio,
     })
 }

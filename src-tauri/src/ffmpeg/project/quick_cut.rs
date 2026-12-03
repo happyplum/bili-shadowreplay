@@ -99,8 +99,8 @@ pub(crate) struct QuickCutCoverage {
 }
 
 /// The stream shape a copy concat needs every piece to share: codecs and
-/// dimensions, plus the video and audio clocks and layout the first piece
-/// imposes on every later one.
+/// dimensions, the video clock, and the whole audio decoder configuration,
+/// since the first piece's decoder and clocks are imposed on every later one.
 #[derive(Debug, Clone, PartialEq)]
 struct StreamShape {
     width: u32,
@@ -108,8 +108,7 @@ struct StreamShape {
     video_codec: String,
     audio_codec: String,
     video_time_base: Option<(u32, u32)>,
-    audio_sample_rate: Option<u32>,
-    audio_channels: Option<u32>,
+    audio_config: Option<ffmpeg_utils::AudioDecoderConfig>,
 }
 
 impl StreamShape {
@@ -120,8 +119,7 @@ impl StreamShape {
             video_codec: probe.metadata.video_codec.clone(),
             audio_codec: probe.metadata.audio_codec.clone(),
             video_time_base: probe.video_time_base,
-            audio_sample_rate: probe.audio.as_ref().map(|audio| audio.sample_rate),
-            audio_channels: probe.audio.as_ref().map(|audio| audio.channels),
+            audio_config: probe.audio_config.clone(),
         }
     }
 }
@@ -162,9 +160,9 @@ pub(crate) async fn render<R: ProgressReporterTrait>(
         let probe = ffmpeg_utils::probe_media(&cut)
             .await
             .map_err(|error| format!("{stage}失败: {error}"))?;
-        // A copy concat reads every piece on the first piece's clocks, video
-        // and audio alike, so the pieces must share them: the comparison is on
-        // the whole shape, as a pair.
+        // A copy concat reads every piece on the first piece's clocks and
+        // decodes it with the first piece's audio decoder, so the pieces must
+        // share the whole shape.
         let piece_shape = StreamShape::of(&probe);
         if let Some(shape) = &shape {
             if shape != &piece_shape {
@@ -471,16 +469,17 @@ mod tests {
     }
 
     /// A red or blue 160x90 30 fps H.264 source, 2 s, keyframes every 1 s,
-    /// on the given video time base; silent AAC at `sample_rate` with `channels`
-    /// when a rate is given, no sound otherwise.
+    /// on the given video time base; silent AAC at `sample_rate` with the
+    /// explicit channel `layout` (e.g. "mono", "3.0") when given, no sound
+    /// otherwise.
     async fn tinted_source(
         directory: &Path,
         color: &str,
         timescale: u32,
-        audio: Option<(u32, u32)>,
+        audio: Option<(u32, &str)>,
     ) -> PathBuf {
-        let (rate, channels) = audio.unwrap_or((0, 0));
-        let source = directory.join(format!("{color}-{timescale}-{rate}-{channels}.mp4"));
+        let (rate, layout) = audio.unwrap_or((0, ""));
+        let source = directory.join(format!("{color}-{timescale}-{rate}-{layout}.mp4"));
         let mut command = ffmpeg_utils::ffmpeg_command();
         command.args([
             "-f", "lavfi", "-i", &format!("color={color}:s=160x90:r=30:d=2"),
@@ -488,7 +487,7 @@ mod tests {
         if audio.is_some() {
             command.args([
                 "-f", "lavfi", "-i", &format!("anullsrc=r={rate}:cl=mono:d=2"),
-                "-ac", &channels.to_string(), "-c:a", "aac",
+                "-channel_layout", layout, "-c:a", "aac",
             ]);
         }
         let generated = command
@@ -588,8 +587,8 @@ mod tests {
     async fn pieces_on_different_audio_clocks_are_refused_before_any_join() {
         type Reporter = crate::progress::progress_reporter::ProgressReporter;
         let directory = tempfile::tempdir().unwrap();
-        let red = tinted_source(directory.path(), "red", 15360, Some((24_000, 1))).await;
-        let blue = tinted_source(directory.path(), "blue", 15360, Some((48_000, 1))).await;
+        let red = tinted_source(directory.path(), "red", 15360, Some((24_000, "mono"))).await;
+        let blue = tinted_source(directory.path(), "blue", 15360, Some((48_000, "mono"))).await;
         let files = |id: i64| {
             Ok::<_, String>(match id {
                 1 => red.clone(),
@@ -617,8 +616,8 @@ mod tests {
     async fn pieces_at_one_audio_clock_are_joined_with_sound_in_sync() {
         type Reporter = crate::progress::progress_reporter::ProgressReporter;
         let directory = tempfile::tempdir().unwrap();
-        let red = tinted_source(directory.path(), "red", 15360, Some((48_000, 1))).await;
-        let blue = tinted_source(directory.path(), "blue", 15360, Some((48_000, 1))).await;
+        let red = tinted_source(directory.path(), "red", 15360, Some((48_000, "mono"))).await;
+        let blue = tinted_source(directory.path(), "blue", 15360, Some((48_000, "mono"))).await;
         let files = |id: i64| {
             Ok::<_, String>(match id {
                 1 => red.clone(),
@@ -644,24 +643,49 @@ mod tests {
         assert_eq!(video_frame_count(&output).await, 120);
     }
 
-    /// The concat also fixes the audio layout from the first piece: mono
-    /// followed by 5.1 keeps every picture but the sound stops decoding at the
-    /// join. Such a pair is refused.
+    /// The concat decodes every piece with the first piece's audio decoder:
+    /// mono followed by 5.1 keeps every picture but the sound stops decoding at
+    /// the join. So do two layouts of the same channel count, 3.0 then 2.1.
+    /// Such pairs are refused; the same layout twice is the control.
     #[tokio::test]
     async fn pieces_on_different_audio_layouts_are_refused_before_any_join() {
         type Reporter = crate::progress::progress_reporter::ProgressReporter;
         let directory = tempfile::tempdir().unwrap();
-        let red = tinted_source(directory.path(), "red", 15360, Some((48_000, 1))).await;
-        let blue = tinted_source(directory.path(), "blue", 15360, Some((48_000, 6))).await;
+        let red = tinted_source(directory.path(), "red", 15360, Some((48_000, "3.0"))).await;
+        let wide = tinted_source(directory.path(), "blue", 15360, Some((48_000, "5.1"))).await;
+        let lfe = tinted_source(directory.path(), "blue", 15360, Some((48_000, "2.1"))).await;
+        let same = tinted_source(directory.path(), "blue", 15360, Some((48_000, "3.0"))).await;
+        for (label, blue) in [("5.1", wide), ("2.1", lfe)] {
+            let files = |id: i64| {
+                Ok::<_, String>(match id {
+                    1 => red.clone(),
+                    2 => blue.clone(),
+                    _ => unreachable!(),
+                })
+            };
+            let output = directory.path().join(format!("joined-{label}.mp4"));
+            let error = render(
+                None::<&Reporter>,
+                &[piece(1, 0.0, 2.0), piece(2, 0.0, 2.0)],
+                files,
+                &output,
+                directory.path(),
+            )
+            .await
+            .unwrap_err();
+            assert_eq!(error, QuickCutBlocked::IncompatibleStreams.to_string(), "{label}");
+            assert!(!output.exists(), "{label}");
+        }
+        // The control: the same layout twice joins, and both sound and picture run on.
         let files = |id: i64| {
             Ok::<_, String>(match id {
                 1 => red.clone(),
-                2 => blue.clone(),
+                2 => same.clone(),
                 _ => unreachable!(),
             })
         };
-        let output = directory.path().join("joined.mp4");
-        let error = render(
+        let output = directory.path().join("joined-same.mp4");
+        render(
             None::<&Reporter>,
             &[piece(1, 0.0, 2.0), piece(2, 0.0, 2.0)],
             files,
@@ -669,8 +693,39 @@ mod tests {
             directory.path(),
         )
         .await
-        .unwrap_err();
-        assert_eq!(error, QuickCutBlocked::IncompatibleStreams.to_string());
-        assert!(!output.exists());
+        .unwrap();
+        assert_eq!(video_frame_count(&output).await, 120);
+    }
+
+    /// The configuration compared is the whole decoder setup, so two AAC
+    /// profiles that share every other field still differ: the profile and the
+    /// codec's private header (the AudioSpecificConfig) are part of it.
+    #[test]
+    fn audio_configurations_differing_only_in_profile_or_header_are_not_equal() {
+        use ffmpeg_utils::{AudioDecoderConfig, AudioLayout};
+        let base = AudioDecoderConfig {
+            codec_id: 86018,
+            profile: 1,
+            level: 0,
+            format: 6,
+            codec_tag: 0x6134706D,
+            sample_rate: 44_100,
+            layout: AudioLayout::Native { channels: 2, mask: 0x3 },
+            initial_padding: 0,
+            trailing_padding: 0,
+            seek_preroll: 0,
+            extradata: vec![0x12, 0x10],
+        };
+        let same = base.clone();
+        assert_eq!(base, same);
+        let mut other_profile = base.clone();
+        other_profile.profile = 2;
+        assert_ne!(base, other_profile);
+        let mut other_header = base.clone();
+        other_header.extradata = vec![0x29, 0x90];
+        assert_ne!(base, other_header);
+        let mut other_mask = base.clone();
+        other_mask.layout = AudioLayout::Native { channels: 2, mask: 0x103 };
+        assert_ne!(base, other_mask);
     }
 }

@@ -836,6 +836,7 @@ mod transition_filter_tests {
             video_start_time: None,
             video_average_fps: fps,
             video_time_base: None,
+            audio_config: None,
             audio: None,
         }
     }
