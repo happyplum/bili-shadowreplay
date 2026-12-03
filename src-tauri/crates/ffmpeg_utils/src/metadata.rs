@@ -1326,8 +1326,9 @@ mod tests {
             .await
             .expect("native probe did not open the HTTP input")
             .unwrap();
-        // Let libavformat enter its body read after receiving the headers.
-        tokio::time::sleep(Duration::from_millis(100)).await;
+        // The probe cannot finish without a body, and cancelling it must be
+        // what ends the server's read: either at EOF, or with the reset a
+        // closed socket with unread data produces on Windows.
         assert!(!probe.is_finished());
         probe.abort();
         assert!(probe.await.unwrap_err().is_cancelled());
@@ -1335,7 +1336,12 @@ mod tests {
             .await
             .expect("cancelled native worker retained the HTTP socket")
             .unwrap();
-        assert_eq!(closed, 0);
+        let closed = match closed {
+            Ok(0) => true,
+            Err(error) => error.kind() == std::io::ErrorKind::ConnectionReset,
+            Ok(_) => false,
+        };
+        assert!(closed, "the cancelled probe's connection stayed open");
     }
 
     #[test]
