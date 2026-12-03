@@ -119,31 +119,22 @@ pub(crate) struct QuickCutCoverage {
 /// tolerance a stream copy is held to before the cut is refused.
 const A_V_TOLERANCE: f64 = 0.1;
 
-/// Whether a stream copy of this material can meet a window that starts at
-/// `start`: a copy keeps whole codec frames and whole reorder units, so a
-/// source with B-frames overshoots the out point by up to its reorder delay,
-/// long audio frames overshoot it by a frame, and a window that starts before
-/// the first picture loses the sound selected before it.
-fn preflight(probe: &ffmpeg_utils::MediaProbe, start: f64) -> Result<(), QuickCutBlocked> {
-    if probe
-        .video_config
-        .as_ref()
-        .is_some_and(|video| video.video_delay > 0)
-    {
-        return Err(QuickCutBlocked::BFrames);
+/// Whether a stream copy of this material can meet a window: measured from
+/// the packets the copy would keep, not from the streams' metadata, which can
+/// be missing or wrong. A copy keeps whole reorder units and whole sound
+/// packets, and reads its pictures from the keyframe it seeks to.
+async fn preflight(source: &Path, start: f64, duration: f64) -> Result<(), String> {
+    let scan = ffmpeg_utils::scan_copy_window(source, start, duration)
+        .await
+        .map_err(|error| format!("检查素材失败: {error}"))?;
+    if scan.has_b_pictures {
+        return Err(QuickCutBlocked::BFrames.to_string());
     }
-    if let Some(audio) = &probe.audio_config {
-        if audio.sample_rate > 0
-            && f64::from(audio.frame_size) / f64::from(audio.sample_rate) > A_V_TOLERANCE
-        {
-            return Err(QuickCutBlocked::LongAudioFrames);
-        }
+    if scan.longest_audio_packet > A_V_TOLERANCE {
+        return Err(QuickCutBlocked::LongAudioFrames.to_string());
     }
-    if probe
-        .video_start_time
-        .is_some_and(|first| start < first)
-    {
-        return Err(QuickCutBlocked::BeforeFirstPicture);
+    if scan.first_picture.is_some_and(|first| first > start) {
+        return Err(QuickCutBlocked::BeforeFirstPicture.to_string());
     }
     Ok(())
 }
@@ -166,9 +157,9 @@ pub(crate) async fn render<R: ProgressReporterTrait>(
     // clock so it can be reported beside the in point.
     let origin = {
         let probe = ffmpeg_utils::probe_media(&source).await?;
-        preflight(&probe, piece.start).map_err(|blocked| blocked.to_string())?;
         probe.video_start_time.unwrap_or(0.0) - probe.container_start_time.unwrap_or(0.0)
     };
+    preflight(&source, piece.start, piece.duration).await?;
     let result = trim_video_with_timing(
         reporter,
         &source,
@@ -501,6 +492,78 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(video_frame_count(&output).await, 54);
+    }
+
+    /// The preflight measures the packets of the streams the copy selects, not
+    /// the streams' metadata, which can name another track or carry no frame
+    /// size: a second audio track that is the default one, a codec with no
+    /// frame size and quarter-second packets, and a stream that reports no
+    /// reorder delay yet holds B-pictures are all caught from their packets.
+    #[tokio::test]
+    async fn preflight_reads_the_default_audio_track_and_the_actual_packets() {
+        type Reporter = crate::progress::progress_reporter::ProgressReporter;
+        let directory = tempfile::tempdir().unwrap();
+        // Two audio tracks; the copy takes the default one, which is the 8 kHz
+        // track listed second (ffmpeg picks the first as default unless told
+        // otherwise, so the long-frame track is listed first).
+        let two_tracks = directory.path().join("two-tracks.mp4");
+        let generated = ffmpeg_utils::ffmpeg_command()
+            .args([
+                "-f", "lavfi", "-i", "testsrc2=s=320x180:r=30:d=12",
+                "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=8000:duration=12",
+                "-f", "lavfi", "-i", "sine=frequency=880:sample_rate=48000:duration=12",
+                "-map", "0:v", "-map", "1:a", "-map", "2:a",
+                "-c:v", "libx264", "-preset", "ultrafast", "-g", "60", "-keyint_min", "60",
+                "-sc_threshold", "0", "-c:a", "aac", "-y",
+            ])
+            .arg(&two_tracks)
+            .output()
+            .await
+            .unwrap();
+        assert!(generated.status.success(), "{}", String::from_utf8_lossy(&generated.stderr));
+        let scan = ffmpeg_utils::scan_copy_window(&two_tracks, 2.0, 2.0).await.unwrap();
+        assert!(scan.longest_audio_packet > 0.1, "{scan:?}");
+        let files = |id: i64| Ok::<_, String>(if id == 1 { two_tracks.clone() } else { unreachable!() });
+        let output = directory.path().join("refused.mp4");
+        let error = render(None::<&Reporter>, &[piece(1, 2.0, 2.0)], files, &output, directory.path())
+            .await
+            .unwrap_err();
+        assert_eq!(error, QuickCutBlocked::LongAudioFrames.to_string());
+        assert!(!output.exists());
+        // A codec whose parameters carry no frame size: the packets are measured.
+        let alac = directory.path().join("alac.mkv");
+        let generated = ffmpeg_utils::ffmpeg_command()
+            .args([
+                "-f", "lavfi", "-i", "testsrc2=s=320x180:r=30:d=12",
+                "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=8000:duration=12",
+                "-c:v", "libx264", "-preset", "ultrafast", "-g", "60", "-keyint_min", "60",
+                "-sc_threshold", "0", "-c:a", "alac", "-y",
+            ])
+            .arg(&alac)
+            .output()
+            .await
+            .unwrap();
+        assert!(generated.status.success(), "{}", String::from_utf8_lossy(&generated.stderr));
+        let probe = ffmpeg_utils::probe_media(&alac).await.unwrap();
+        assert_eq!(probe.audio_config.as_ref().map(|a| a.frame_size), Some(0));
+        let scan = ffmpeg_utils::scan_copy_window(&alac, 2.0, 2.0).await.unwrap();
+        assert!(scan.longest_audio_packet > 0.1, "{scan:?}");
+        // A stream that reports no reorder delay but holds B-pictures.
+        let fragmented = directory.path().join("fragmented.mp4");
+        let generated = ffmpeg_utils::ffmpeg_command()
+            .args([
+                "-f", "lavfi", "-i", "testsrc2=s=320x180:r=30:d=12",
+                "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=12",
+                "-c:v", "libx264", "-preset", "medium", "-g", "60", "-keyint_min", "60",
+                "-sc_threshold", "0", "-c:a", "aac", "-movflags", "frag_keyframe+empty_moov", "-y",
+            ])
+            .arg(&fragmented)
+            .output()
+            .await
+            .unwrap();
+        assert!(generated.status.success(), "{}", String::from_utf8_lossy(&generated.stderr));
+        let scan = ffmpeg_utils::scan_copy_window(&fragmented, 2.0, 2.0).await.unwrap();
+        assert!(scan.has_b_pictures, "{scan:?}");
     }
 
     /// A window that starts before the material's first picture: the copy

@@ -168,6 +168,105 @@ pub async fn probe_media(file_path: &Path) -> Result<MediaProbe, String> {
     run_probe(ProbeSource::File(file_path.to_path_buf())).await
 }
 
+/// What a stream copy of `[start, start + duration)` of a file would actually
+/// keep, measured from the packets of the streams the copy selects rather than
+/// from the streams' metadata, which can be missing or wrong.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CopyWindowScan {
+    /// Presentation times went backwards inside the window: the pictures use
+    /// B-frames, whose decode times precede the out point while they display
+    /// after it.
+    pub has_b_pictures: bool,
+    /// The longest sound packet in the window, in seconds; a copy keeps whole
+    /// packets, so the last one can play this long past the out point.
+    pub longest_audio_packet: f64,
+    /// Presentation time of the first picture the copy would read, on the
+    /// file's clock, when one is found in or before the window.
+    pub first_picture: Option<f64>,
+    /// Presentation time of the first sound the copy would read, when found.
+    pub first_sound: Option<f64>,
+}
+
+/// Measure the streams a copy trim of `[start, start + duration)` selects,
+/// reading their packets from the window's start to just past its end. The
+/// seek and the stream selection are the copy trim's own.
+pub async fn scan_copy_window(
+    file_path: &Path,
+    start: f64,
+    duration: f64,
+) -> Result<CopyWindowScan, String> {
+    let path = file_path.to_path_buf();
+    run_media(move |cancelled| {
+        let mut input = open_input(&path, cancelled.clone())?;
+        let video = crate::video_frame::video_stream(&input);
+        let audio = crate::audio::audio_stream(&input);
+        if video.is_none() {
+            return Err("未找到视频流".into());
+        }
+        let origin = unsafe { (*input.as_ptr()).start_time };
+        let origin = if origin == ffmpeg::ffi::AV_NOPTS_VALUE { 0 } else { origin };
+        let seek = origin
+            .checked_add((start.max(0.0) * f64::from(ffmpeg::ffi::AV_TIME_BASE)) as i64)
+            .ok_or("媒体定位时间溢出")?;
+        input.seek(seek, ..seek);
+        let seconds = |ticks: i64, base: ffmpeg::Rational| ticks as f64 * f64::from(base);
+        let origin_s = origin as f64 / f64::from(ffmpeg::ffi::AV_TIME_BASE);
+        let window_end = start.max(0.0) + duration;
+        let margin = 2.0;
+        let mut scan = CopyWindowScan {
+            has_b_pictures: false,
+            longest_audio_packet: 0.0,
+            first_picture: None,
+            first_sound: None,
+        };
+        let mut last_picture: Option<f64> = None;
+        let mut keyframe_seen = false;
+        for (stream, packet) in input.packets() {
+            if cancelled.load(Ordering::Acquire) {
+                return Err("媒体处理已取消".into());
+            }
+            let is_video = video.is_some_and(|index| index == stream.index());
+            let is_audio = audio.is_some_and(|index| index == stream.index());
+            if !is_video && !is_audio {
+                continue;
+            }
+            let base = stream.time_base();
+            let pts = packet.pts().map(|pts| seconds(pts, base));
+            if is_video {
+                // Like the copy: pictures before the first keyframe are dropped.
+                if !keyframe_seen && !packet.is_key() {
+                    continue;
+                }
+                keyframe_seen = true;
+                if let Some(pts) = pts {
+                    let shown = pts - origin_s;
+                    if scan.first_picture.is_none() {
+                        scan.first_picture = Some(shown);
+                    }
+                    if last_picture.is_some_and(|last| shown < last) {
+                        scan.has_b_pictures = true;
+                    }
+                    last_picture = Some(shown);
+                    if shown > window_end + margin {
+                        break;
+                    }
+                }
+            } else if let Some(pts) = pts {
+                let shown = pts - origin_s;
+                let length = seconds(packet.duration(), base);
+                if shown < window_end + margin && length > scan.longest_audio_packet {
+                    scan.longest_audio_packet = length;
+                }
+                if scan.first_sound.is_none() {
+                    scan.first_sound = Some(shown);
+                }
+            }
+        }
+        Ok(scan)
+    })
+    .await
+}
+
 pub async fn extract_video_metadata(file_path: &Path) -> Result<VideoMetadata, String> {
     probe_media(file_path).await.map(|probe| probe.metadata)
 }
@@ -479,9 +578,8 @@ fn describe(input: &format::context::Input) -> Result<MediaProbe, String> {
     // the one played.
     let video = crate::video_frame::video_stream(&input)
         .and_then(|index| input.streams().find(|s| s.index() == index));
-    let audio_stream = input
-        .streams()
-        .find(|stream| stream.parameters().medium() == media::Type::Audio);
+    let audio_stream = crate::audio::audio_stream(&input)
+        .and_then(|index| input.streams().find(|s| s.index() == index));
     let audio = audio_stream.as_ref().map(|stream| {
         let parameters = stream.parameters();
         AudioStreamMetadata {
