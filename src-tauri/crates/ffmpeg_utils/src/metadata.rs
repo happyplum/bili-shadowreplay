@@ -469,9 +469,18 @@ fn describe(input: &format::context::Input) -> Result<MediaProbe, String> {
                 },
             }
         };
+        // A null header with no size is the normal case for streams without one;
+        // a null pointer is never a valid slice origin, even for length zero.
         let extradata = unsafe {
-            std::slice::from_raw_parts(parameters.extradata, parameters.extradata_size.max(0) as usize)
+            if parameters.extradata.is_null() {
+                Vec::new()
+            } else {
+                std::slice::from_raw_parts(
+                    parameters.extradata,
+                    parameters.extradata_size.max(0) as usize,
+                )
                 .to_vec()
+            }
         };
         AudioDecoderConfig {
             codec_id: parameters.codec_id as i32,
