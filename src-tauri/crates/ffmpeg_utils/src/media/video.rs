@@ -74,6 +74,128 @@ impl InputFormat {
     }
 }
 
+/// Scale without cropping, then letterbox to the selected output canvas.
+/// Scaling can round a dimension and compensate with a non-square SAR.
+/// Concat checks SAR as well as size, so normalize after scale/pad.
+pub fn scale_pad_filter(width: u32, height: u32, gpu: bool) -> String {
+    let size = format!("{width}:{height}:force_original_aspect_ratio=decrease");
+    scale_and_pad(&size, width, height, gpu)
+}
+
+fn scale_and_pad(size: &str, width: u32, height: u32, gpu: bool) -> String {
+    let conversion = if gpu {
+        ":out_color_matrix=bt709:out_range=tv,format=nv12"
+    } else {
+        ""
+    };
+    format!("scale={size}{conversion},pad={width}:{height}:(ow-iw)/2:(oh-ih)/2,setsar=1")
+}
+
+impl super::MediaInput {
+    /// Normalize decoded video before it enters a shared overlay graph. Keep
+    /// frame rate conversion and composition on the uninterrupted graph clock.
+    pub fn with_overlay_canvas(mut self, width: u32, height: u32, gpu: bool) -> Self {
+        // Fit the display aspect after autorotation, not the coded dimensions.
+        // `dar` includes SAR and works on FFmpeg 6, which lacks scale's reset_sar.
+        let size =
+            format!("'clip(round({height}*dar),1,{width})':'clip(round({width}/dar),1,{height})'");
+        let mut filter = scale_and_pad(&size, width, height, gpu);
+        filter.push_str(if gpu {
+            ",setparams=colorspace=bt709:range=limited"
+        } else {
+            ",format=bgra,setparams=colorspace=gbr:range=full"
+        });
+        self.overlay_filter = Some(filter);
+        self
+    }
+}
+
+fn video_graph(
+    frame: &frame::Video,
+    base: Rational,
+    rate: Rational,
+    filters: &[String],
+    device: Option<&Device>,
+) -> Result<filter::Graph, String> {
+    let mut graph = filter::Graph::new();
+    unsafe {
+        (*graph.as_mut_ptr()).nb_threads = 1;
+    }
+    let source = filter::find("buffer").ok_or("缺少 buffer 滤镜")?;
+    let args = buffer_args(frame, base, rate, &source);
+    graph
+        .add(&source, "in", &args)
+        .map_err(|e| util::error("创建视频滤镜输入失败", e))?;
+    graph
+        .add(
+            &filter::find("buffersink").ok_or("缺少 buffersink 滤镜")?,
+            "out",
+            "",
+        )
+        .map_err(|e| util::error("创建视频滤镜输出失败", e))?;
+    graph
+        .output("in", 0)
+        .and_then(|p| p.input("out", 0))
+        .and_then(|p| p.parse(&filters.join(",")))
+        .map_err(|e| util::error("创建视频滤镜图失败", e))?;
+    if let Some(device) = device {
+        device.attach(&mut graph)?;
+    }
+    graph
+        .validate()
+        .map_err(|e| util::error("配置视频滤镜图失败", e))?;
+    Ok(graph)
+}
+
+pub(super) struct OverlayScaler {
+    filter: String,
+    rotation: Option<[i32; 9]>,
+    graph: Option<(InputFormat, filter::Graph)>,
+}
+
+impl OverlayScaler {
+    pub(super) fn new(filter: String, rotation: Option<[i32; 9]>) -> Self {
+        Self {
+            filter,
+            rotation,
+            graph: None,
+        }
+    }
+
+    pub(super) fn apply(
+        &mut self,
+        frame: &mut frame::Video,
+        base: Rational,
+        rate: Rational,
+    ) -> Result<(), String> {
+        let format = InputFormat::of(frame);
+        // These filters produce exactly one frame per input and never buffer
+        // across timestamps, so a format change cannot discard pending frames.
+        if self.graph.as_ref().is_none_or(|(old, _)| *old != format) {
+            let mut filters = rotation_filters(format.matrix.or(self.rotation));
+            filters.push(self.filter.clone());
+            self.graph = Some((format, video_graph(frame, base, rate, &filters, None)?));
+        }
+        frame.remove_side_data(frame::side_data::Type::DisplayMatrix);
+        let (_, graph) = self.graph.as_mut().unwrap();
+        graph
+            .get("in")
+            .ok_or("视频滤镜输入不存在")?
+            .source()
+            .add(frame)
+            .map_err(|e| util::error("提交叠加底图失败", e))?;
+        let mut scaled = frame::Video::empty();
+        graph
+            .get("out")
+            .ok_or("视频滤镜输出不存在")?
+            .sink()
+            .frame(&mut scaled)
+            .map_err(|e| util::error("读取叠加底图失败", e))?;
+        *frame = scaled;
+        Ok(())
+    }
+}
+
 pub(super) struct VideoStage {
     decoder: Option<codec::decoder::Video>,
     encoding: VideoEncoderStage,
@@ -202,22 +324,6 @@ impl VideoStage {
     }
 
     fn configure(&mut self, frame: &frame::Video) -> Result<(), String> {
-        let mut graph = filter::Graph::new();
-        unsafe {
-            (*graph.as_mut_ptr()).nb_threads = 1;
-        }
-        let source = filter::find("buffer").ok_or("缺少 buffer 滤镜")?;
-        let args = buffer_args(frame, self.base, self.rate, &source);
-        graph
-            .add(&source, "in", &args)
-            .map_err(|e| util::error("创建视频滤镜输入失败", e))?;
-        graph
-            .add(
-                &filter::find("buffersink").ok_or("缺少 buffersink 滤镜")?,
-                "out",
-                "",
-            )
-            .map_err(|e| util::error("创建视频滤镜输出失败", e))?;
         let rotation = frame
             .side_data(frame::side_data::Type::DisplayMatrix)
             .and_then(|d| display_matrix(d.data()))
@@ -247,17 +353,7 @@ impl VideoStage {
         if let Some(trim) = self.limits.trim(false, false) {
             filters.push(trim);
         }
-        graph
-            .output("in", 0)
-            .and_then(|p| p.input("out", 0))
-            .and_then(|p| p.parse(&filters.join(",")))
-            .map_err(|e| util::error("创建视频滤镜图失败", e))?;
-        if let Some(device) = &self.device {
-            device.attach(&mut graph)?;
-        }
-        graph
-            .validate()
-            .map_err(|e| util::error("配置视频滤镜图失败", e))?;
+        let mut graph = video_graph(frame, self.base, self.rate, &filters, self.device.as_ref())?;
         let mut sink = graph.get("out").ok_or("视频滤镜输出不存在")?;
         let filter_base: Rational = sink.sink().time_base();
         let rate = match self.options.frame_rate {
@@ -493,5 +589,52 @@ impl VideoStage {
             return Err("硬件探测没有完成三帧编码".into());
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::MediaInput;
+
+    #[test]
+    fn overlay_fits_display_aspect_across_sar_changes() {
+        crate::metadata::initialize().unwrap();
+        for gpu in [false, true] {
+            let input = MediaInput::file("clip.mp4").with_overlay_canvas(160, 90, gpu);
+            let mut scaler = OverlayScaler::new(input.overlay_filter.unwrap(), None);
+            for (sar, width, height) in [
+                (Rational(1, 1), 160, 90),
+                (Rational(2, 1), 160, 45),
+                (Rational(1, 2), 80, 90),
+                (Rational(1, 1), 160, 90),
+            ] {
+                let mut frame = frame::Video::new(format::Pixel::YUV420P, 160, 90);
+                frame.data_mut(0).fill(235);
+                frame.data_mut(1).fill(128);
+                frame.data_mut(2).fill(128);
+                unsafe { (*frame.as_mut_ptr()).sample_aspect_ratio = sar.into() };
+                scaler
+                    .apply(&mut frame, Rational(1, 30), Rational(30, 1))
+                    .unwrap();
+                assert_eq!(frame.aspect_ratio(), Rational(1, 1));
+                assert_eq!((frame.width(), frame.height()), (160, 90));
+                // Count white pixels across the center of the padded image.
+                // NV12 padding can round the active area to a chroma boundary.
+                let step = match (gpu, frame.format()) {
+                    (true, format::Pixel::NV12) => 1,
+                    (false, format::Pixel::BGRA) => 4,
+                    other => panic!("unexpected overlay format: {other:?}"),
+                };
+                let white =
+                    |x: usize, y: usize| frame.data(0)[y * frame.stride(0) + x * step] > 200;
+                let w = (0..160).filter(|&x| white(x, 45)).count();
+                let h = (0..90).filter(|&y| white(80, y)).count();
+                assert!(
+                    w.abs_diff(width) <= 1 && h.abs_diff(height) <= 1,
+                    "gpu={gpu} SAR={sar:?}: got {w}x{h}, expected {width}x{height}"
+                );
+            }
+        }
     }
 }

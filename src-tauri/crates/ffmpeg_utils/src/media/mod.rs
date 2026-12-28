@@ -22,6 +22,8 @@ mod video_encoder;
 mod video_processor;
 mod video_sar;
 
+pub use video::scale_pad_filter;
+
 #[cfg(test)]
 mod single_input_tests;
 
@@ -62,6 +64,8 @@ pub struct MediaInput {
     pub seek: Option<InputSeek>,
     pub duration: Option<f64>,
     pub copy_timestamps: bool,
+    // Only stateless, one-frame-in/one-frame-out filters may run here.
+    overlay_filter: Option<String>,
     // Dropped with the worker's plan, after its input context has closed.
     _lease: Option<Arc<tempfile::TempPath>>,
 }
@@ -77,6 +81,7 @@ impl MediaInput {
             seek: None,
             duration: None,
             copy_timestamps: false,
+            overlay_filter: None,
             _lease: None,
         }
     }
