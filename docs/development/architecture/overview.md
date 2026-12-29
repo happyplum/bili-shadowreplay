@@ -1,192 +1,30 @@
 ---
-title: "架构概览"
+title: "桌面应用架构"
 ---
 
+BSR 的 Svelte 前端通过 Tauri 命令调用 Rust 业务逻辑。视频和缩略图保存在本地，SQLite 持久化素材、工程、投稿和任务记录。外部客户端可选用本机 MCP 服务操作已有素材。
 
-## 技术栈
+[桌面应用和本机服务](https://bsr.powerlive.io/diagrams/system-architecture.html)
 
-BiliBili ShadowReplay 是一个基于 Tauri 2 的混合桌面应用，采用前后端分离架构。
+## 从入口追踪业务
 
-### 前端技术栈
+| 入口 | 职责 |
+| --- | --- |
+| `src/App.svelte` | 以素材为首页，管理页面切换、投稿跳转、任务中心和命令面板 |
+| `src/AppClip.svelte` | 素材预览与切片编辑窗口 |
+| `src/lib/invoker.ts`、`src/lib/events.ts` | 调用 Tauri 命令，连接本地媒体和订阅事件 |
+| `src-tauri/src/main.rs` | 应用启动、数据库迁移、命令注册和退出 |
+| `src-tauri/src/state.rs` | 共享数据库、配置、临时文件、任务与服务状态 |
+| `src-tauri/src/handlers/` | 素材、工程、账号、投稿、封面、任务等业务入口 |
+| `src-tauri/src/ffmpeg/`、`src-tauri/crates/ffmpeg_utils/` | 媒体探测、渲染、快切、补帧和编码 |
+| `src-tauri/src/mcp/` | 外部 MCP 工具定义、参数校验和调用 |
 
-- **框架**: Svelte 5 + TypeScript
-- **构建工具**: Vite
-- **UI 框架**: Tailwind CSS + Flowbite
-- **AI 交互**: 管理对话历史，展示工具调用，并在用户确认后执行需要授权的操作
-- **音频可视化**: 后端从素材音轨计算波形峰值，前端在时间轴上显示波形
-- **实时通信**: Socket.io
+## 两种本机服务
 
-### 后端技术栈
+桌面预览窗口通过本地文件服务读取素材、缩略图和原声预览片段。该服务由桌面端管理，客户端通过 `get_static_port` 获取端口。它不提供远程应用界面。
 
-- **桌面框架**: Tauri 2
-- **语言**: Rust (async/await with Tokio)
-- **数据库**: SQLite with sqlx (WAL mode)
-- **视频处理**: ffmpeg-next 直接链接 FFmpeg 共享库，统一执行探测、录制、音视频编解码与滤镜合成；结构化媒体任务提供进度和协作取消
-- **语音识别**: `whisper-cpp-rs`（支持 CUDA/Metal 加速）
-- **AI 集成**: Rust Rig Agent（OpenAI 兼容 API、Ollama）
-- **流媒体处理**: M3U8-rs
-- **HTTP 服务**: Axum
-- **WebSocket**: Socketioxide
+可选的 [MCP 服务](../../usage/features/mcp.md)使用独立端口，提供受限的工程和媒体操作。MCP 与桌面端共用业务处理和后台任务，发布稿件仍需本人在应用中确认。
 
-## 系统架构
+## 数据与任务
 
-[系统架构：桌面与 Web 如何调用 Rust 后端](https://bsr.powerlive.io/diagrams/system-architecture.html)
-
-`invoker.ts` 在桌面端通过 Tauri IPC 调用后端，在 Web 端则请求 `/api/<command>`。图中将平台实现合在一起展示；各平台能否录制、能否收弹幕，见[平台支持](#平台支持)。后端向前端推送状态走的是另一条路径，见[应用事件系统](../frontend/invoker.md#应用事件系统)。
-
-## 目录结构
-
-### 前端目录结构
-
-```
-src/
-├── main.ts              # 主应用入口
-├── main_clip.ts         # 切片编辑界面入口
-├── main_live.ts         # 直播界面入口
-├── page/                # 页面组件
-│   ├── Room.svelte      # 直播间管理
-│   ├── Task.svelte      # 任务管理
-│   ├── AI.svelte        # AI 助手
-│   └── ...
-├── lib/
-│   ├── components/      # 可复用 UI 组件
-│   ├── stores/          # Svelte 状态管理
-│   ├── agent/           # 对话消息与工具轨迹
-│   ├── db.ts            # 前端数据库接口
-│   ├── interface.ts     # TypeScript 类型定义
-│   └── invoker.ts       # Tauri 命令调用封装
-└── ...
-```
-
-### 后端目录结构
-
-```
-src-tauri/
-├── src/
-│   ├── main.rs                  # 主入口
-│   ├── recorder_manager.rs      # 录制管理器
-│   ├── handlers/                # Tauri 命令处理器
-│   ├── database/                # 数据库操作
-│   ├── subtitle_generator/      # 字幕生成
-│   ├── ffmpeg/                  # FFmpeg 集成
-│   ├── progress/                # 进度跟踪
-│   ├── http_server/             # HTTP 服务器
-│   ├── webhook/                 # Webhook 支持
-│   ├── jianying/                # 剪映集成
-│   ├── task/                    # 任务管理
-│   ├── static_server/           # 静态文件服务
-│   └── migration/               # 数据库迁移
-├── crates/
-│   ├── recorder/                # 录制核心库
-│   │   └── src/
-│   │       └── platforms/       # 平台实现
-│   │           ├── bilibili/
-│   │           ├── douyin/
-│   │           ├── douyu/
-│   │           ├── huya/
-│   │           ├── kuaishou/
-│   │           ├── tiktok/
-│   │           ├── twitch/
-│   │           └── youtube.rs
-│   ├── danmu_stream/            # 弹幕流处理库
-│   └── ffmpeg_utils/            # 应用与 recorder 共用的原生探测、编解码、滤镜图与录制
-└── ...
-```
-
-## 核心模块说明
-
-### 前端核心模块
-
-- **Stores**: 使用 Svelte 的响应式存储管理全局状态
-- **Invoker**: 封装 Tauri 命令调用，提供类型安全的前后端通信
-- **Agent 前端**: 保存对话历史，发送请求，展示流式回复与工具轨迹
-- **Components**: 可复用的 UI 组件库
-
-### 后端核心模块
-
-- **Recorder Manager**: 协调录制任务的创建、启动、停止和监控
-- **Database**: SQLite 数据库操作，使用 sqlx 提供异步接口
-- **FFmpeg**: 视频处理和转码，支持切片生成、字幕压制等
-- **TranscribeService**：本地/在线 Whisper、PowerLive、MOSS Pro 和腾讯云极速版共享音频到 SRT 字幕段的接口。`subtitle_generator/transcribe.rs` 按配置创建单次任务的服务，并指定所需的音频准备方式；媒体层负责提取、分片与时间偏移。
-- **HTTP Server**: 提供流媒体服务和 Web 控制界面
-
-### 自定义 Crate
-
-- **recorder**: 核心录制功能，包含多平台实现
-- **danmu_stream**: 弹幕流处理，支持实时弹幕捕获和存储
-- **ffmpeg_utils**: 应用层与 recorder 共用的 `ffmpeg-next` 媒体探测与 `VideoMetadata` 类型；fMP4 通过可 seek 的 AVIO 拼接 init 和 media；音频解码、单声道 PCM 重采样由阻塞工作线程流式送入 sink，供波形和 WAV 提取复用。范围 WAV 使用 `libavfilter` 保留 CLI 的 seek、时间戳恢复与逐帧截止行为；预览 FLAC 沿首音轨的样本网格裁剪，统一输出 48 kHz 双声道与固定 4096 样本块；PowerLive 上传音频通过 `libopus` 编码为 128 kbps Ogg/Opus，保留源声道、音轨延迟和时间戳间隙。原生编码共用带取消中断和显式关闭错误检查的输出 I/O，完成并关闭临时文件后才发布输出；视频编码与多输入合成复用格式协商、帧率同步和逐包输出，复杂图按需求读取各输入，仅有界暂存未请求轨道的压缩包。BGRA 渲染器复制到原生帧后才回收缓冲区，任务与渲染器共同保留临时素材
-
-## 数据流
-
-### 录制流程
-
-[录制时序：房间监听、本场存储与录制事件](https://bsr.powerlive.io/diagrams/recording-sequence.html)
-
-添加房间启动的是监听，不是立即写视频。开播后，录制器解析本场存储，发送 `RecordStart`；这条事件本身不保证首个视频分片已写入。房间开关走 `set_enable`，结束时管理器处理 `RecordEnd`。存储绑定和本机索引分别见[录制存储](../backend/recording-storage.md)与[录播目录](../backend/recording-catalog.md)。
-
-### 切片生成流程
-
-[生成时序：录播选区、素材记录与可选切片工程](https://bsr.powerlive.io/diagrams/material-sequence.html)
-
-预览页调用 `generate_materials` 生成素材。默认每个选区生成一个素材；启用 `merge` 后，多个选区合为一个素材。只有勾选创建切片才会建立引用这些素材的工程，这一步不导出视频。详见[素材、切片工程与投稿](./material-project.md)。
-
-## 平台支持
-
-目前支持以下直播平台：
-
-- **Bilibili**: 完整支持，包括录制、弹幕、投稿
-- **Douyin (抖音)**: 支持录制和弹幕
-- **Douyu (斗鱼)**: 支持录制和弹幕
-- **Huya (虎牙)**: 支持录制和弹幕
-- **Kuaishou (快手)**: 支持录制和弹幕
-- **TikTok**: 支持录制，不采集平台弹幕
-- **Twitch**: 支持录制和弹幕
-- **YouTube**: 支持直播录制和直播聊天
-- **RTMP 推流**: 接收 OBS 等工具推送的视频，不采集平台弹幕
-
-录制实现位于 `src-tauri/crates/recorder/src/platforms/`，弹幕提供方位于 `src-tauri/crates/danmu_stream/src/provider/`。
-
-## 数据库架构
-
-使用 SQLite 作为主要存储，启用 WAL (Write-Ahead Logging) 模式以支持并发访问。
-
-主要数据表：
-- **recorders**: 直播间配置
-- **records**: 本机录播列表索引
-- **videos** / **projects**: 素材与切片工程
-- **tasks**: 任务状态
-- **accounts**: 账号信息
-- **uploads**: 投稿草稿与历史记录
-
-数据库迁移系统位于 `src-tauri/src/migration/`，在应用启动时自动执行。
-
-## AI 功能
-
-### Whisper 集成
-
-- 本地语音转文字
-- 平台特定加速：
-  - Windows: 可选 CUDA 支持 (通过 `cuda` feature)
-  - macOS: 默认启用 Metal 加速
-  - Linux: CPU 推理
-
-### AI Agent 集成
-
-- Rust Rig Agent 用于内容分析、数据查询和 BSR 工具编排
-- 支持 OpenAI 兼容 API 和 Ollama
-- Agent 位于 `src-tauri/src/agent/`，前端消息与确认执行器位于 `src/lib/agent/`
-
-## 构建配置
-
-### 平台特定构建
-
-- **Windows CPU**: `yarn tauri dev` (默认)
-- **Windows CUDA**: `yarn tauri dev --features cuda`
-- **macOS**: 需要设置 `SDKROOT` 和 `CMAKE_OSX_DEPLOYMENT_TARGET=13.3`
-- **Linux**: 无特殊配置
-
-### 配置文件
-
-- `tauri.conf.json`: 主配置
-- `tauri.{macos,linux,windows,windows.cuda}.conf.json`: 平台特定配置
-- `src-tauri/config.example.toml`: 用户配置模板
+数据库和文件的关系见[素材、切片与投稿](./material-project.md)。桌面端通过[状态和事件](../frontend/stores.md)更新列表与进度。涉及持久化的改动需要同时检查[数据库迁移](../backend/database.md)和历史工程的可读性。

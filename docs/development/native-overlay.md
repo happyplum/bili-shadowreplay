@@ -1,15 +1,15 @@
 ---
-title: "原生弹幕渲染构建"
+title: "原生渲染构建"
 ---
 
 
-原生弹幕渲染使用 `native-overlay` crate 和 Skia 0.82 的 `textlayout` 功能。Linux 使用源码构建 Skia，并链接发行版提供的系统库；macOS 保持上游预编译 Skia 的默认路径；Windows 使用经过处理的上游预编译 Skia（见下文）。Windows 和 macOS 都不需要设置下文的 Linux 专用变量。
+封面和原生渲染使用 `native-overlay` crate 和 Skia 0.82 的 `textlayout` 功能。Linux 从源码构建，macOS 使用上游预编译包，Windows 使用本项目准备脚本处理后的预编译包。
 
 ## Windows：处理 Skia 内置 ICU 的符号冲突
 
-上游 Windows 预编译包的 `skunicode_icu.lib` 与 V8（`deno_core` 依赖）都内置了 ICU 74。Skia 的 ICU 关闭了版本化重命名，而 `ulocimp_getParent` 等少数 ICU 内部符号在 V8 的 ICU 中同样没有版本后缀，两边定义同名符号。MSVC 链接时会报 `LNK2005 ulocimp_getParent already defined`，未报错的同名符号也可能让 Skia 的 ICU 调用到 V8 的实现。
+上游 Windows 预编译包的 `skunicode_icu.lib` 内置 ICU 74。与其他内置 ICU 的依赖一起链接时，少数同名、无版本后缀的符号可能引起 `LNK2005`，例如 `ulocimp_getParent`。
 
-Vulkan 渲染还会从 `skia.lib` 拉入 `SkExecutor`，其中无异常 STL 的 `std::terminate()` 与 V8 的实现同名，完整应用会出现 `LNK2005`。准备脚本同样隔离这个符号的定义和引用，保留各库自己的实现；更新依赖后须验证完整应用链接。
+Vulkan 路径还会链接 `SkExecutor`，其中无异常 STL 的 `std::terminate()` 也可能与其他库冲突。准备脚本统一隔离这些定义和引用。
 
 `yarn tauri dev/build/bundle` 自动调用 `scripts/prepare-windows-skia.mjs`：下载同版本、同目标、同 feature 的官方压缩包并校验 SHA-256，用 `llvm-objcopy --redefine-sym` 把这些共有符号在 Skia 库中的定义和引用统一加上 `bsr_skia_` 前缀，再重新打包。准备结果记录源包校验值、补丁版本和输出校验值；后续启动校验并复用缓存，不再下载或处理符号。
 
@@ -35,7 +35,7 @@ node scripts/prepare-windows-skia.mjs
 - 绕过启动器且未设置 `SKIA_BINARIES_URL` 时，`native-overlay` 的构建脚本会直接报错，避免等到最后链接才失败。
 - 地址必须是 `file://D:/...` 形式（0.82 直接去掉 `file://` 前缀读取路径），并保留 `{key}` 占位符，由 skia-bindings 填入。
 - 若压缩包的 key 与当前构建不一致（例如修改了 Skia feature），skia-bindings 会改为源码构建未处理的 Skia，最终仍会链接失败。
-- 升级 `skia-safe`/`skia-bindings` 或 `deno_core`（V8）后，需重新比对两边 ICU 的共有符号，更新脚本中的 key、SHA-256 和符号列表；脚本会在锁定版本不符或符号不存在时报错。
+- 升级 `skia-safe`/`skia-bindings`后，需重新比对需隔离的 ICU 符号，更新脚本中的 key、SHA-256 和符号列表；脚本会在锁定版本不符或符号不存在时报错。
 - Release workflow 会在 Windows 任务中自动执行这一步。
 
 Windows 应用默认构建 Vulkan 后端，启动器默认准备同版本的 `textlayout-vulkan` 包。独立脚本也使用相同默认值：
@@ -49,13 +49,13 @@ node scripts/prepare-windows-skia.mjs
 
 ## Windows：真实视频 GPU 导出
 
-Windows 的普通桌面和 headless 构建都默认包含 GPU 合成后端，并接到正式弹幕压制、项目导出和投稿的原生 `MediaPlan` 中，无需额外的 Cargo feature：
+Windows 桌面版默认包含 GPU 渲染后端。准备好原生依赖后即可构建。
 
 ```powershell
 yarn tauri build
 ```
 
-原生解码器和项目滤镜图负责剪辑、缩放、静态图层与时间轴，输出 NV12 视频底图。底图只上传一次。Skia 在共享 Vulkan 设备上绘制预乘透明叠层，专用 Vulkan compute shader 在 GPU 上完成合成并输出 NV12 硬件帧，最后交回原 `MediaPlan` 编码和封装。音频复制和混音、进度、取消、临时文件发布及资源租约仍沿用现有实现，不使用 rawvideo 管道或外部 FFmpeg 进程。
+原生解码器与工程滤镜图负责剪辑、缩放和时间轴。GPU 路径将 NV12 底图上传后交给 Vulkan 管线，处理完成的硬件帧再回到 `MediaPlan` 编码和封装。原声同步、任务进度和取消沿用通用处理方式。
 
 应用后端允许最多三帧 GPU 工作在途。Skia 提交后通过同一图形队列和 `AVVkFrame` timeline 连接后续转换与编码，不再在每次绘制及桥接屏障后固定等待 CPU；复用帧槽、最终 drain、错误或取消时仍会等待 GPU，并持有帧和纹理直到消费者结束。编码器使用 `async_depth=3`。这消除了渲染帧回读，CPU 视频解码和底图上传仍然存在。
 
@@ -103,20 +103,20 @@ scripts/build-vulkan-shader.sh --check
 可通过 `GLSLANG` 和 `SPIRV_VAL` 指定工具路径。纯参数、颜色与所有权回归跟随普通测试；实际 GPU 测试显式执行，需要匹配的 FFmpeg SDK、驱动和运行库：
 
 ```sh
-cargo test --locked --manifest-path src-tauri/Cargo.toml --no-default-features --features headless native_gpu_ -- --ignored --test-threads=1
+cargo test --locked --manifest-path src-tauri/Cargo.toml native_gpu_ -- --ignored --test-threads=1
 cargo test --locked --manifest-path src-tauri/Cargo.toml -p ffmpeg_utils --features vulkan-video vulkan_video:: -- --ignored --test-threads=1
 ```
 
 测试覆盖颜色与透明度、BT.709/sRGB 转换、H.264/HEVC、短尾排空、帧时间戳、音频、取消及帧资源生命周期。输出校验使用独立参考；正式导出仍只调用 FFmpeg 库。
 
-共享 compute 支持 `iec61966-2-1`（sRGB）视频输入：在 GPU 内先将视频的 sRGB 传递曲线转换为 BT.709，再合成现有 Skia 预乘 RGBA 叠层，输出 BT.709 NV12。转换按实际 AVFrame 判断，支持拼接时切换传递曲线，不新增 CPU 帧回读。整场录播/弹幕压制和仅使用原生 Skia 叠层的项目可走此路径；带前置 CPU 图片/视频叠层的项目仍保留 BT.709 预检，避免对已经混合的颜色执行错误转换。
+共享 compute 支持 `iec61966-2-1`（sRGB）视频输入：在 GPU 内先将视频的 sRGB 传递曲线转换为 BT.709，再合成现有 Skia 预乘 RGBA 叠层，输出 BT.709 NV12。转换按实际 AVFrame 判断，支持拼接时切换传递曲线，不新增 CPU 帧回读。
 
 ## Linux：Ubuntu 24.04 起
 
 桌面发布环境为 **Ubuntu 24.04**，Ubuntu 22.04 不再是受支持的构建或运行环境。原因是：
 
 - 上游 Linux Skia 0.82 预编译 `textlayout` 产物缺少所需的 COLRv1 彩色字体渲染路径，需要源码构建并使用较新的系统 FreeType。
-- Skia 内置 ICU 与 V8 内置 ICU 可能产生 `ulocimp_getParent` 等符号冲突；改用发行版带版本化符号的系统 ICU。
+- 使用发行版提供的系统 ICU，可避免多个库内置的同名 ICU 符号产生冲突。
 - Ubuntu 22.04 的 HarfBuzz 2.7.4 缺少此 Skia 构建所需的字体子集 API，不能只增加编译变量而继续使用旧环境。
 
 先安装 Rust、Node.js 和 Yarn，并初始化仓库子模块。Ubuntu 24.04 的原生构建依赖如下（包括桌面端 Tauri 依赖）：
@@ -139,8 +139,7 @@ export SKIA_USE_SYSTEM_LIBRARIES=1
 export CC=clang
 export CXX=clang++
 
-git submodule update --init --recursive
-yarn install
+yarn install --frozen-lockfile
 yarn tauri dev
 # 打包桌面应用：
 # yarn tauri build
@@ -158,10 +157,4 @@ Linux 桌面发布与 Tests/Lint 共用校验过的 FFmpeg 9.0.2 SDK。deb、RPM
 
 AppImage 也受到构建系统 ABI 和系统运行库的限制，不代表兼容 Ubuntu 22.04。其他发行版需自行确认相应的共享库名称、ABI 和版本；Ubuntu 包名不能直接用于 Debian。
 
-Docker 的构建阶段与运行阶段应保持在同一 **Debian trixie** 基线上，分别安装对应的开发包和运行库。不要只升级 builder 后继续使用旧版 Debian runtime，也不要把 Ubuntu 构建出的二进制直接复制到 Debian 镜像中。容器使用自身的用户态运行库，不要求宿主机安装上述 Ubuntu 桌面依赖；使用方式见 [Docker 部署](../getting-started/installation/docker.md)。
-
 发布前仍需在 Linux CI 或目标系统上从源码编译，执行原生渲染测试和安装包冒烟测试，并用 `ldd` 等工具确认目标系统能解析二进制文件的所有动态依赖。这些步骤不能用检查 workflow、配置或文档代替。
-
-## 字幕入口
-
-应用生成的项目字幕和弹幕使用 Skia；独立字幕压制读取素材的 SRT，经受控转换后也由 Skia 绘制。项目导出及投稿保留 `subtitleAss` 作为应用生成字幕的内部传输格式，统一走 Skia，不再接受 `generatedSubtitle` 模式选择。独立压制删除 `assContent` 参数，外部 ASS 的 libass 兼容分支已移除。字幕预览继续使用 `render_generated_subtitle_preview`，其中的 `assContent` 是应用生成的受控字幕文档。

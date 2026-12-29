@@ -1,51 +1,38 @@
 ---
-title: "FFmpeg 配置"
+title: "视频编码与补帧"
 ---
-
 
 FFmpeg 是支持多种音视频格式的开源工具。BSR 通过 `ffmpeg-next` 直接链接它的共享库：`libavformat`、`libavcodec`、`libavutil`、`libswresample` 和 `libavfilter`。正常运行不会启动 `ffmpeg`、`ffprobe` 或 `ffplay` 进程；部分开发回归测试可用与 SDK 匹配的 CLI 作独立对照。
 
-这些库用于探测媒体元数据、音频时间信息和 HLS 分片。音频处理包括计算波形、提取转写用的完整 WAV、30 秒 WAV 分块或指定范围的 WAV，以及 PowerLive 的 Opus 编码、编辑器预览 FLAC 分块、音频库导入和 MP3 导出。视频处理包括生成缩略图、提帧、FLV 到 HLS 的录制、单输入转封装、素材转码，以及复制或编码裁剪。跨输入滤镜拼接、项目合成、SRT 字幕与弹幕画面合成使用共享的原生滤镜图和编码管线；项目导出可选的运动补帧（把低于 60 fps 的主轨片段插值到 60 fps）也跑在这条管线上：CPU 引擎使用 `minterpolate` 运动估计滤镜；选择 AMD FRC 引擎时，30 fps 的 8 位 SDR 片段改为通过显式 D3D11 设备调用 AMF 的 `frc_amf` 硬件帧率转换滤镜，其余片段仍由 CPU 滤镜处理；选择 RIFE Vulkan 引擎时，符合条件的片段（8 位 SDR、15/20/24/25/30 fps）先转成 RGB24 帧序列，再交给本机安装的 rife-ncnn-vulkan 官方便携包补帧，应用内没有下载或内置任何 RIFE 组件，详见[素材与切片文档](/usage/features/clip)的补帧部分。
+导入后先预览素材，建立切片工程。打开「导出」或切片投稿中的「编码与补帧」，选择分辨率、编码格式、编码偏好和目标码率。需要补帧时启用「补帧至 60 fps」。编辑器中的不重编码快速切片不会执行补帧。
 
-范围 WAV 提取保留原 `-ss ... -i ... -t ...` 的时间行为，包括 AAC 预滚、容器起点、采样率变化及末帧边界。输出固定为 16 kHz 单声道 PCM；由于沿用 CLI 的逐帧截止规则，样本数不保证恰好等于请求秒数乘以采样率。
+## 选择补帧引擎
 
-素材波形直接从原视频音轨计算并缓存峰值，不需要额外编码音频文件。
+| 引擎 | 适用环境 | 输入帧率 |
+| --- | --- | --- |
+| CPU | 默认，使用 FFmpeg 的 `minterpolate` | 低于 60 fps |
+| AMD FRC | Windows，兼容的 AMD 显卡与驱动 | 30 fps |
+| RIFE Vulkan | Windows x64，需单独准备下文的运行时 | 15、20、24、25、30 fps |
 
-PowerLive 上传音频使用 128 kbps VBR，保留源声道布局，采样率由滤镜协商为编码器支持的值。首次协商后会固定输出格式，即使输入流中途改变采样率或声道数，也保持同一条 Opus 音轨；编码失败或取消不会替换已有输出。
+不同片段分别补帧。引擎不跨剪切点估计画面，音频和时长不变。输入已达 60 fps 的片段不补帧。启用后输出为 60 fps，工程预览仍按原时序播放。
 
-编辑器预览按首音轨的样本网格裁剪，保留 AAC 预滚，输出 48 kHz 双声道 16 位 FLAC。正常分块使用固定的 4096 样本编码块，尾块可短于该长度，空结果只写文件头；编码失败或取消不会发布半成品。实现统一采用 FFmpeg 9 的首帧块长规则：FFmpeg 6.1 旧 CLI 默认会重新拼成 4608 样本，原生输出改用 4096；不足 16 个输出样本的非空短片按编码器规则报错。
+GPU 路径要求标称帧率和平均帧率与上表一致，像素格式为 8 位 YUV420P，使用限范围 BT.709 SDR 色彩或缺省标记。其他符合补帧条件的低帧率素材改走 CPU。已选中适用的 GPU 路径但运行时或驱动不可用时，任务会失败，请查看任务详情或选择 CPU 重试。补帧素材每边至少 32 像素，像素总数不超过 4096 × 2160。
 
-音频库始终导入第一音轨：16 位 WAV、FLAC 与 AAC 直接转封装，其他 PCM WAV 转成 16 位，其他编码转成 256 kbps AAC；M4A 写入 faststart 索引。MP3 导出沿用自动选轨和 libmp3lame 的 q2 质量配置，保留延迟、尾部 padding 和 Xing/Info 信息。WAV 转写分块只有原生路径，不再保留未使用的 MP3 分块命令。
-
-缩略图保留默认 JPEG 质量，面向客户端的提帧保留 q2，按输入时间定位并处理旋转、颜色范围及像素比例；图片成功编码后才原子发布，base64 提帧直接返回内存中的 JPEG。FFmpeg 6.1 对单图 `seek(0)` 的丢帧行为被修正：单图零时刻直接解码，视频仍执行准确定位。
-
-FLV 直播录制直接复制音视频包到 event HLS，保留请求头、User-Agent、读取超时、四秒目标分片和已有列表追加行为，忽略字幕流。关闭录制开关会中断网络读取并完成最后一个分片，再关闭播放列表；任务取消则中断输入／输出。录制器在结束时补报最后分片的时长和大小，避免快速结束或尾段未进入定时进度更新。
-
-单输入视频操作使用结构化媒体计划。复制裁剪保留关键帧预滚；编码裁剪区分输入定位与输出裁剪，保留帧率同步、旋转、颜色、SAR、负时间戳和编码器延迟。音视频及字幕编码包逐个进入封装器；临时输出在文件尾和关闭成功后原子发布，最后才报告完成。MKV 沿用容器默认 ASS 字幕编码，MP4 沿用自动字幕选轨规则；字幕事件保留旧 CLI 的定位和时长行为，不会按音视频滤镜的规则重新截断事件。
+## 选择编码器
 
 AV1 素材可通过 `libdav1d` 软件解码。切片也能编码导出为 AV1 MP4，软件编码用的是 `libaom-av1`，与解码器是两项独立能力。Windows 的固定 Gyan SDK 已包含两者，Linux 和 macOS 的发布 SDK 在构建时显式启用两者。
 
-兼容完整片段的无损拼接和无转场合并使用原生 concat demuxer，保留时长提示、H.264 参数集转换和 MPEG-TS 默认封装延迟。临时列表由工作线程保留至输入关闭，任务取消后也会清理；不兼容片段、时间轴范围片段与转场也已迁移到共享原生滤镜图，逐输入解码以保留 AAC 预滚和 edit list 行为，支持缺失音轨补静音以及 xfade／acrossfade。
-
-字幕和弹幕由原生 Skia 渲染器绘制，CPU 路径通过有界 BGRA 帧流接入原生滤镜图，GPU 路径使用共享 Vulkan 合成器。项目只处理应用生成的受控 ASS 子集；独立字幕压制处理素材的 SRT。外部 ASS/libass 压制入口已移除，不再要求 SDK 启用 libass 滤镜。渲染器与工作线程共同持有临时素材，取消时队列两端都会被唤醒。
-
-弹幕表情图片也在进程内标准化：仅接受不超过 8 MiB 的本地 PNG/APNG、JPEG、GIF、WebP 普通文件，画布不超过 4,194,304 像素，单线程提取首帧并缩放为不大于 512×512 的 RGBA PNG。压缩 PNG 文本和 ICC 元数据的解压总量另限 8 MiB。失败、取消或十秒超时不会覆盖已有图片；原生调用协作取消，不能强制终止正在运行的解码器。输入限制不等于每任务的硬内存上限，也不会修改进程全局的 FFmpeg 分配限制。
-
-Windows、macOS 和 Linux 桌面安装包携带原生媒体处理所需的动态库，不要求用户安装 CLI。Linux 桌面包使用私有 FFmpeg 9.0.2 运行库，不替换系统 FFmpeg；`.deb` 仍声明基础系统和桌面依赖。Docker 镜像直接安装同一发行版的运行库。
+Windows、macOS 和 Linux 桌面安装包携带原生媒体处理所需的动态库，不要求用户安装 CLI。Linux 桌面包使用私有 FFmpeg 9.0.2 运行库，不替换系统 FFmpeg；`.deb` 仍声明基础系统和桌面依赖。
 
 启动日志中的版本和可编译编码器列表直接读取所链接的 FFmpeg SDK，与 `PATH` 上的可执行文件无关。硬件可用性通过实际打开编码器、编码三帧并排空来探测，保留原候选顺序、缓存和软件回退策略；VAAPI 直接建立硬件设备和帧池。已注册的编码器仍可能因为设备或驱动不可用而探测失败。
 
-## MacOS
+## macOS
 
 安装官方 `.app` 即可使用，所需共享库位于应用的 `Contents/Frameworks` 中；无需安装 Homebrew 或命令行 FFmpeg。自行构建或运行 CLI 对照测试时，参考后面的源码构建说明。
 
 ## Linux
 
-桌面 `.deb` 最低基线为 Ubuntu 24.04。推荐使用 `sudo apt install ./下载的文件名.deb`，由包管理器安装基础系统和桌面依赖。FFmpeg 9.0.2 及其非基础传递依赖放在应用私有的 `ffmpeg-runtime` 目录，通过相对运行库路径加载，不要求系统提供 FFmpeg 9。AppImage 和 RPM 同样携带该运行库，但仍需要兼容的 glibc、C/C++ 和桌面运行环境，不因此支持旧系统。Docker 的运行库策略不变。
-
-### Docker VAAPI 硬件编码
-
-在 Linux Docker 容器中使用核显 VAAPI 编码时，需要把宿主机的 `/dev/dri` 映射到容器中，并提供兼容的用户态驱动及带 `h264_vaapi` 的 FFmpeg 共享库。程序会检测 `/dev/dri/renderD*`，直接建立硬件设备和帧池，通过 `format=nv12,hwupload` 滤镜上传；硬件可用性由实际编码测试确认。
+桌面 `.deb` 最低基线为 Ubuntu 24.04。推荐使用 `sudo apt install ./下载的文件名.deb`，由包管理器安装基础系统和桌面依赖。FFmpeg 9.0.2 及其非基础传递依赖放在应用私有的 `ffmpeg-runtime` 目录，通过相对运行库路径加载，不要求系统提供 FFmpeg 9。AppImage 和 RPM 同样携带该运行库，但仍需要兼容的 glibc、C/C++ 和桌面运行环境，不因此支持旧系统。
 
 ## Windows
 
@@ -55,7 +42,7 @@ Windows 安装包中的 FFmpeg 资源为原生媒体运行 DLL；不再捆绑 `f
 
 H.264 和 HEVC 选择「速度优先」时，程序先探测相应的 Vulkan Video 编码器。如果 Vulkan Video 编码失败，但 Vulkan 合成和 AMD AMF 编码都可用，则保留 GPU 合成，经内存中转后交给 AMF 编码。若 Vulkan 合成也不可用，则改用 CPU 合成，仍可使用通过探测的 AMF 等硬件编码器；没有可用的硬件编码器时才用软件编码。选择「画质优先」会直接使用 CPU 合成，编码器仍按既有策略选择。
 
-AV1 使用 CPU 合成，编码则独立选择：「速度优先」按 NVIDIA NVENC（`av1_nvenc`）、AMD AMF（`av1_amf`）的顺序探测硬件编码，均不可用时使用 `libaom-av1`；「画质优先」直接使用 `libaom-av1` 的较慢配置。两种模式都输出 AV1，不会切换成 H.264 或 HEVC。硬编需要支持 AV1 **编码**的显卡和可用驱动；安装包名称中的 CPU/CUDA 不决定 FFmpeg 的编码能力。Linux 和 macOS 官方桌面 SDK 的 AV1 导出使用 CPU；自定义 SDK 只有提供相应硬件编码器且探测通过，才能使用硬编。
+AV1 使用 CPU 合成，编码则独立选择：「速度优先」按 NVIDIA NVENC（`av1_nvenc`）、AMD AMF（`av1_amf`）的顺序探测硬件编码，均不可用时使用 `libaom-av1`；「画质优先」直接使用 `libaom-av1` 的较慢配置。两种模式都输出 AV1，不会切换成 H.264 或 HEVC。硬编需要支持 AV1 **编码**的显卡和可用驱动。Linux 和 macOS 官方桌面 SDK 的 AV1 导出使用 CPU；自定义 SDK 只有提供相应硬件编码器且探测通过，才能使用硬编。
 
 ## RIFE Vulkan 运行时
 
@@ -76,9 +63,9 @@ Windows 上设置用户级环境变量后需要重启应用才能生效。
 
 可选 CLI 对照测试需另将同一个 SDK 的 `ffmpeg` 和 `ffprobe` 放到 `PATH`；基于已存 fixture 的原生测试无需可执行文件。
 
-所链接的 SDK 还必须启用 `libopus`、`libmp3lame`、`libx264`、`libx265`、AAC、FLAC、PCM S16、MJPEG、PNG 和所需字幕编码器，以及 Ogg/Opus、MP3、WAV、FLAC、M4A muxer。自定义 SDK 应为 AV1 软件解码启用 `libdav1d`，为 AV1 软件编码启用 `--enable-libaom`，并保留项目补帧使用的 `minterpolate` 滤镜；AMD FRC 引擎还需要 SDK 构建 `--enable-amf` 并包含 `frc_amf` 滤镜（仅 Windows 有效，且要求安装了 AMD 显卡驱动）。系统 `ffmpeg` 可执行文件具备这些能力，不代表另一个自定义 SDK 也已启用；原生实现缺少组件时会返回错误。
+自定义 SDK 应提供 `libx264`、`libx265`、AAC、FLAC、PCM、JPEG、PNG 以及 MP4 容器支持。自定义 SDK 应为 AV1 软件解码启用 `libdav1d`，为 AV1 软件编码启用 `--enable-libaom`，并保留项目补帧使用的 `minterpolate` 滤镜；AMD FRC 引擎还需要 SDK 构建 `--enable-amf` 并包含 `frc_amf` 滤镜（仅 Windows 有效，且要求安装了 AMD 显卡驱动）。系统 `ffmpeg` 可执行文件具备这些能力，不代表另一个自定义 SDK 也已启用；原生实现缺少组件时会返回错误。
 
-### macOS
+### macOS 开发环境
 
 ```bash
 brew install ffmpeg-full pkg-config
@@ -110,7 +97,7 @@ codesign --verify --deep --strict /absolute/path/bili-shadowreplay.app
 
 自定义签名时设置 `APPLE_SIGNING_IDENTITY`，使动态库签名与应用身份一致。此脚本处理开发机 FFmpeg 的传递依赖，因此最终包大小取决于该构建启用了哪些组件；分发前应核对相应许可证、源码及构建说明。
 
-### Linux / Docker
+### Linux 开发环境
 
 Ubuntu 24.04 / Debian 的开发依赖：
 
@@ -118,13 +105,11 @@ Ubuntu 24.04 / Debian 的开发依赖：
 sudo apt install clang libclang-dev pkg-config libavformat-dev libavcodec-dev libavutil-dev libswresample-dev libavfilter-dev
 ```
 
-Linux 的 Tests、Lint 和 Release 通过共享的 `setup-ffmpeg` action 构建并缓存固定版本 FFmpeg 9.0.2，校验源包 SHA-256，并统一配置头文件、共享库和 CLI 的搜索路径。首次缓存未命中时需要编译 SDK；后续复用缓存。CLI 对照测试保留逐包比较，避免 Ubuntu 24.04 自带的 FFmpeg 6.1 与开发 SDK 版本不同。对象存储录制和续写依赖新版 HLS 自定义 I/O 行为；不能仅因旧版 SDK 编译通过就用它替换发布 SDK。
+Linux 的 Tests、Lint 和 Release 通过共享的 `setup-ffmpeg` action 构建并缓存固定版本 FFmpeg 9.0.2，校验源包 SHA-256，并统一配置头文件、共享库和 CLI 的搜索路径。首次缓存未命中时需要编译 SDK；后续复用缓存。CLI 对照测试保留逐包比较，避免 Ubuntu 24.04 自带的 FFmpeg 6.1 与开发 SDK 版本不同。
 
-Linux 的 `beforeBundleCommand` 运行 `scripts/bundle-linux-ffmpeg.mjs`，收集 SDK 的媒体库和非基础传递依赖，复制到 `src-tauri/target/ffmpeg-runtime` 并设置相对运行库路径；系统 loader、glibc 和 C/C++ 运行库不打包。CI 从安装目录布局运行真实 HLS 测试，清除 `LD_LIBRARY_PATH`，验证录制、续写及失败恢复。发布任务解包检查 deb、RPM 和 AppImage，并在干净的 Ubuntu 24.04 容器中安装 deb、检查动态依赖，避免构建机 SDK 掩盖缺失运行库。
+Linux 的 `beforeBundleCommand` 运行 `scripts/bundle-linux-ffmpeg.mjs`，收集 SDK 的媒体库和非基础传递依赖，复制到 `src-tauri/target/ffmpeg-runtime` 并设置相对运行库路径；系统 loader、glibc 和 C/C++ 运行库不打包。
 
-Docker builder 安装发行版的开发包。Docker runtime 保持与 builder 相同的 Debian trixie 基线，安装 `libavformat61`、`libavcodec61`、`libavutil59`、`libswresample5`、`libavfilter10` 和 `libswscale8`，不安装 CLI 可执行文件；镜像构建会用 `ldd` 检查所有动态依赖。桌面 `.deb` 不再依赖 Ubuntu 的 FFmpeg 6 ABI 包；其他发行版仍需使用自身匹配的基础和桌面依赖，不能直接照搬 Ubuntu 包名。
-
-### Windows
+### Windows 开发环境
 
 准备 rustup（仓库固定 Rust 1.99.0，Windows 使用 MSVC x64）、Node/Yarn、Visual Studio C++ 桌面工作负载（含 Windows SDK、CMake）、64 位 LLVM/VS Clang 工具后，在普通终端运行：
 
@@ -137,6 +122,6 @@ yarn tauri dev
 
 SDK 解包使用 Windows 自带的 `tar`；缺少该工具的旧环境也可使用标准位置安装的 7-Zip，无需另外配置路径。
 
-SDK 的头文件、导入库和 DLL 保存在 `src-tauri/target/ffmpeg-sdk` 下按版本和源包校验值命名的目录中；后续启动验证文件校验值并复用，不重复下载或解包。SDK 更新或缓存损坏不会被当成有效依赖。DLL 复制到现有 `windows-runtime` 资源目录随安装包发布，保留 sherpa/CUDA 等其他运行库；未变化的 DLL 不重复覆盖。SDK 内的可执行文件仅供开发者可选的独立对照测试，不会复制到应用资源。
+SDK 的头文件、导入库和 DLL 保存在 `src-tauri/target/ffmpeg-sdk` 下按版本和源包校验值命名的目录中；后续启动验证文件校验值并复用，不重复下载或解包。SDK 更新或缓存损坏不会被当成有效依赖。DLL 复制到现有 `windows-runtime` 资源目录随安装包发布；未变化的 DLL 不重复覆盖。SDK 内的可执行文件仅供开发者可选的独立对照测试，不会复制到应用资源。
 
 如需使用自定义 SDK，可显式指定 `FFMPEG_DIR`。不要用只含可执行文件的 essentials 压缩包替代 shared SDK。直接运行 Cargo 或现有 CI 脚本时，仍可调用 `./ffmpeg_setup.ps1` 配置当前 PowerShell 或 GitHub Actions 环境。单独准备 Skia 的方法见[原生渲染构建](../../development/native-overlay.md)。

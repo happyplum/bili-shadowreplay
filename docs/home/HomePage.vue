@@ -1,11 +1,8 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, shallowRef, type Component } from "vue";
+import { computed, onBeforeUnmount, onMounted, ref, type Component } from "vue";
 import Icon from "./Icon.vue";
-import PlatformIcon from "./PlatformIcon.vue";
-import SceneRooms from "./scenes/SceneRooms.vue";
-import SceneReplay from "./scenes/SceneReplay.vue";
+import SceneMaterials from "./scenes/SceneMaterials.vue";
 import SceneEditor from "./scenes/SceneEditor.vue";
-import SceneSubtitles from "./scenes/SceneSubtitles.vue";
 import SceneUpload from "./scenes/SceneUpload.vue";
 import "./mock.css";
 
@@ -15,28 +12,18 @@ const REPO = "https://github.com/powerlive-io/bili-shadowreplay";
 /** The workflow, in order: each step plays its own scripted window. */
 const steps: { title: string; text: string; scene: Component }[] = [
   {
-    title: "添加直播间",
-    text: "填入房间号或链接即可添加。开播自动录制，下播自动整理成录播。",
-    scene: SceneRooms,
+    title: "导入素材",
+    text: "一次选入多段本地录像。从素材列表直接新建切片，或先打开预览选出想要的一段。",
+    scene: SceneMaterials,
   },
   {
-    title: "回放与选区",
-    text: "直播没结束也能拖回任意时刻。弹幕热度标出高光，一键加入选区并生成素材。",
-    scene: SceneReplay,
-  },
-  {
-    title: "切片编辑",
-    text: "把素材拖进时间轴，叠加画中画、文字、贴纸和音乐，弹幕可一起压制。",
+    title: "切片编辑与补帧",
+    text: "在主轨上拼接素材，回放剪切点。需要更流畅的画面时，打开补帧并导出 MP4。",
     scene: SceneEditor,
   },
   {
-    title: "AI 字幕",
-    text: "PowerLive 参考热词和上下文识别主播名、游戏名，识别后自动校对同音字。",
-    scene: SceneSubtitles,
-  },
-  {
-    title: "投稿",
-    text: "在切片编辑窗口直接投稿到 B 站。生成视频、上传和发布都在后台完成。",
+    title: "投稿到 B 站",
+    text: "在切片窗口选择账号，核对封面和投稿信息。视频生成和上传进度随时可查。",
     scene: SceneUpload,
   },
 ];
@@ -133,101 +120,19 @@ onBeforeUnmount(() => {
   intersectionObserver?.disconnect();
 });
 
-// Viewer comments drifting above the title, in three lanes.
-const danmaku = [
-  { text: "录播在哪里", lane: 0, delay: 0, speed: 26 },
-  { text: "前方高能", lane: 1, delay: 6, speed: 22, tone: "pink" },
-  { text: "这段必须切", lane: 2, delay: 2, speed: 30 },
-  { text: "刚才那段再放一遍", lane: 1, delay: 15, speed: 28 },
-  { text: "名场面 +1", lane: 2, delay: 13, speed: 24, tone: "blue" },
-  { text: "已录，下播后见", lane: 0, delay: 14, speed: 27 },
-  { text: "切片 man 速来", lane: 0, delay: 7, speed: 25, tone: "pink" },
-  { text: "01:42:13 笑死", lane: 2, delay: 21, speed: 29 },
-  { text: "求个 BV 号", lane: 1, delay: 0, speed: 23 },
-  { text: "字幕辛苦了", lane: 0, delay: 20, speed: 26, tone: "blue" },
-];
-
 const extras = [
-  {
-    icon: "message-square-text",
-    title: "弹幕完整保存",
-    text: "录制弹幕和醒目留言，可以导出 ASS，也可以压制进切片。",
-  },
-  {
-    icon: "captions",
-    title: "多种字幕来源",
-    text: "本地 Whisper 模型、在线 Whisper 接口和 PowerLive 任选，字幕样式可调。",
-  },
-  {
-    icon: "bot",
-    title: "AI 助手",
-    text: "用对话查找录播、分析直播内容和生成切片，也能作为 MCP Server 接入其他工具。",
-  },
-  {
-    icon: "webhook",
-    title: "Webhook",
-    text: "开播、下播、录制完成和投稿等事件推送到你自己的服务。",
-  },
-  {
-    icon: "container",
-    title: "服务器部署",
-    text: "Docker 部署后用浏览器访问完整界面，长期值守录制。",
-  },
-  {
-    icon: "image",
-    title: "封面编辑",
-    text: "从视频画面中选取封面，叠加文字和贴纸，投稿时一起上传。",
-  },
+  { icon: "scissors", title: "快速截取", text: "在同一片段内标出范围，满足条件时可直接复制原始视频，不必重新编码。" },
+  { icon: "monitor", title: "补帧至 60 fps", text: "按素材和设备选择 CPU、AMD FRC 或 RIFE Vulkan，保留原声和时长。" },
+  { icon: "image", title: "双比例封面", text: "截取画面或导入图片，用文字和贴纸设计 4:3 与 16:9 封面。也可以让模型选帧。" },
+  { icon: "users", title: "多账号投稿", text: "切换 B 站账号，新建稿件、追加分 P 或选择合集和分组。" },
+  { icon: "list-checks", title: "后台任务", text: "导出时可以继续剪下一段。打开任务中心看进度，在任务页查历史和失败原因。" },
+  { icon: "command", title: "MCP 服务", text: "让本机客户端编排片段、导出工程和准备草稿，最后由你确认发布。" },
 ];
-
-const platformList = [
-  { id: "bilibili", label: "哔哩哔哩" },
-  { id: "douyin", label: "抖音" },
-  { id: "douyu", label: "斗鱼" },
-  { id: "huya", label: "虎牙" },
-  { id: "kuaishou", label: "快手" },
-  { id: "tiktok", label: "TikTok" },
-  { id: "twitch", label: "Twitch" },
-  { id: "youtube", label: "YouTube" },
-];
-
-const dockerCommand = `docker run -d -p 127.0.0.1:3000:3000 \\
-  -e BSR_API_BIND=0.0.0.0 \\
-  -v $DATA_DIR:/app/data \\
-  -v $CACHE_DIR:/app/cache \\
-  -v $OUTPUT_DIR:/app/output \\
-  --name bili-shadowreplay \\
-  ghcr.io/powerlive-io/bili-shadowreplay:latest`;
-
-const copied = shallowRef(false);
-async function copyDocker() {
-  try {
-    await navigator.clipboard.writeText(dockerCommand);
-    copied.value = true;
-    setTimeout(() => (copied.value = false), 1600);
-  } catch {
-    // Clipboard access can be refused; the command stays selectable.
-  }
-}
 </script>
 
 <template>
   <div class="sr-home">
     <section class="hero">
-      <div class="danmaku" aria-hidden="true">
-        <span
-          v-for="item in danmaku"
-          :key="item.text"
-          class="comment"
-          :class="item.tone"
-          :style="{
-            top: `${20 + item.lane * 30}px`,
-            animationDuration: `${item.speed}s`,
-            animationDelay: `-${item.delay}s`,
-          }"
-          >{{ item.text }}</span
-        >
-      </div>
       <div class="wrap hero-grid">
         <div class="title-box">
           <h1 class="headline">
@@ -240,8 +145,7 @@ async function copyDocker() {
         </div>
         <div class="hero-side">
           <p class="lead">
-            ShadowReplay 在后台录制你关注的直播间。边看边圈出精彩片段，剪辑、加字幕、投稿到
-            B 站，都在同一个应用里完成。
+            从 OBS 录像中截取片段，拼接成片，导出到本地或直接投稿到 B 站。
           </p>
           <div class="actions">
             <a class="btn primary" :href="RELEASES" target="_blank" rel="noreferrer">
@@ -249,7 +153,7 @@ async function copyDocker() {
             </a>
             <a class="btn" :href="'/getting-started/installation/desktop'">阅读文档</a>
           </div>
-          <p class="fine">开源免费，支持 Windows、macOS、Linux，也可以用 Docker 部署。</p>
+          <p class="fine">适用于 Windows、macOS 和 Linux 桌面。</p>
         </div>
       </div>
     </section>
@@ -315,22 +219,11 @@ async function copyDocker() {
       </div>
     </section>
 
-    <section class="platforms">
-      <div class="wrap platforms-row">
-        <h2>支持 8 个直播平台</h2>
-        <ul>
-          <li v-for="item in platformList" :key="item.id">
-            <PlatformIcon :id="item.id" :size="20" />{{ item.label }}
-          </li>
-        </ul>
-      </div>
-    </section>
-
     <section class="extras">
       <div class="wrap extras-grid">
         <div class="extras-intro">
-          <h2>录播之外</h2>
-          <p>从录制到投稿之间的琐事，都可以交给它。</p>
+          <h2>从选段到发布</h2>
+          <p>保留原始素材，随时回到工程里调整片段和输出设置。</p>
           <a :href="'/usage/features/workflow'">查看完整功能说明</a>
         </div>
         <ul class="extras-list">
@@ -347,11 +240,11 @@ async function copyDocker() {
       <div class="wrap install-grid">
         <div class="install-card">
           <h2>桌面版</h2>
-          <p>在 GitHub Releases 下载对应系统的安装包。</p>
+          <p>选择适合自己系统的版本，安装前请核对发布说明。</p>
           <ul class="os-list">
-            <li><b>Windows</b><span>Nvidia GPU 加速版与 CPU 版可选</span></li>
-            <li><b>macOS</b><span>内置 Metal GPU 加速，安装包已包含媒体运行库</span></li>
-            <li><b>Linux</b><span>使用 CPU 识别字幕</span></li>
+            <li><b>Windows</b><span>按设备选择硬件编码和补帧引擎</span></li>
+            <li><b>macOS</b><span>可使用 VideoToolbox 编码</span></li>
+            <li><b>Linux</b><span>支持 Ubuntu 24.04 及兼容环境</span></li>
           </ul>
           <div class="actions">
             <a class="btn primary" :href="RELEASES" target="_blank" rel="noreferrer">
@@ -361,15 +254,17 @@ async function copyDocker() {
           </div>
         </div>
         <div class="install-card">
-          <h2>Docker</h2>
-          <p>部署到 NAS 或服务器，通过浏览器访问 3000 端口。</p>
-          <div class="code">
-            <pre><code>{{ dockerCommand }}</code></pre>
-            <button type="button" class="copy" @click="copyDocker">
-              <Icon :name="copied ? 'check' : 'copy'" :size="14" />{{ copied ? "已复制" : "复制" }}
-            </button>
+          <h2>第一次剪视频</h2>
+          <p>从一个本地文件开始，不需要连接外部服务。</p>
+          <ul class="os-list">
+            <li><b>01</b><span>打开「素材」，点击「导入视频」。</span></li>
+            <li><b>02</b><span>在预览里标记入点和出点，生成切片。</span></li>
+            <li><b>03</b><span>打开切片，点击「导出」选择保存位置。</span></li>
+          </ul>
+          <div class="actions">
+            <a class="btn" href="/usage/features/clip">剪辑和导出说明</a>
+            <a class="btn" href="/usage/features/publish">投稿和封面说明</a>
           </div>
-          <a class="text-link" :href="'/getting-started/installation/docker'">Docker 部署说明</a>
         </div>
       </div>
     </section>
@@ -400,7 +295,6 @@ async function copyDocker() {
   --h-line: #e1e5ec;
   --h-accent: #0a84ff;
   --h-accent-ink: #0066d6;
-  --h-pink: #fb7299;
   --h-shadow: 0 50px 100px -30px rgb(23 28 38 / 35%), 0 30px 60px -40px rgb(23 28 38 / 30%);
   background: var(--h-bg);
   color: var(--h-ink);
@@ -441,42 +335,7 @@ p {
 .hero {
   position: relative;
   overflow: hidden;
-  padding: 116px 0 72px;
-}
-
-.danmaku {
-  position: absolute;
-  inset: 0;
-  pointer-events: none;
-}
-
-.comment {
-  position: absolute;
-  left: 100%;
-  white-space: nowrap;
-  font-size: 18px;
-  font-weight: 600;
-  line-height: 24px;
-  color: var(--h-ink);
-  opacity: 0.16;
-  animation: fly linear infinite;
-  will-change: transform;
-}
-
-.comment.pink {
-  color: var(--h-pink);
-  opacity: 0.55;
-}
-
-.comment.blue {
-  color: var(--h-accent);
-  opacity: 0.4;
-}
-
-@keyframes fly {
-  to {
-    transform: translateX(calc(-100vw - 100%));
-  }
+  padding: 72px 0 56px;
 }
 
 .hero-grid {
@@ -570,7 +429,6 @@ p {
 
 .btn:focus-visible,
 .step:focus-visible,
-.copy:focus-visible,
 a:focus-visible {
   outline: 2px solid var(--h-accent);
   outline-offset: 2px;
@@ -584,7 +442,7 @@ a:focus-visible {
 
 @media (min-width: 960px) {
   .hero {
-    padding: 128px 0 88px;
+    padding: 88px 0 64px;
   }
 
   .hero-grid {
@@ -592,7 +450,6 @@ a:focus-visible {
     align-items: center;
     gap: 64px;
   }
-
 }
 
 /* Tour */
@@ -602,7 +459,7 @@ a:focus-visible {
 
 .steps {
   display: grid;
-  grid-template-columns: repeat(5, 1fr);
+  grid-template-columns: repeat(3, 1fr);
   gap: 20px;
   margin-bottom: 28px;
 }
@@ -745,10 +602,6 @@ a:focus-visible {
 }
 
 @media (max-width: 767px) {
-  .comment {
-    font-size: 14px;
-  }
-
   .steps {
     display: flex;
     gap: 6px;
@@ -796,43 +649,6 @@ a:focus-visible {
   }
 }
 
-/* Platforms */
-.platforms {
-  border-top: 1px solid var(--h-line);
-  padding: 40px 0;
-}
-
-.platforms-row {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 20px 40px;
-}
-
-.platforms h2 {
-  font-size: 15px;
-  font-weight: 600;
-  color: var(--h-ink-2);
-}
-
-.platforms ul {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 14px 28px;
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-
-.platforms li {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  font-size: 14px;
-  color: var(--h-ink-2);
-}
-
 /* Extras */
 .extras {
   border-top: 1px solid var(--h-line);
@@ -859,16 +675,14 @@ a:focus-visible {
   color: var(--h-ink-2);
 }
 
-.extras-intro a,
-.text-link {
+.extras-intro a {
   display: inline-block;
   margin-top: 12px;
   color: var(--h-accent-ink);
   font-weight: 500;
 }
 
-.extras-intro a:hover,
-.text-link:hover {
+.extras-intro a:hover {
   text-decoration: underline;
 }
 
@@ -965,51 +779,6 @@ a:focus-visible {
   margin-top: 24px;
 }
 
-.code {
-  position: relative;
-  margin-top: 20px;
-  border-radius: 10px;
-  background: #0e1219;
-}
-
-.dark .code {
-  background: #0a0d12;
-  box-shadow: inset 0 0 0 1px var(--h-line);
-}
-
-.code pre {
-  margin: 0;
-  overflow-x: auto;
-  padding: 16px 18px;
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: 12.5px;
-  line-height: 1.7;
-  color: #dce5f3;
-}
-
-.copy {
-  position: absolute;
-  top: 10px;
-  right: 10px;
-  display: inline-flex;
-  height: 28px;
-  align-items: center;
-  gap: 6px;
-  border: 1px solid rgb(255 255 255 / 14%);
-  border-radius: 7px;
-  background: #202733;
-  padding: 0 10px;
-  font: inherit;
-  font-size: 12px;
-  color: #dce5f3;
-  cursor: pointer;
-}
-
-.text-link {
-  margin-top: 16px;
-  font-size: 14px;
-}
-
 @media (min-width: 960px) {
   .install-grid {
     grid-template-columns: 1fr 1.3fr;
@@ -1049,9 +818,4 @@ a:focus-visible {
   color: var(--h-ink);
 }
 
-@media (prefers-reduced-motion: reduce) {
-  .comment {
-    display: none;
-  }
-}
 </style>

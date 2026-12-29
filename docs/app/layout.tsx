@@ -9,7 +9,7 @@ import './global.css';
 export const metadata: Metadata = {
   metadataBase: new URL(siteUrl),
   title: { default: 'BiliBili ShadowReplay', template: '%s | BiliBili ShadowReplay' },
-  description: '直播录制、实时回放、剪辑与投稿工具。BiliBili ShadowReplay 安装指南、功能说明和开发文档。',
+  description: '本地素材导入、视频剪辑、60 fps 补帧与 B 站投稿工具。BiliBili ShadowReplay 安装指南、功能说明和开发文档。',
   icons: { icon: '/images/icon.svg' },
 };
 

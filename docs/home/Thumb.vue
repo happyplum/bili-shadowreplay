@@ -1,13 +1,9 @@
 <script setup lang="ts">
-/**
- * A drawn stand-in for a stream cover or video frame, so the demo needs no
- * screenshots of real streamers.
- */
 import { useId } from "vue";
 
-withDefaults(defineProps<{ scene: "dusk" | "city" | "studio" | "sea" | "forest"; dim?: boolean }>(), {
-  dim: false,
-});
+import type { Clip } from "./project";
+
+defineProps<{ scene: Clip["scene"] }>();
 
 const id = useId();
 </script>
@@ -15,7 +11,6 @@ const id = useId();
 <template>
   <svg
     class="thumb"
-    :class="{ dim }"
     viewBox="0 0 320 180"
     preserveAspectRatio="xMidYMid slice"
     aria-hidden="true"
@@ -33,49 +28,6 @@ const id = useId();
       <path d="M0 118 60 82l38 22 52-44 56 50 40-26 74 40v56H0z" fill="#5a2f6b" />
       <path d="M0 140 72 108l50 24 70-36 62 34 66-20v70H0z" fill="#3a1f4f" />
       <path d="M0 160 90 140l80 14 70-12 80 16v22H0z" fill="#1f1233" />
-    </template>
-
-    <template v-else-if="scene === 'city'">
-      <defs>
-        <linearGradient :id="`${id}s`" x1="0" y1="0" x2="0" y2="1">
-          <stop offset="0" stop-color="#0b1330" />
-          <stop offset="1" stop-color="#3b2361" />
-        </linearGradient>
-      </defs>
-      <rect width="320" height="180" :fill="`url(#${id}s)`" />
-      <circle cx="250" cy="40" r="14" fill="#f3e8ff" opacity="0.85" />
-      <g fill="#1a1838">
-        <rect x="10" y="70" width="40" height="110" />
-        <rect x="56" y="40" width="34" height="140" />
-        <rect x="96" y="88" width="46" height="92" />
-        <rect x="150" y="56" width="30" height="124" />
-        <rect x="186" y="96" width="52" height="84" />
-        <rect x="244" y="64" width="36" height="116" />
-        <rect x="286" y="90" width="34" height="90" />
-      </g>
-      <g fill="#ffcf7a" opacity="0.85">
-        <rect x="62" y="52" width="5" height="5" /><rect x="74" y="64" width="5" height="5" />
-        <rect x="62" y="88" width="5" height="5" /><rect x="156" y="70" width="5" height="5" />
-        <rect x="166" y="96" width="5" height="5" /><rect x="250" y="80" width="5" height="5" />
-        <rect x="262" y="104" width="5" height="5" /><rect x="18" y="86" width="5" height="5" />
-        <rect x="104" y="100" width="5" height="5" /><rect x="196" y="110" width="5" height="5" />
-      </g>
-      <rect y="160" width="320" height="20" fill="#ff5fa2" opacity="0.18" />
-    </template>
-
-    <template v-else-if="scene === 'studio'">
-      <defs>
-        <radialGradient :id="`${id}s`" cx="0.7" cy="0.3" r="0.9">
-          <stop offset="0" stop-color="#ffe2c6" />
-          <stop offset="1" stop-color="#d9826b" />
-        </radialGradient>
-      </defs>
-      <rect width="320" height="180" :fill="`url(#${id}s)`" />
-      <rect x="22" y="22" width="70" height="52" rx="4" fill="#fff4e6" opacity="0.55" />
-      <circle cx="166" cy="84" r="30" fill="#4b2a33" />
-      <path d="M100 180c4-46 32-62 66-62s62 16 66 62z" fill="#6b3a44" />
-      <rect x="226" y="96" width="10" height="56" rx="5" fill="#2d1c22" />
-      <rect x="220" y="76" width="22" height="30" rx="11" fill="#3b262d" />
     </template>
 
     <template v-else-if="scene === 'sea'">
@@ -122,7 +74,4 @@ const id = useId();
   height: 100%;
 }
 
-.thumb.dim {
-  filter: brightness(0.75) saturate(0.8);
-}
 </style>

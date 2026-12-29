@@ -2,18 +2,16 @@
 
 ## Project Setup
 
-首次克隆请包含 Whisper 子模块：
+克隆仓库后，按平台准备基础编译工具。
 
 ```bash
-git clone --recurse-submodules https://github.com/powerlive-io/bili-shadowreplay.git
+git clone https://github.com/powerlive-io/bili-shadowreplay.git
 cd bili-shadowreplay
 ```
 
-已有 checkout 如未初始化子模块，先运行 `git submodule update --init --recursive`，再按平台准备基础编译工具。
-
 项目通过根目录的 `rust-toolchain.toml` 固定 Rust **1.99.0**（含 rustfmt、Clippy）。
 安装 rustup 后，在仓库内运行 `rustc --version` 会自动选用或安装该版本，不修改全局默认工具链。
-CI、Docker 和 Dev Container 使用同一版本；各 workspace crate 的最低 Rust 版本统一为 1.99。
+工作区各 crate 的最低 Rust 版本为 1.99。
 
 ### Rust 编译缓存（kache）
 
@@ -36,11 +34,9 @@ kache explain
 
 排查编译问题时，Unix 可用 `RUSTC_WRAPPER= yarn tauri dev` 临时禁用 wrapper。PowerShell 各版本都可以暂时把 `.cargo/config.toml` 中的 `rustc-wrapper = "kache"` 改为 `rustc-wrapper = ""`。若已设置环境变量 `RUSTC_WRAPPER`，先记录原值并移除它，否则它会覆盖文件配置。排查结束后，恢复配置和环境变量。旧版 PowerShell 会删除被赋空字符串的环境变量，导致 Cargo 继续使用仓库配置，因此不能用这种方式停用 wrapper。
 
-GitHub Actions 的测试、Clippy 和桌面发布任务通过 `setup-kache` 安装相同版本，保留 `rust-cache` 用于 Cargo 构建目录和昂贵的原生依赖。kache 的本地存储按构建类型分组，每组上限 1 GiB；PR 只恢复缓存，main 和版本标签构建保存缓存，统计显示在 Job Summary 中。无需新增 Secrets。Docker 镜像构建和 Dev Container 也已安装相同版本；Docker 继续通过 cargo-chef 和镜像构建缓存复用依赖层。
+### 提交前检查
 
-### 提交前检查与 CI
-
-pre-commit 只运行空白、文件结尾、Rust 格式检查和默认/headless 两套 Clippy lint，不运行测试。完整测试由 GitHub Actions 执行：`Lint` 工作流在 Rust 构建输入变化时运行默认/headless 两套 `cargo test`，推送到 `main` 时始终运行；`Tests` 工作流继续负责前端、workspace library 和 recorder 集成等测试。需要本地验证时，可按 [测试指南](../docs/development/testing/overview.md) 手动运行相关测试。
+前端通过 `yarn run check`、`yarn test` 和 `yarn build` 验证。Yarn 1 自带 `check` 命令，检查项目类型时需显式使用 `run`。准备好原生依赖后，可用 `cargo test --manifest-path src-tauri/Cargo.toml --workspace` 验证 Rust 代码。详见[测试指南](../docs/development/testing/overview.md)。
 
 ### MacOS
 
@@ -52,15 +48,13 @@ yarn install --frozen-lockfile
 yarn tauri dev
 ```
 
-`yarn tauri` 会自动发现 FFmpeg 开发库，并在首次启动时下载、校验和缓存固定版本的 MoltenVK，后续离线复用。无需手动设置库路径、安装 Vulkan SDK 或单独安装 MoltenVK；`dev`、`build` 和 `bundle` 使用相同的准备流程。缺少 FFmpeg 开发库时会在构建前提示安装命令。自定义 SDK 和独立 Cargo 测试配置见 [FFmpeg 开发环境](../docs/getting-started/config/ffmpeg.md#macos)。
+`yarn tauri` 会自动发现 FFmpeg 开发库，并在首次启动时下载、校验和缓存固定版本的 MoltenVK，后续离线复用。无需手动设置库路径、安装 Vulkan SDK 或单独安装 MoltenVK；`dev`、`build` 和 `bundle` 使用相同的准备流程。缺少 FFmpeg 开发库时会在构建前提示安装命令。自定义 SDK 和独立 Cargo 测试配置见 [FFmpeg 开发环境](../docs/getting-started/config/ffmpeg.md#macos-开发环境)。
 
 ### Linux
 
-最低使用 Ubuntu 24.04，并安装 Tauri 和 Skia 的系统开发依赖。Linux 必须从源码构建 Skia，使用系统 FreeType、HarfBuzz 和 ICU；依赖安装命令和 Linux 专用环境变量见 [原生弹幕渲染构建](../docs/development/native-overlay.md)。首次源码构建耗时较长。
+最低使用 Ubuntu 24.04，并安装 Tauri 和 Skia 的系统开发依赖。Linux 必须从源码构建 Skia，使用系统 FreeType、HarfBuzz 和 ICU；依赖安装命令和 Linux 专用环境变量见 [原生渲染构建](../docs/development/native-overlay.md)。首次源码构建耗时较长。
 
 ### Windows
-
-Windows 提供 `cpu` 和 `cuda` 两个版本。区别在于 Whisper 在哪里推理：`cpu` 版本使用 CPU，`cuda` 版本使用 GPU 加速。
 
 基础编译工具：Rust 1.99.0（`x86_64-pc-windows-msvc`，由仓库工具链配置选择）、Node/Yarn、Visual Studio 2022 或 Build Tools 的“使用 C++ 的桌面开发”（包含 MSVC x64、Windows SDK、CMake 工具），以及 64 位 LLVM（或 Visual Studio 的 C++ Clang 工具）。标准安装位置会自动发现，无需手动修改 `PATH` 或使用 Developer PowerShell。
 
@@ -69,11 +63,7 @@ yarn install --frozen-lockfile
 yarn tauri dev
 ```
 
-启动器自动导入 Visual Studio 编译环境，定位 LLVM，下载并校验 FFmpeg shared SDK 与 Skia Vulkan 预编译包，处理 Skia/V8 的 ICU/STL 符号冲突并准备运行 DLL。后续复用校验过的缓存；无需运行准备脚本或手工设置 `FFMPEG_DIR`、`LIBCLANG_PATH`、`SKIA_BINARIES_URL`。`yarn tauri build/bundle` 复用同一准备流程。详见 [原生弹幕渲染构建](../docs/development/native-overlay.md#windows处理-skia-内置-icu-的符号冲突)。
-
-默认运行为 `cpu` 版本。只有 `yarn tauri dev --features cuda` 才需要另外安装 CUDA Toolkit，详情见
-   [CUDA Windows Setup](https://docs.nvidia.com/cuda/cuda-installation-guide-microsoft-windows/index.html)；
-安装时请勾选 **VisualStudio integration**，并使用该 CUDA 版本支持的 Visual Studio 工具链。
+启动器自动导入 Visual Studio 编译环境，定位 LLVM，下载并校验 FFmpeg shared SDK 与 Skia Vulkan 预编译包，隔离 Skia 的 ICU/STL 符号并准备运行 DLL。后续复用校验过的缓存；无需运行准备脚本或手工设置 `FFMPEG_DIR`、`LIBCLANG_PATH`、`SKIA_BINARIES_URL`。`yarn tauri build/bundle` 复用同一准备流程。详见 [原生渲染构建](../docs/development/native-overlay.md#windows-处理-skia-内置-icu-的符号冲突)。
 
 ### 常见问题
 
@@ -93,10 +83,6 @@ $env:CMAKE_CXX_FLAGS="/utf-8"
 # 在 macOS Tahoe 上编译时，必须设置 SDKROOT
 export SDKROOT=$(xcrun --sdk macosx --show-sdk-path) && export CMAKE_OSX_DEPLOYMENT_TARGET=13.3
 ```
-
-### 3. CUDA arch 错误
-
-配置环境变量 `CMAKE_CUDA_ARCHITECTURES`，可以参考 Workflows 中的配置。
 
 ## 文档站开发
 
@@ -122,4 +108,4 @@ yarn --cwd docs test:export
 yarn docs:preview
 ```
 
-`docs/out/` 是完整静态产物，包含页面、客户端搜索索引、图片、视频和首页演示。Pages 工作流会在 PR 上验证构建，合入 `main` 后部署到 `https://bsr.powerlive.io`。使用 GitHub Actions 部署时，自定义域名需要同时在仓库 Settings → Pages 设置；`docs/public/CNAME` 仅记录预期域名，不能代替该设置。DNS 的 `bsr` CNAME 应指向 `powerlive-io.github.io`。
+`docs/out/` 是完整静态产物，包含页面、客户端搜索索引、图片和首页演示。Pages 工作流会在 PR 上验证构建，合入 `main` 后部署到 `https://bsr.powerlive.io`。使用 GitHub Actions 部署时，自定义域名需要同时在仓库 Settings → Pages 设置；`docs/public/CNAME` 仅记录预期域名，不能代替该设置。DNS 的 `bsr` CNAME 应指向 `powerlive-io.github.io`。

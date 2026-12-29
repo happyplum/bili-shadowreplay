@@ -5,7 +5,7 @@ import Icon from "../Icon.vue";
 import Pointer from "../Pointer.vue";
 import RenderSettings from "../RenderSettings.vue";
 import Thumb from "../Thumb.vue";
-import { BGM, MATERIALS, SUBTITLES, TITLE } from "../project";
+import { MATERIALS } from "../project";
 import { useScene } from "../scene";
 
 const props = defineProps<{ active: boolean }>();
@@ -13,8 +13,8 @@ const emit = defineEmits<{ start: [duration: number]; done: [] }>();
 
 type Status = "draft" | "exporting" | "posting" | "posted";
 
-const DESC = "深渊满星全过程，弹幕和字幕都已压制。";
-const TAGS = ["原神", "深境螺旋", "星野Hoshino"];
+const DESC = "从山间小路一路走到海边，记录周末徒步的风景。";
+const TAGS = ["周末徒步", "自然风光", "旅行"];
 
 const state = reactive({
   dialog: false,
@@ -49,7 +49,7 @@ const { pointer } = useScene({
     state.dialog = true;
     await s.wait(500);
     await s.click(el("account"), 700);
-    state.account = "星野的切片号";
+    state.account = "山海日记";
     await s.wait(200);
     await s.click(el("desc"), 600);
     state.focus = "desc";
@@ -88,12 +88,8 @@ const { pointer } = useScene({
   <div ref="root" class="m-root m-dark scene">
     <EditorFrame
       :clips="MATERIALS"
-      :texts="[TITLE]"
-      :sounds="[BGM]"
-      :subtitles="SUBTITLES"
       :time="104.5"
       :playing="false"
-      panel="materials"
       :used="[0, 1, 2]"
     />
 
@@ -130,7 +126,7 @@ const { pointer } = useScene({
                   </div>
                   <div class="cover-box">
                     <Thumb scene="dusk" />
-                    <span class="cover-title">满星达成！</span>
+                    <span class="cover-title">山海之间</span>
                   </div>
                 </section>
                 <section>
@@ -139,22 +135,15 @@ const { pointer } = useScene({
                     <div class="source-line">
                       <Icon name="clapperboard" :size="16" />
                       <span class="m-badge">切片</span>
-                      <b>深渊满星集锦</b>
+                      <b>山海之间 · 周末徒步</b>
                     </div>
-                    <p class="m-hint">投稿时按切片的时间轴生成视频，压制弹幕。</p>
-                    <div class="danmu">
-                      <span>
-                        <b>压制弹幕</b>
-                        <span class="m-hint">与切片导出设置中的弹幕选项同步</span>
-                      </span>
-                      <span class="m-switch on" />
-                    </div>
+                    <p class="m-hint">投稿时按切片的时间轴和导出设置生成视频。</p>
                   </div>
                 </section>
                 <section>
-                  <span class="m-label">画质与码率</span>
+                  <span class="m-label">编码与补帧</span>
                   <div class="m-card source settings">
-                    <RenderSettings />
+                    <RenderSettings interpolate />
                     <p class="m-hint">与此切片的导出设置同步。</p>
                   </div>
                 </section>
@@ -162,11 +151,11 @@ const { pointer } = useScene({
               <div class="fields">
                 <label>
                   <span class="m-label">标题</span>
-                  <span class="m-input">深渊满星集锦</span>
+                  <span class="m-input">山海之间 · 周末徒步</span>
                 </label>
                 <label>
                   <span class="m-label">视频分区</span>
-                  <span class="m-input select">游戏 / 手机游戏<Icon name="chevron-down" :size="14" /></span>
+                  <span class="m-input select">生活 / 日常<Icon name="chevron-down" :size="14" /></span>
                 </label>
                 <label>
                   <span class="m-label">投稿账号</span>
@@ -203,9 +192,9 @@ const { pointer } = useScene({
             </div>
           </div>
           <div class="m-modal-footer footer">
-            <span class="m-hint">{{ state.status === "draft" ? "修改会自动保存为草稿" : "" }}</span>
+            <span class="m-hint">{{ state.status === "draft" ? "点击「保存草稿」可稍后继续编辑" : "" }}</span>
             <span class="buttons">
-              <span class="m-btn">关闭</span>
+              <span class="m-btn">{{ state.status === "draft" ? "保存草稿" : "关闭" }}</span>
               <span v-if="state.status === 'draft'" class="m-btn primary" data-ref="post">
                 <Icon name="upload" :size="14" />投稿
               </span>
@@ -360,21 +349,6 @@ const { pointer } = useScene({
 
 .source .m-hint {
   margin: 0;
-}
-
-.danmu {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 12px;
-  border-top: 1px solid var(--line);
-  padding-top: 10px;
-}
-
-.danmu b {
-  display: block;
-  font-size: 12px;
-  font-weight: 500;
 }
 
 .fields {

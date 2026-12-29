@@ -2,32 +2,22 @@
 title: "桌面端安装"
 ---
 
+BiliBili ShadowReplay（下文简称 BSR）在本机导入和剪辑视频。使用 OBS 或其他录制软件保存视频后，打开 BSR，从「素材」页导入。
 
-桌面端提供 Windows、Linux 和 macOS 安装包。
+## 安装
 
-程序会管理账号等敏感信息，请从可信来源下载。各版本的安装包均可在 [GitHub Releases](https://github.com/powerlive-io/bili-shadowreplay/releases) 找到。
+从可信的发行渠道获取对应于当前版本、系统和处理器架构的安装包。可以在 [GitHub Releases](https://github.com/powerlive-io/bili-shadowreplay/releases) 查看发布说明。仓库内文档随代码更新，已发布版本的界面和功能可能有所不同。
 
-Windows、macOS 和 Linux 桌面安装包已携带媒体处理运行库，无需单独安装 `ffmpeg` 或 `ffprobe`。Linux 仍需要兼容的系统桌面运行库，详情见 [FFmpeg 配置](../config/ffmpeg.md)。
+- **Windows** 运行安装程序。文件名中的 `cpu` 沿用原更新通道，硬件编码和 GPU 补帧仍可按设备能力使用。安装包已包含媒体处理动态库，常规使用无需单独安装 FFmpeg。使用 RIFE Vulkan 补帧时，另需[配置本地运行时](../config/ffmpeg.md#rife-vulkan-运行时)。
+- **macOS** 根据处理器选择 Intel 或 Apple Silicon 版本。桌面安装包的最低系统版本为 macOS 15.8.1。
+- **Linux** 以 Ubuntu 24.04 为基线。安装 deb 包时使用 `sudo apt install ./下载的文件名.deb`，由包管理器处理系统运行库依赖。AppImage 和 RPM 同样需要兼容的系统库。自行编译时请参阅[原生渲染构建](../../development/native-overlay.md)。
 
-## Windows
+## 第一次使用
 
-由于程序内置 Whisper 字幕识别模型支持，Windows 版本分为两种：
+1. 在「设置」中确认素材目录。导入本地视频会在这个目录生成一份素材文件，请预留空间。
+2. 在「素材」中点击「导入视频」，选择一个或多个视频，完成后预览并[创建切片](../../usage/features/clip.md)。
+3. 本地剪辑和导出无需登录。需要向 B 站投稿时，在「账号」中[添加投稿账号](../config/account.md)。
 
-- **普通版本**：内置了 Whisper GPU 加速，字幕识别较快，体积较大，只支持 Nvidia 显卡
-- **CPU 版本**： 使用 CPU 进行字幕识别推理，速度较慢
+## 从旧版升级
 
-请根据自己的显卡情况选择合适的版本进行下载。
-
-## Linux
-
-Linux 桌面安装包最低支持 **Ubuntu 24.04**，不再支持 Ubuntu 22.04。其他发行版需要提供兼容的系统运行库，不能仅凭发行时间判断兼容性；AppImage 也不保证能在旧系统上运行。
-
-程序的原生弹幕渲染依赖系统 FreeType、HarfBuzz 和 ICU 等运行库，以支持 COLRv1 彩色 Emoji，并避免与 V8 内置 ICU 的符号冲突。`.deb` 包会声明这些依赖，推荐使用 `sudo apt install ./下载的文件名.deb` 安装，由包管理器一并安装依赖；不要用忽略依赖的方式强行安装到 Ubuntu 22.04。
-
-Linux 版本目前仅支持使用 CPU 推理，且测试较少，可能存在一些问题，遇到问题请及时反馈。需要自行编译时，请参考 [原生弹幕渲染构建](../../development/native-overlay.md)。
-
-## MacOS
-
-macOS 桌面安装包最低支持 **macOS 15.8.1**，Intel 和 Apple Silicon 版本均适用。
-
-macOS 版本内置 Metal GPU 加速。首次运行时，如果系统提示无法打开从网络下载的软件，请先确认安装包来源可信，再到系统设置的「隐私与安全性」中选择「仍然打开」。
+先退出程序，备份原素材目录、数据库和配置，并保留能打开原工程的旧版本。包含旧版高级编辑内容的工程会受到保护。需要继续编辑时，请使用旧版本和对应备份，也可以先在旧版导出成片，再把成片导入当前版本。详见[旧工程说明](../../usage/faq.md)。

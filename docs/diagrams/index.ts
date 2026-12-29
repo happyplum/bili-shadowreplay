@@ -1,7 +1,6 @@
 import { architecture } from './architecture';
 import { flows } from './flows';
-import { mediaWorkflows } from './media-workflows';
-import { taskAndStorageWorkflows } from './task-and-storage-workflows';
+import { tasks } from './tasks';
 
 export { escape, renderFigure } from './drawing';
-export const diagrams = new Map([...architecture, ...flows, ...mediaWorkflows, ...taskAndStorageWorkflows].map(fig => [fig.id, fig]));
+export const diagrams = new Map([...architecture, ...flows, ...tasks].map(fig => [fig.id, fig]));

@@ -5,14 +5,10 @@ import Icon from "./Icon.vue";
 defineProps<{ page: string }>();
 
 const pages = [
-  { label: "总览", icon: "layout-dashboard" },
-  { label: "直播间", icon: "video" },
-  { label: "录播", icon: "history" },
   { label: "素材", icon: "film" },
   { label: "切片", icon: "clapperboard" },
   { label: "投稿", icon: "upload" },
   { label: "任务", icon: "list" },
-  { label: "助手", icon: "brain" },
   { label: "账号", icon: "users" },
   { label: "设置", icon: "settings" },
   { label: "关于", icon: "info" },

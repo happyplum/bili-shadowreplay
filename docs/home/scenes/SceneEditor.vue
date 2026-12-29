@@ -1,11 +1,11 @@
 <script setup lang="ts">
-import { computed, reactive, ref } from "vue";
-import EditorFrame, { type Clip, type Span } from "../EditorFrame.vue";
+import { reactive, ref } from "vue";
+import EditorFrame from "../EditorFrame.vue";
 import Icon from "../Icon.vue";
 import Pointer from "../Pointer.vue";
 import RenderSettings from "../RenderSettings.vue";
 import Thumb from "../Thumb.vue";
-import { BGM, DANMU_COUNT, MATERIALS as materials, TITLE } from "../project";
+import { MATERIALS as materials, type Clip } from "../project";
 import { useScene } from "../scene";
 
 const props = defineProps<{ active: boolean }>();
@@ -13,22 +13,16 @@ const emit = defineEmits<{ start: [duration: number]; done: [] }>();
 
 const state = reactive({
   clips: [materials[0]] as Clip[],
-  texts: [] as Span[],
   time: 0,
   playing: false,
-  panel: "materials" as "materials" | "text",
   used: [0],
   dragging: null as Clip | null,
   /** Where the dragged material would go, shown on the main track. */
   dropAt: null as number | null,
   exportDialog: false,
-  exportDanmu: false,
+  interpolate: false,
   exporting: false,
 });
-
-const caption = computed(() =>
-  state.texts.find((text) => state.time >= text.start && state.time < text.start + text.length)?.label,
-);
 
 const root = ref<HTMLElement | null>(null);
 const el = (name: string) => root.value?.querySelector(`[data-ref="${name}"]`);
@@ -38,15 +32,13 @@ const { pointer } = useScene({
   root,
   reset() {
     state.clips = [materials[0]];
-    state.texts = [];
     state.time = 0;
     state.playing = false;
-    state.panel = "materials";
     state.used = [0];
     state.dragging = null;
     state.dropAt = null;
     state.exportDialog = false;
-    state.exportDanmu = false;
+    state.interpolate = false;
     state.exporting = false;
   },
   async run(s) {
@@ -67,7 +59,7 @@ const { pointer } = useScene({
       state.used.push(index);
       await s.wait(500);
     }
-    // Seek near the end of the first clip, then put a title there.
+    // Preview the first transition.
     const tracks = el("tracks");
     if (tracks) {
       const box = tracks.getBoundingClientRect();
@@ -82,12 +74,6 @@ const { pointer } = useScene({
     }
     state.time = 48;
     await s.wait(300);
-    await s.click(el("rail-text"));
-    state.panel = "text";
-    await s.wait(400);
-    await s.click(el("style-2"));
-    state.texts.push(TITLE);
-    await s.wait(700);
     await s.click(el("play"));
     state.playing = true;
     for (let i = 0; i < 24; i++) {
@@ -96,12 +82,12 @@ const { pointer } = useScene({
     }
     state.playing = false;
     await s.wait(300);
-    // Danmaku burning is an export setting, shared with posting.
+    // Interpolation is shared with project submissions.
     await s.click(el("export"), 800);
     state.exportDialog = true;
     await s.wait(600);
-    await s.click(el("export-danmu"), 700);
-    state.exportDanmu = true;
+    await s.click(el("interpolate"), 700);
+    state.interpolate = true;
     await s.wait(700);
     await s.click(el("export-confirm"), 700);
     state.exportDialog = false;
@@ -117,15 +103,10 @@ const { pointer } = useScene({
   <div ref="root" class="m-root m-dark scene">
     <EditorFrame
       :clips="state.clips"
-      :texts="state.texts"
-      :sounds="[BGM]"
-      :subtitles="[]"
       :time="state.time"
       :playing="state.playing"
-      :panel="state.panel"
       :exporting="state.exporting"
       :drop-at="state.dropAt"
-      :caption="caption"
       :used="state.used"
     />
     <div
@@ -150,12 +131,12 @@ const { pointer } = useScene({
           <div class="m-modal-body body">
             <div class="switch-row">
               <span>
-                <span class="m-label">压制弹幕</span>
-                <span class="m-hint">将素材保存的弹幕压制到视频画面中（{{ DANMU_COUNT }} 条）</span>
+                <span class="m-label">补帧至 60 fps</span>
+                <span class="m-hint">主轨中低于 60 fps 的片段将补帧。</span>
               </span>
-              <span class="m-switch" :class="{ on: state.exportDanmu }" data-ref="export-danmu" />
+              <span class="m-switch" :class="{ on: state.interpolate }" data-ref="interpolate" />
             </div>
-            <RenderSettings />
+            <RenderSettings :interpolate="state.interpolate" />
             <p class="m-hint">这些设置也用于此切片的投稿。</p>
           </div>
           <div class="m-modal-footer">

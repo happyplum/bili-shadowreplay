@@ -68,7 +68,7 @@ assert(developmentNavigation.pages.includes('testing'), 'Testing belongs under d
 assert.equal(readFileSync(path.join(root, 'CNAME'), 'utf8').trim(), 'bsr.powerlive.io');
 assert(existsSync(path.join(root, '.nojekyll')));
 assert.match(readFileSync(path.join(root, 'index.html'), 'utf8'), /切片编辑/, 'Homepage is prerendered');
-assert.match(readFileSync(path.join(root, 'usage/features/room.html'), 'utf8'), /<video[^>]+src="\/videos\/deeplinking.mp4"/, 'Inline videos survive Markdown compilation');
+assert.match(readFileSync(path.join(root, 'usage/features/publish.html'), 'utf8'), /追加分 P/, 'Upload options are documented');
 
 // The article and its offline download must show the same accessible SVG,
 // without waiting for hydration. Every exported figure belongs to an article.
@@ -123,8 +123,8 @@ assert.deepEqual(embedded, new Set(standalone), 'Unreferenced or missing standal
 const index = readFileSync(path.join(root, 'api/search'), 'utf8');
 assert(!index.includes('/TESTING'), 'Legacy testing content is absent from search');
 const client = staticClient({ from: `data:application/json;base64,${Buffer.from(index).toString('base64')}` });
-for (const [query, expected] of [['字幕', '/usage/features/subtitle'], ['Docker', '/getting-started/installation/docker'], ['录制', '/development/backend/recorder-manager'], ['音频回归', '/development/testing/audio'], ['测试概览', testingUrl]]) {
+for (const [query, expected] of [['补帧', '/getting-started/config/ffmpeg'], ['投稿与封面', '/usage/features/publish'], ['MCP', '/usage/features/mcp'], ['数据库', '/development/backend/database'], ['测试概览', testingUrl]]) {
   const results = await client.search(query);
   assert(results.some((result) => result.url?.startsWith(expected)), `Search failed: ${query}`);
 }
-console.log(`Verified ${content.length} documentation pages, ${embedded.size} inline/offline figures, legacy testing redirect, testing navigation, ${links} internal links/assets (${fragments} fragments), homepage, videos and Chinese/English static search.`);
+console.log(`Verified ${content.length} documentation pages, ${embedded.size} inline/offline figures, legacy testing redirect, testing navigation, ${links} internal links/assets (${fragments} fragments), homepage, upload guide and Chinese/English static search.`);
