@@ -32,7 +32,7 @@ test("Windows FFmpeg setup honors a custom SDK, exports environment and deploys 
     }
     const runtime = path.join(directory, "src-tauri/windows-runtime");
     fs.mkdirSync(runtime, { recursive: true });
-    fs.writeFileSync(path.join(runtime, "sherpa-onnx-c-api.dll"), "keep");
+    fs.writeFileSync(path.join(runtime, "hpatchz.exe"), "keep");
     const receipt = path.join(directory, "environment.json");
     const env = windowsEnvironment({ ...process.env, FFMPEG_DIR: sdk, LIBCLANG_PATH: "C:\\LLVM" });
     delete env.GITHUB_ENV;
@@ -45,7 +45,7 @@ test("Windows FFmpeg setup honors a custom SDK, exports environment and deploys 
     assert.equal(configured.LIBCLANG_PATH, "C:\\LLVM");
     assert.ok(configured.PATH.startsWith(`${sdk}\\bin;`));
     assert.equal(fs.existsSync(path.join(runtime, "ffmpeg.exe")), false);
-    assert.equal(fs.readFileSync(path.join(runtime, "sherpa-onnx-c-api.dll"), "utf8"), "keep");
+    assert.equal(fs.readFileSync(path.join(runtime, "hpatchz.exe"), "utf8"), "keep");
     const copied = path.join(runtime, "avformat-63.dll");
     const before = fs.statSync(copied).mtimeMs;
     run();

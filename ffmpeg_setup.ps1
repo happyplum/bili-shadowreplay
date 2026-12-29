@@ -3,6 +3,11 @@
 param([string]$EnvironmentFile)
 $ErrorActionPreference = "Stop"
 $ProgressPreference = "SilentlyContinue"
+# A PowerShell 7 parent can pass its module path to Windows PowerShell via Node.
+# Load this host's bundled hashing command before checking the SDK and DLLs.
+if (-not (Get-Command Get-FileHash -ErrorAction SilentlyContinue)) {
+    Import-Module (Join-Path $PSHOME 'Modules/Microsoft.PowerShell.Utility/Microsoft.PowerShell.Utility.psd1')
+}
 $version = "9.0.2"
 $archiveName = "ffmpeg-$version-full_build-shared.7z"
 $archiveUrl = "https://github.com/GyanD/codexffmpeg/releases/download/$version/$archiveName"
@@ -84,7 +89,7 @@ if ($env:FFMPEG_DIR) {
 
 $runtime = Join-Path $PSScriptRoot "src-tauri/windows-runtime"
 New-Item -ItemType Directory -Force -Path $runtime | Out-Null
-# Keep all transitive FFmpeg DLLs, but no CLI executables. Preserve CUDA/sherpa DLLs.
+# Keep all transitive FFmpeg DLLs, but no CLI executables. Preserve other runtime DLLs.
 foreach ($dll in Get-ChildItem (Join-Path $sdk 'bin/*.dll') -File) {
     $copy = Join-Path $runtime $dll.Name
     if (-not (Test-Path $copy) -or (File-Hash $copy) -ne (File-Hash $dll.FullName)) {
