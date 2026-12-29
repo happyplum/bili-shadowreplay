@@ -116,6 +116,18 @@ pub(crate) async fn write_sidecar(path: &Path, content: Vec<u8>) -> io::Result<(
     })
     .await
     .map_err(io::Error::other)??;
+    #[cfg(windows)]
+    {
+        // tempfile 3.20 uses MoveFileExW, which cannot replace a file still
+        // open by a preview reader. Rust's rename supports shared readers.
+        // keep clears FILE_ATTRIBUTE_TEMPORARY and hands cleanup to us.
+        let source = pending.into_temp_path().keep()?;
+        if let Err(error) = std::fs::rename(&source, path) {
+            let _ = std::fs::remove_file(source);
+            return Err(error);
+        }
+    }
+    #[cfg(not(windows))]
     pending.persist(path).map_err(|e| e.error)?;
     Ok(())
 }
