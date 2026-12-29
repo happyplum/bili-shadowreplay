@@ -28,7 +28,7 @@ fn file_entry(path: &Path) -> String {
 }
 
 #[tokio::test]
-async fn copy_concat_preroll_normalization_preserves_packets_and_allows_opus() {
+async fn copy_concat_preroll_normalization_preserves_packets_and_audio() {
     if !has_cli() {
         return;
     }
@@ -67,8 +67,7 @@ async fn assert_copy_concat_preroll(rate: u32) {
         ]),
         &source,
     );
-    // The CLI only creates the fixture. Remux, input seeking, duration limits,
-    // concat and sidecar extraction use the application's native media paths.
+    // Use the native media paths for remux, seeking, trimming and concat.
     let remuxed = directory.path().join("source.mp4");
     execute_media_plan(
         plan(&source, &remuxed, StreamMode::Copy, StreamMode::Copy),
@@ -90,9 +89,6 @@ async fn assert_copy_concat_preroll(rate: u32) {
         });
         request.outputs[0].duration = Some(end - start);
         execute_media_plan(request, None).await.unwrap();
-        crate::encode_opus_sample(&cut, &cut.with_extension("opus"))
-            .await
-            .unwrap();
         list.push_str(&file_entry(&cut));
     }
     let filelist = directory.path().join("list.txt");
@@ -110,16 +106,6 @@ async fn assert_copy_concat_preroll(rate: u32) {
         .find(|s| s.kind == media::Type::Audio)
         .unwrap();
     assert!(audio.packets.iter().any(|packet| packet.duration == 1));
-    let failure = crate::encode_opus_sample(&joined, &joined.with_extension("opus")).await;
-    // Report the original failure without requiring it forever: a future
-    // sidecar fix may accept the same overlapping MP4, but must not weaken the
-    // packet-preservation checks on the copy-only alternative below.
-    eprintln!("{rate} Hz, original copy sidecar: {failure:?}");
-    if let Err(error) = failure {
-        assert!(error.contains("写入音频编码包失败"), "{error}");
-        assert!(!joined.with_extension("opus").exists());
-    }
-
     let mut normalized_list = String::new();
     let mut normalized_movies = Vec::new();
     for index in 0..3 {
@@ -194,10 +180,6 @@ async fn assert_copy_concat_preroll(rate: u32) {
             stream.kind
         );
     }
-    let opus = normalized_join.with_extension("opus");
-    crate::encode_opus_sample(&normalized_join, &opus)
-        .await
-        .unwrap();
     struct Discard;
     impl crate::AudioSink for Discard {
         fn write(&mut self, _: &[i16]) -> Result<(), String> {
@@ -207,14 +189,25 @@ async fn assert_copy_concat_preroll(rate: u32) {
     let options = crate::AudioDecodeOptions {
         sample_rate: 16_000,
     };
-    let expected = crate::decode_audio(&normalized_join, options, Discard)
+    let decoded = crate::decode_audio(&normalized_join, options, Discard)
         .await
         .unwrap();
-    let actual = crate::decode_audio(&opus, options, Discard).await.unwrap();
-    assert_eq!(
-        actual.samples, expected.samples,
-        "Opus must retain all normalized audio samples"
+    let pcm = directory.path().join("normalized.pcm");
+    cli(
+        &strings(&[
+            "-i",
+            normalized_join.to_str().unwrap(),
+            "-vn",
+            "-ac",
+            "1",
+            "-ar",
+            "16000",
+            "-f",
+            "s16le",
+        ]),
+        &pcm,
     );
+    assert_eq!(decoded.samples * 2, fs::metadata(pcm).unwrap().len());
     assert_clean(directory.path());
 
     // Explicit opt-in keeps binary fixtures out of Git and normal test runs.
@@ -225,7 +218,7 @@ async fn assert_copy_concat_preroll(rate: u32) {
             let path = entry.unwrap().path();
             if matches!(
                 path.extension().and_then(|ext| ext.to_str()),
-                Some("ts" | "mp4" | "opus")
+                Some("ts" | "mp4")
             ) {
                 fs::copy(&path, output.join(path.file_name().unwrap())).unwrap();
             }
@@ -387,7 +380,7 @@ async fn cancelled_concat_retains_its_list_until_the_native_input_closes() {
     };
     let retained = Arc::new(Mutex::new(None::<(PathBuf, Weak<tempfile::TempPath>)>));
     let observed = retained.clone();
-    crate::audio::opus_tests::assert_cancelled_media(
+    crate::audio::file_test_helpers::assert_cancelled_media(
         move |url, output| async move {
             let mut list = tempfile::Builder::new()
                 .prefix(".retained-list-")

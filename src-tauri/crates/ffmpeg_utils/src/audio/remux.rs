@@ -1,38 +1,9 @@
-//! Single-audio-stream copying. Packet payload and side data remain intact;
-//! only timestamps and the output container change.
-
-use std::{
-    path::Path,
-    sync::{atomic::AtomicBool, Arc},
-};
+//! Packet clock and metadata mapping shared by media exports and audio previews.
 
 use ffmpeg_next::packet::Mut;
-use ffmpeg_next::{self as ffmpeg, codec, ffi, media, Dictionary, Packet, Rational};
-use tempfile::NamedTempFile;
+use ffmpeg_next::{self as ffmpeg, codec, ffi, format, Dictionary, Packet, Rational};
 
-use super::{
-    check_cancelled,
-    encode::{copy_chapters, input_metadata},
-    native_error,
-};
-use crate::metadata::{open_input, run_media};
-use crate::output::NativeOutput;
-
-pub(super) enum CopyAudioFormat {
-    Wav,
-    Flac,
-    M4a,
-}
-
-impl CopyAudioFormat {
-    fn muxer(&self) -> &'static str {
-        match self {
-            Self::Wav => "wav",
-            Self::Flac => "flac",
-            Self::M4a => "ipod",
-        }
-    }
-}
+use super::native_error;
 
 /// Per-stream rescaling state used by fftools' audio streamcopy. Callers apply
 /// their demux timestamp offset before this mapping. Coarse FLV clocks need
@@ -103,132 +74,84 @@ impl AudioPacketClock {
     }
 }
 
-pub(super) async fn remux_first_audio(
-    input: &Path,
-    output: &Path,
-    format: CopyAudioFormat,
+pub(crate) fn copy_chapters(
+    input: &format::context::Input,
+    output: &mut format::context::Output,
+    origin: i64,
 ) -> Result<(), String> {
-    let input = input.to_path_buf();
-    let output = output.to_path_buf();
-    let publish = output.clone();
-    let temporary =
-        run_media(move |cancelled| remux_sync(&input, &output, format, cancelled)).await?;
-    temporary
-        .persist(publish)
-        .map_err(|error| native_error("发布音频文件失败", error.error))?;
+    for chapter in input.chapters() {
+        let offset = if origin == ffi::AV_NOPTS_VALUE {
+            0
+        } else {
+            unsafe {
+                ffi::av_rescale_q(
+                    origin,
+                    ffi::AVRational {
+                        num: 1,
+                        den: ffi::AV_TIME_BASE,
+                    },
+                    chapter.time_base().into(),
+                )
+            }
+        };
+        if chapter.end() < offset {
+            continue;
+        }
+        let start = chapter
+            .start()
+            .checked_sub(offset)
+            .ok_or("音频章节时间戳溢出")?
+            .max(0);
+        let end = chapter
+            .end()
+            .checked_sub(offset)
+            .ok_or("音频章节时间戳溢出")?;
+        let mut copied = output
+            .add_chapter(chapter.id(), chapter.time_base(), start, end, "")
+            .map_err(|error| native_error("复制音频章节失败", error))?;
+        // add_chapter's mandatory title must not invent a tag for an untitled
+        // source chapter. Copy its complete dictionary instead.
+        unsafe {
+            ffi::av_dict_free(&mut (*copied.as_mut_ptr()).metadata);
+            let result = ffi::av_dict_copy(
+                &mut (*copied.as_mut_ptr()).metadata,
+                chapter.metadata().as_ptr(),
+                0,
+            );
+            if result < 0 {
+                return Err(native_error(
+                    "复制音频章节标签失败",
+                    ffmpeg::Error::from(result),
+                ));
+            }
+        }
+    }
     Ok(())
 }
 
-fn remux_sync(
-    input_path: &Path,
-    output_path: &Path,
-    format: CopyAudioFormat,
-    cancelled: Arc<AtomicBool>,
-) -> Result<NamedTempFile, String> {
-    if input_path == output_path
-        || std::fs::canonicalize(input_path)
-            .ok()
-            .zip(std::fs::canonicalize(output_path).ok())
-            .is_some_and(|(input, output)| input == output)
-    {
-        return Err("音频输出不能覆盖输入".into());
-    }
-    let mut input = open_input(input_path, cancelled.clone())?;
-    let index = input
-        .streams()
-        .find(|stream| stream.parameters().medium() == media::Type::Audio)
-        .map(|stream| stream.index())
-        .ok_or("输入没有音轨")?;
-    let origin = unsafe { (*input.as_ptr()).start_time };
-    let stream = input.stream(index).ok_or("找不到音轨")?;
-    let input_base = stream.time_base();
-    let parameters = stream.parameters();
-    let (global, metadata) = input_metadata(&input, index)?;
-    let parent = output_path
-        .parent()
-        .filter(|path| !path.as_os_str().is_empty())
-        .unwrap_or(Path::new("."));
-    let temporary = tempfile::Builder::new()
-        .prefix(".audio-remux-")
-        .suffix(if matches!(format, CopyAudioFormat::M4a) {
-            ".m4a"
-        } else {
-            ".tmp"
+pub(crate) fn input_metadata(
+    input: &format::context::Input,
+    index: usize,
+) -> Result<(Dictionary<'static>, Dictionary<'static>), String> {
+    let global = input
+        .metadata()
+        .iter()
+        .filter(|(key, _)| {
+            ![
+                "creation_time",
+                "company_name",
+                "product_name",
+                "product_version",
+            ]
+            .iter()
+            .any(|removed| key.eq_ignore_ascii_case(removed))
         })
-        .tempfile_in(parent)
-        .map_err(|error| native_error("创建音频复制临时文件失败", error))?;
-    let mut output = NativeOutput::new(temporary.path(), format.muxer(), cancelled.clone())?;
-    output.output.set_metadata(global);
-    let mut target = output
-        .output
-        .add_stream(ffmpeg::encoder::find(codec::Id::None))
-        .map_err(|error| native_error("创建复制音轨失败", error))?;
-    target.set_parameters(parameters.clone());
-    target.set_time_base(input_base);
-    target.set_metadata(metadata);
-    unsafe {
-        (*(*target.as_mut_ptr()).codecpar).codec_tag = 0;
-        (*target.as_mut_ptr()).disposition = (*stream.as_ptr()).disposition;
-        (*target.as_mut_ptr()).avg_frame_rate = (*stream.as_ptr()).avg_frame_rate;
-    }
-    copy_chapters(&input, &mut output.output, origin)?;
-    let mut options = Dictionary::new();
-    if matches!(format, CopyAudioFormat::M4a) {
-        options.set("movflags", "+faststart");
-    }
-    // AVFMT_FLAG_AUTO_BSF lets the MP4 muxer insert aac_adtstoasc for ADTS
-    // sources, preserving codec configuration without running a decoder.
-    output
-        .output
-        .write_header_with(options)
-        .map_err(|error| native_error("写入音频文件头失败", error))?;
-    let output_base = output.output.stream(0).ok_or("复制音轨不存在")?.time_base();
-    let offset = if origin == ffi::AV_NOPTS_VALUE {
-        0
-    } else {
-        unsafe {
-            ffi::av_rescale_q(
-                origin.checked_neg().ok_or("音频时间戳溢出")?,
-                ffi::AVRational {
-                    num: 1,
-                    den: ffi::AV_TIME_BASE,
-                },
-                input_base.into(),
-            )
-        }
-    };
-    let mut clock = AudioPacketClock::new();
-    loop {
-        check_cancelled(&cancelled)?;
-        let mut packet = Packet::empty();
-        match packet.read(&mut input) {
-            Ok(()) => (),
-            Err(ffmpeg::Error::Eof) => break,
-            Err(error) => return Err(native_error("读取音频复制包失败", error)),
-        }
-        if packet.stream() != index {
-            continue;
-        }
-        if let Some(pts) = packet.pts() {
-            packet.set_pts(Some(pts.checked_add(offset).ok_or("音频时间戳溢出")?));
-        }
-        if let Some(dts) = packet.dts() {
-            packet.set_dts(Some(dts.checked_add(offset).ok_or("音频时间戳溢出")?));
-        }
-        clock.rescale(&mut packet, input_base, output_base, &parameters)?;
-        packet.set_stream(0);
-        packet.set_position(-1);
-        packet
-            .write_interleaved(&mut output.output)
-            .map_err(|error| native_error("写入音频复制包失败", error))?;
-    }
-    check_cancelled(&cancelled)?;
-    output
-        .output
-        .write_trailer()
-        .map_err(|error| native_error("写入音频文件尾失败", error))?;
-    output.close()?;
-    drop(output);
-    check_cancelled(&cancelled)?;
-    Ok(temporary)
+        .collect();
+    let metadata = input
+        .stream(index)
+        .ok_or("找不到音轨")?
+        .metadata()
+        .iter()
+        .collect();
+    Ok((global, metadata))
 }

@@ -1,4 +1,4 @@
-# Native live recording fixture
+# Native video probe fixture
 
 `live.flv` contains six seconds of generated media: a 64×48 H.264 test pattern
 with B-frames and one-second keyframe intervals, and a 48 kHz mono AAC sine

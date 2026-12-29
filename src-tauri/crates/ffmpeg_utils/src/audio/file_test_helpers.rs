@@ -1,136 +1,35 @@
-use super::{
-    opus_tests::{cli, pcm_wav},
-    *,
-};
-
 use std::{
-    collections::BTreeMap,
+    f64::consts::TAU,
     fs,
     path::{Path, PathBuf},
+    process::{Command, Stdio},
+    time::{Duration, Instant},
 };
 
-pub(super) fn compressed_sources(
-    input: &Path,
-) -> impl Iterator<Item = (&'static str, PathBuf)> + '_ {
-    [("m4a", "aac"), ("mp3", "libmp3lame"), ("flv", "aac")]
-        .into_iter()
-        .map(move |(extension, codec)| {
-            let source = input.with_extension(extension);
-            cli(&["-i", input.to_str().unwrap(), "-c:a", codec], &source);
-            (extension, source)
-        })
-}
-
-pub(super) fn recorded_fmp4(directory: &Path) -> PathBuf {
-    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/video");
-    let mut data = fs::read(fixtures.join("init.m4s")).unwrap();
-    data.extend(fs::read(fixtures.join("segment.m4s")).unwrap());
-    let recorded = directory.join("recorded.mp4");
-    fs::write(&recorded, data).unwrap();
-    recorded
-}
-
-pub(super) fn default_mono_track(stereo: &Path, global_tags: &[&str]) -> PathBuf {
-    let mono = stereo.with_file_name("mono.wav");
-    pcm_wav(&mono, 32_000, 1, 32_017);
-    let tracks = stereo.with_file_name("tracks.mka");
-    let mut args = vec![
-        "-i",
-        stereo.to_str().unwrap(),
-        "-i",
-        mono.to_str().unwrap(),
-        "-map",
-        "0:a",
-        "-map",
-        "1:a",
-        "-c:a",
-        "flac",
-        "-disposition:a:0",
-        "0",
-        "-disposition:a:1",
-        "default",
-    ];
-    for &tag in global_tags {
-        args.extend(["-metadata", tag]);
+pub(super) fn pcm_wav(path: &Path, rate: u32, channels: u16, frames: usize) {
+    let bytes = (frames * usize::from(channels) * 2) as u32;
+    let mut data = Vec::with_capacity(44 + bytes as usize);
+    data.extend_from_slice(b"RIFF");
+    data.extend_from_slice(&(36 + bytes).to_le_bytes());
+    data.extend_from_slice(b"WAVEfmt ");
+    data.extend_from_slice(&16u32.to_le_bytes());
+    data.extend_from_slice(&1u16.to_le_bytes());
+    data.extend_from_slice(&channels.to_le_bytes());
+    data.extend_from_slice(&rate.to_le_bytes());
+    data.extend_from_slice(&(rate * u32::from(channels) * 2).to_le_bytes());
+    data.extend_from_slice(&(channels * 2).to_le_bytes());
+    data.extend_from_slice(&16u16.to_le_bytes());
+    data.extend_from_slice(b"data");
+    data.extend_from_slice(&bytes.to_le_bytes());
+    for index in 0..frames {
+        for channel in 0..channels {
+            let time = index as f64 / f64::from(rate);
+            let frequency = 300.0 + f64::from(channel) * 211.0;
+            let sample = (12_000.0 * (TAU * (frequency * time + 800.0 * time * time)).sin()) as i16;
+            data.extend_from_slice(&sample.to_le_bytes());
+        }
     }
-    args.extend([
-        "-metadata:s:a:1",
-        "language=jpn",
-        "-metadata:s:a:1",
-        "title=Selected mono",
-    ]);
-    cli(&args, &tracks);
-    tracks
-}
-
-pub(super) fn delayed_aac(input: &Path) -> PathBuf {
-    let delayed = input.with_file_name("delayed.mp4");
-    cli(
-        &[
-            "-f",
-            "lavfi",
-            "-i",
-            "color=size=16x16:rate=10:duration=3",
-            "-itsoffset",
-            "1",
-            "-i",
-            input.to_str().unwrap(),
-            "-map",
-            "0:v",
-            "-map",
-            "1:a",
-            "-c:v",
-            "mpeg4",
-            "-c:a",
-            "aac",
-        ],
-        &delayed,
-    );
-    delayed
-}
-
-pub(super) fn aac_with_timestamp_gap(input: &Path) -> PathBuf {
-    let gap = input.with_file_name("gap.m4a");
-    cli(
-        &[
-            "-i",
-            input.to_str().unwrap(),
-            "-af",
-            "asetpts=PTS+gte(T\\,1)/TB",
-            "-c:a",
-            "aac",
-        ],
-        &gap,
-    );
-    gap
-}
-
-pub(super) fn changing_adts(input: &Path, formats: [(u32, u16); 2]) -> PathBuf {
-    let part = input.with_file_name("part.aac");
-    let mut data = Vec::new();
-    for (rate, channels) in formats {
-        cli(
-            &[
-                "-i",
-                input.to_str().unwrap(),
-                "-t",
-                "0.35",
-                "-ar",
-                &rate.to_string(),
-                "-ac",
-                &channels.to_string(),
-                "-c:a",
-                "aac",
-                "-f",
-                "adts",
-            ],
-            &part,
-        );
-        data.extend(fs::read(&part).unwrap());
-    }
-    let changing = input.with_file_name("changing.aac");
-    fs::write(&changing, data).unwrap();
-    changing
+    fs::write(path, data).unwrap();
 }
 
 pub(super) fn pcm_s16le_samples(bytes: &[u8]) -> Vec<i16> {
@@ -139,191 +38,126 @@ pub(super) fn pcm_s16le_samples(bytes: &[u8]) -> Vec<i16> {
     samples.iter().copied().map(i16::from_le_bytes).collect()
 }
 
-#[derive(Debug, PartialEq, Eq)]
-pub(super) struct Chapter {
-    start: i64,
-    end: i64,
-    time_base: (i32, i32),
-    metadata: BTreeMap<String, String>,
-}
-
-#[derive(Debug, PartialEq, Eq)]
-pub(super) struct AudioFile {
-    pub(super) codec: codec::Id,
-    pub(super) rate: u32,
-    pub(super) channels: u16,
-    pub(super) extradata: Vec<u8>,
-    pub(super) time_base: (i32, i32),
-    pub(super) start: i64,
-    pub(super) duration: i64,
-    pub(super) metadata: BTreeMap<String, String>,
-    pub(super) stream_metadata: BTreeMap<String, String>,
-    pub(super) chapters: Vec<Chapter>,
-    pub(super) packets: Vec<super::opus_tests::EncodedPacket>,
-}
-
-pub(super) fn snapshot(path: &Path) -> AudioFile {
-    let mut input = open_input(path, Arc::new(AtomicBool::new(false))).unwrap();
-    let stream = input.streams().best(media::Type::Audio).unwrap();
-    assert_eq!(
-        input
-            .streams()
-            .filter(|stream| stream.parameters().medium() == media::Type::Audio)
-            .count(),
-        1
-    );
-    assert!(
-        !input.streams().any(|stream| matches!(
-            stream.parameters().medium(),
-            media::Type::Video | media::Type::Subtitle
-        )),
-        "audio output must not retain pictures or subtitles"
-    );
-    let parameters = stream.parameters();
-    let raw = unsafe { &*parameters.as_ptr() };
-    let extradata = if raw.extradata_size == 0 {
-        Vec::new()
-    } else {
-        unsafe { std::slice::from_raw_parts(raw.extradata, raw.extradata_size as usize) }.to_vec()
-    };
-    let decoder = codec::context::Context::from_parameters(parameters.clone())
-        .unwrap()
-        .decoder()
-        .audio()
-        .unwrap();
-    let index = stream.index();
-    let mut result = AudioFile {
-        codec: parameters.id(),
-        rate: decoder.rate(),
-        channels: decoder.channels(),
-        extradata,
-        time_base: (
-            stream.time_base().numerator(),
-            stream.time_base().denominator(),
-        ),
-        start: stream.start_time(),
-        duration: stream.duration(),
-        metadata: input
-            .metadata()
-            .iter()
-            .map(|(key, value)| (key.into(), value.into()))
-            .collect(),
-        stream_metadata: stream
-            .metadata()
-            .iter()
-            .map(|(key, value)| (key.into(), value.into()))
-            .collect(),
-        chapters: input
-            .chapters()
-            .map(|chapter| Chapter {
-                start: chapter.start(),
-                end: chapter.end(),
-                time_base: (
-                    chapter.time_base().numerator(),
-                    chapter.time_base().denominator(),
-                ),
-                metadata: chapter
-                    .metadata()
-                    .iter()
-                    .map(|(key, value)| (key.into(), value.into()))
-                    .collect(),
-            })
-            .collect(),
-        packets: Vec::new(),
-    };
-    loop {
-        let mut packet = Packet::empty();
-        match packet.read(&mut input) {
-            Ok(()) => {
-                if packet.stream() != index {
-                    continue;
-                }
-                result.packets.push(super::opus_tests::EncodedPacket {
-                    data: packet.data().unwrap().to_vec(),
-                    pts: packet.pts(),
-                    dts: packet.dts(),
-                    duration: packet.duration(),
-                    skip: packet
-                        .side_data()
-                        .filter(|data| data.kind() == codec::packet::side_data::Type::SkipSamples)
-                        .map(|data| data.data().to_vec())
-                        .collect(),
-                });
-            }
-            Err(ffmpeg::Error::Eof) => break,
-            Err(error) => panic!("demux failed: {error}"),
+pub(crate) async fn assert_cancelled_media<F, Fut>(encode: F, extension: &str, prefix: &str)
+where
+    F: FnOnce(PathBuf, PathBuf) -> Fut + Send + 'static,
+    Fut: std::future::Future<Output = Result<(), String>> + Send + 'static,
+{
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    struct AbortOnDrop(tokio::task::AbortHandle);
+    impl Drop for AbortOnDrop {
+        fn drop(&mut self) {
+            self.0.abort();
         }
     }
-    result
-}
-
-pub(super) fn assert_equivalent(actual: &AudioFile, expected: &AudioFile, case: &str) {
-    assert_eq!(
-        (actual.codec, actual.rate, actual.channels),
-        (expected.codec, expected.rate, expected.channels),
-        "{case}: codec profile"
-    );
-    assert_eq!(
-        actual.extradata, expected.extradata,
-        "{case}: codec configuration"
-    );
-    assert_eq!(
-        (actual.time_base, actual.start, actual.duration),
-        (expected.time_base, expected.start, expected.duration),
-        "{case}: stream timeline"
-    );
-    assert_eq!(actual.metadata, expected.metadata, "{case}: global tags");
-    assert_eq!(
-        actual.stream_metadata, expected.stream_metadata,
-        "{case}: audio tags"
-    );
-    assert_eq!(
-        actual.chapters, expected.chapters,
-        "{case}: chapter metadata"
-    );
-    assert_eq!(
-        actual.packets.len(),
-        expected.packets.len(),
-        "{case}: packet count"
-    );
-    for (index, (actual, expected)) in actual.packets.iter().zip(&expected.packets).enumerate() {
+    let directory = tempfile::tempdir().unwrap();
+    let source = directory.path().join("source.wav");
+    pcm_wav(&source, 16_000, 1, 160_000);
+    let mut data = fs::read(&source).unwrap();
+    data[4..8].copy_from_slice(&999_999_992u32.to_le_bytes());
+    data[40..44].copy_from_slice(&999_999_956u32.to_le_bytes());
+    let output = directory.path().join(format!("kept.{extension}"));
+    fs::write(&output, b"previous output").unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let (ready_tx, ready_rx) = tokio::sync::oneshot::channel();
+    let mut server = tokio::spawn(async move {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        let mut request = Vec::new();
+        let mut bytes = [0; 1024];
+        while !request.windows(4).any(|window| window == b"\r\n\r\n") {
+            let read = socket.read(&mut bytes).await.unwrap();
+            assert!(read > 0 && request.len() < 16 * 1024);
+            request.extend_from_slice(&bytes[..read]);
+        }
+        socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: audio/wav\r\nContent-Length: 1000000000\r\nConnection: close\r\n\r\n").await.unwrap();
+        socket.write_all(&data).await.unwrap();
+        let _ = ready_tx.send(());
+        socket.read(&mut bytes).await
+    });
+    let _server_guard = AbortOnDrop(server.abort_handle());
+    let url = PathBuf::from(format!("http://{address}/stalled.wav"));
+    let target = output.clone();
+    let task = tokio::spawn(async move { encode(url, target).await });
+    let _task_guard = AbortOnDrop(task.abort_handle());
+    tokio::time::timeout(Duration::from_secs(5), ready_rx)
+        .await
+        .unwrap()
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        if fs::read_dir(directory.path()).unwrap().any(|entry| {
+            entry
+                .unwrap()
+                .file_name()
+                .to_string_lossy()
+                .starts_with(prefix)
+        }) {
+            break;
+        }
+        assert!(!task.is_finished());
         assert!(
-            actual == expected,
-            "{case}: packet {index} payload/PTS/DTS/duration/skip differ: {:?} vs {:?}",
-            (actual.pts, actual.dts, actual.duration, &actual.skip),
-            (
-                expected.pts,
-                expected.dts,
-                expected.duration,
-                &expected.skip
-            )
+            Instant::now() < deadline,
+            "encoder did not begin its temporary output"
         );
+        tokio::time::sleep(Duration::from_millis(10)).await;
     }
-}
-
-#[derive(Default)]
-struct Collector(Vec<i16>);
-impl AudioSink for Collector {
-    fn write(&mut self, samples: &[i16]) -> Result<(), String> {
-        self.0.extend_from_slice(samples);
-        Ok(())
+    task.abort();
+    assert!(task.await.unwrap_err().is_cancelled());
+    let closed = tokio::time::timeout(Duration::from_secs(5), &mut server)
+        .await
+        .unwrap()
+        .unwrap();
+    // Closing a socket with unread buffered input may send RST instead of FIN.
+    assert!(
+        matches!(closed, Ok(0))
+            || matches!(closed, Err(error) if matches!(error.kind(), std::io::ErrorKind::ConnectionReset | std::io::ErrorKind::ConnectionAborted))
+    );
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let partial = fs::read_dir(directory.path()).unwrap().any(|entry| {
+            entry
+                .unwrap()
+                .file_name()
+                .to_string_lossy()
+                .starts_with(prefix)
+        });
+        if !partial {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "cancelled worker retained its temporary output"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
     }
+    assert_eq!(fs::read(&output).unwrap(), b"previous output");
+    assert!(fs::read_dir(directory.path()).unwrap().all(|entry| !entry
+        .unwrap()
+        .file_name()
+        .to_string_lossy()
+        .starts_with(prefix)));
 }
 
-pub(super) async fn decoded_mono(path: &Path, rate: u32) -> Vec<i16> {
-    let decoded = decode_audio(
-        path,
-        AudioDecodeOptions { sample_rate: rate },
-        Collector::default(),
-    )
-    .await
-    .unwrap();
-    assert!(decoded.has_audio);
-    assert_eq!(decoded.samples, decoded.sink.0.len() as u64);
-    decoded.sink.0
+pub(super) fn has_cli() -> bool {
+    Command::new("ffmpeg")
+        .arg("-version")
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|status| status.success())
 }
 
-pub(super) fn assert_samples(actual: &[i16], expected: &[i16], case: &str) {
-    assert_eq!(actual.len(), expected.len(), "{case}: sample count");
-    assert!(actual.iter().eq(expected), "{case}: decoded samples differ");
+pub(super) fn cli(args: &[&str], output: &Path) {
+    let result = Command::new("ffmpeg")
+        .args(["-v", "error", "-nostdin", "-y"])
+        .args(args)
+        .arg(output)
+        .output()
+        .unwrap();
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
 }

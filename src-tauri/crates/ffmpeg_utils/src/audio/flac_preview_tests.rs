@@ -1,5 +1,5 @@
 use super::{
-    opus_tests::{assert_cancelled_media, cli, has_cli, pcm_wav},
+    file_test_helpers::{assert_cancelled_media, cli, has_cli, pcm_wav},
     *,
 };
 
@@ -275,7 +275,6 @@ async fn preview_reads_the_last_flac_chunk_with_a_trailing_tag() {
     let directory = tempfile::tempdir().unwrap();
     let wav = directory.path().join("music.wav");
     let source = directory.path().join("source.flac");
-    let library = directory.path().join("library.flac");
     let output = directory.path().join("preview.flac");
     pcm_wav(&wav, 48_000, 2, 48_000 * 11 + 17);
     let clean = native(&wav, &source, 0.0, 12.0, 0.0).await;
@@ -283,11 +282,7 @@ async fn preview_reads_the_last_flac_chunk_with_a_trailing_tag() {
     bytes.extend_from_slice(b"TAG");
     bytes.extend_from_slice(&[0; 125]);
     fs::write(&source, bytes).unwrap();
-    import_audio(&source, &library, ImportAudioMode::CopyFlac)
-        .await
-        .unwrap();
-
-    let last = native(&library, &output, 10.0, 10.0, 1.0).await;
+    let last = native(&source, &output, 10.0, 10.0, 1.0).await;
     assert_eq!(last.samples, &clean.samples[10 * 48_000 * 2..]);
 }
 

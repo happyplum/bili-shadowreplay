@@ -1,4 +1,4 @@
-use super::opus_tests::{assert_equivalent, cli, has_cli};
+use super::file_test_helpers::{cli, has_cli};
 use super::*;
 use std::{fs, path::Path};
 
@@ -40,7 +40,7 @@ pub(super) fn delayed_gapped_audio(path: &Path) {
 }
 
 #[tokio::test]
-async fn playback_pcm_retains_leading_delay_and_internal_gaps_for_subtitles() {
+async fn playback_pcm_retains_leading_delay_and_internal_gaps() {
     if !has_cli() {
         return;
     }
@@ -110,71 +110,4 @@ async fn playback_pcm_retains_leading_delay_and_internal_gaps_for_subtitles() {
             assert!((decoded.samples as f64 / 16_000.0 - 3.65).abs() < 0.03);
         }
     }
-}
-
-#[tokio::test]
-async fn playback_opus_profiles_match_cli_and_pcm_timeline() {
-    if !has_cli() {
-        return;
-    }
-    let directory = tempfile::tempdir().unwrap();
-    let input = directory.path().join("delayed-gap.mp4");
-    delayed_gapped_audio(&input);
-    let decoded = decode_audio_timeline(
-        &input,
-        AudioDecodeOptions {
-            sample_rate: 16_000,
-        },
-        None,
-        Samples::default(),
-    )
-    .await
-    .unwrap();
-    for upload in [false, true] {
-        let output = directory.path().join("native.opus");
-        if upload {
-            encode_opus_upload_timeline(&input, &output).await.unwrap();
-        } else {
-            encode_opus_sample_timeline(&input, &output).await.unwrap();
-        }
-        let oracle = directory.path().join("oracle.opus");
-        let mut args = vec![
-            "-i",
-            input.to_str().unwrap(),
-            "-vn",
-            "-af",
-            "aresample=async=1:min_hard_comp=0.001:first_pts=0",
-            "-c:a",
-            "libopus",
-            "-b:a",
-            if upload { "128k" } else { "64k" },
-            "-vbr",
-            "on",
-            "-compression_level",
-            "10",
-        ];
-        if !upload {
-            args.extend(["-ar", "16000", "-ac", "1"]);
-        }
-        cli(&args, &oracle);
-        assert_equivalent(&output, &oracle, "playback clock", 1);
-        let opus = decode_audio(
-            &output,
-            AudioDecodeOptions {
-                sample_rate: 16_000,
-            },
-            Samples::default(),
-        )
-        .await
-        .unwrap();
-        assert!(opus.samples.abs_diff(decoded.samples) <= 1);
-    }
-}
-
-#[tokio::test]
-async fn playback_audio_cancellation_preserves_existing_output() {
-    opus_tests::assert_cancelled_opus(|input, output| async move {
-        encode_opus_sample_timeline(&input, &output).await
-    })
-    .await;
 }

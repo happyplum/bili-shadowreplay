@@ -202,7 +202,11 @@ pub async fn measure_file(file_path: &Path) -> Result<MediaMeasure, String> {
             return Err("未找到视频流".into());
         }
         let origin = unsafe { (*input.as_ptr()).start_time };
-        let origin = if origin == ffmpeg::ffi::AV_NOPTS_VALUE { 0 } else { origin };
+        let origin = if origin == ffmpeg::ffi::AV_NOPTS_VALUE {
+            0
+        } else {
+            origin
+        };
         let origin_s = origin as f64 / f64::from(ffmpeg::ffi::AV_TIME_BASE);
         let seconds = |ticks: i64, base: ffmpeg::Rational| ticks as f64 * f64::from(base);
         let mut measure = MediaMeasure {
@@ -240,9 +244,14 @@ pub async fn measure_file(file_path: &Path) -> Result<MediaMeasure, String> {
                 if let Some(shown) = shown {
                     // Pictures arrive in decode order; the window they display
                     // over is the range of their presentation times.
-                    measure.first_picture = Some(measure.first_picture.map_or(shown, |first| first.min(shown)));
+                    measure.first_picture = Some(
+                        measure
+                            .first_picture
+                            .map_or(shown, |first| first.min(shown)),
+                    );
                     let ends = shown + seconds(packet.duration(), base);
-                    measure.last_picture = Some(measure.last_picture.map_or(ends, |last| last.max(ends)));
+                    measure.last_picture =
+                        Some(measure.last_picture.map_or(ends, |last| last.max(ends)));
                     if last_picture.is_some_and(|last| shown < last) {
                         measure.has_b_pictures = true;
                     }
@@ -310,7 +319,11 @@ pub async fn scan_copy_window(
             return Err("未找到视频流".into());
         }
         let origin = unsafe { (*input.as_ptr()).start_time };
-        let origin = if origin == ffmpeg::ffi::AV_NOPTS_VALUE { 0 } else { origin };
+        let origin = if origin == ffmpeg::ffi::AV_NOPTS_VALUE {
+            0
+        } else {
+            origin
+        };
         let seek = origin
             .checked_add((start.max(0.0) * f64::from(ffmpeg::ffi::AV_TIME_BASE)) as i64)
             .ok_or("媒体定位时间溢出")?;
@@ -690,9 +703,9 @@ fn describe(input: &format::context::Input) -> Result<MediaProbe, String> {
     // The same stream a copy trim selects, so that what is probed is what is
     // cut: a file can carry several video tracks and the first is not always
     // the one played.
-    let video = crate::video_frame::video_stream(&input)
+    let video = crate::video_frame::video_stream(input)
         .and_then(|index| input.streams().find(|s| s.index() == index));
-    let audio_stream = crate::audio::audio_stream(&input)
+    let audio_stream = crate::audio::audio_stream(input)
         .and_then(|index| input.streams().find(|s| s.index() == index));
     let audio = audio_stream.as_ref().map(|stream| {
         let parameters = stream.parameters();
@@ -766,7 +779,10 @@ fn describe(input: &format::context::Input) -> Result<MediaProbe, String> {
             format: parameters.format,
             codec_tag: parameters.codec_tag,
             bits_per_coded_sample: parameters.bits_per_coded_sample,
-            sample_aspect_ratio: (parameters.sample_aspect_ratio.num, parameters.sample_aspect_ratio.den),
+            sample_aspect_ratio: (
+                parameters.sample_aspect_ratio.num,
+                parameters.sample_aspect_ratio.den,
+            ),
             field_order: parameters.field_order as i32,
             color_range: parameters.color_range as i32,
             color_primaries: parameters.color_primaries as i32,

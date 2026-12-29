@@ -675,7 +675,7 @@ async fn native_software_encode_and_output_seek_match_cli_profiles_and_frames() 
 }
 #[tokio::test]
 async fn cancelled_native_media_plan_closes_input_and_cleans_worker_output_without_cli() {
-    crate::audio::opus_tests::assert_cancelled_media(
+    crate::audio::file_test_helpers::assert_cancelled_media(
         |input, output| async move {
             let request = MediaPlan {
                 inputs: vec![MediaInput::file(input)],

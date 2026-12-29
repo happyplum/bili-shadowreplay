@@ -20,22 +20,13 @@ pub use range::{
     decode_audio_range, decode_audio_timeline, decode_local_audio_timeline,
     decode_local_stereo_timeline, AudioRange,
 };
-mod opus;
-pub use opus::{
-    encode_opus_sample, encode_opus_sample_timeline, encode_opus_upload,
-    encode_opus_upload_timeline,
-};
-mod encode;
 mod graph;
 mod queue;
-pub(crate) use encode::{copy_chapters, input_metadata};
 pub(crate) use graph::describe_channel_layout;
 pub(crate) use queue::AudioFrameQueue;
 pub(crate) use range::AudioClock;
-mod import;
 pub(crate) mod remux;
-pub use encode::encode_mp3;
-pub use import::{import_audio, ImportAudioMode};
+pub(crate) use remux::{copy_chapters, input_metadata};
 mod flac_preview;
 pub use flac_preview::{encode_flac_preview, AudioTiming};
 
@@ -47,9 +38,8 @@ pub trait AudioSink: Send + 'static {
     }
 }
 
-/// One playback-clock rule for PCM used by recognition/waveforms and Opus
-/// sidecars/uploads. Hard padding/trimming preserves time without stretching
-/// speech; tolerate sub-millisecond timestamp quantization.
+/// Preview and waveform generation share the playback clock. Pad or trim
+/// discontinuities while tolerating sub-millisecond timestamp quantization.
 fn timeline_resample(rate: Option<u32>, first_pts: Option<i64>) -> String {
     let rate = rate.map(|rate| format!("{rate}:")).unwrap_or_default();
     let first = first_pts
@@ -604,22 +594,10 @@ mod tests;
 mod range_tests;
 
 #[cfg(test)]
-pub(crate) mod opus_tests;
-
-#[cfg(test)]
-mod opus_upload_tests;
-
-#[cfg(test)]
 mod flac_preview_tests;
 
 #[cfg(test)]
-mod file_test_helpers;
-
-#[cfg(test)]
-mod import_tests;
-
-#[cfg(test)]
-mod mp3_tests;
+pub(crate) mod file_test_helpers;
 
 #[cfg(test)]
 mod timeline_tests;

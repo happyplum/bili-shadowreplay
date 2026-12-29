@@ -1,20 +1,12 @@
-//! Native media probing, image/audio profiles and structured media execution
-//! shared by the application and recorder. External executable helpers exist
-//! only in unit tests or with the explicit `cli-test-oracles` feature.
-//!
-//! The recorder probes every downloaded HLS segment to notice a resolution
-//! change; the application uses the same description for finished recordings.
-//!
-//! What does not belong here: anything that needs application state, such as
-//! progress reporting, subtitle generation or application-specific filter graphs.
+//! Native probing, playback audio, preview frames and structured media execution.
+//! External executable helpers exist only in unit tests or with the explicit
+//! `cli-test-oracles` feature.
 
 mod audio;
 mod capabilities;
 mod command;
 mod diagnostics;
 mod discontinuity;
-mod hls;
-mod image;
 mod media;
 mod metadata;
 mod output;
@@ -30,9 +22,8 @@ pub mod vulkan_video;
 
 pub use audio::{
     decode_audio, decode_audio_range, decode_audio_timeline, decode_local_audio_timeline,
-    decode_local_stereo_timeline, encode_flac_preview, encode_mp3, encode_opus_sample,
-    encode_opus_sample_timeline, encode_opus_upload, encode_opus_upload_timeline, import_audio,
-    AudioDecodeOptions, AudioDecodeResult, AudioRange, AudioSink, AudioTiming, ImportAudioMode,
+    decode_local_stereo_timeline, encode_flac_preview, AudioDecodeOptions, AudioDecodeResult,
+    AudioRange, AudioSink, AudioTiming,
 };
 pub use capabilities::{
     available_video_encoders, linked_ffmpeg_version, video_is_sdr_bt709, video_supports_gpu_sdr,
@@ -42,11 +33,6 @@ pub use command::path_str;
 #[cfg(any(test, feature = "cli-test-oracles"))]
 pub use command::{ffmpeg_command, ffmpeg_path, ffprobe_command, ffprobe_path};
 pub use discontinuity::is_timestamp_discontinuity;
-pub use hls::{
-    audio_segment_ts, record_to_hls, record_to_hls_objects, recording_input_failure_stage,
-    HlsObjectStore, HlsRecordingOptions,
-};
-pub use image::normalize_image_to_png;
 pub use media::{
     execute_media_plan, execute_with_sources, parse_frame_rate, probe_video_encoder,
     raw_video_channel, scale_pad_filter, AudioEncodeOptions, AvOptions, ColorSource,
