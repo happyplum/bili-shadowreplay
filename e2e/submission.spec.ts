@@ -3,12 +3,16 @@ import { bvid, title } from "./submission";
 
 for (const code of [0, 21001]) {
   test(`submit a video file through the local creator API (code ${code})`, async ({ page, bsr }) => {
+    await bsr.invoke("add_account", {
+      platform: "bilibili",
+      cookies: "DedeUserID=12345; SESSDATA=e2e; bili_jct=e2e",
+    });
+    // Start an actual file draft without clicking the OS file picker.
+    await bsr.invoke("create_upload", {
+      source: "file", sourceId: 0, file: bsr.media, profile: { title: "E2E local draft" },
+    });
     await page.getByRole("navigation", { name: "主导航" }).getByRole("button", { name: "投稿" }).click();
-    await page.getByRole("button", { name: "新建投稿" }).click();
-    const source = page.getByRole("dialog", { name: "新建投稿" });
-    await source.getByRole("tab", { name: "视频文件" }).click();
-    await source.locator('input[type="file"]').setInputFiles(bsr.media);
-    await source.getByRole("button", { name: "下一步" }).click();
+    await page.getByRole("row").filter({ hasText: "E2E local draft" }).getByTitle("编辑投稿").click();
 
     const editor = page.getByRole("dialog", { name: "视频投稿" });
     await expect(editor.getByRole("img", { name: "视频封面" })).toBeVisible();

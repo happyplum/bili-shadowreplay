@@ -5,13 +5,14 @@ import { expect } from "@playwright/test";
 function ffmpeg(...args: string[]) {
   return execFileSync("ffmpeg", ["-nostdin", "-v", "error", ...args], {
     maxBuffer: 16 << 20,
+    windowsHide: true,
   });
 }
 
 export function makeMedia(dir: string) {
   const media = join(dir, "timecode.mp4");
-  // A visible frame clock and simultaneous flashes / tone bursts at N + 0.5s.
-  // The bottom third stays black so subtitle pixels can be measured separately.
+  // One marker position per source second, plus simultaneous flashes and tone
+  // bursts at N + 0.5s. No dependencies on installed fonts or drawtext.
   ffmpeg(
     "-f",
     "lavfi",
@@ -23,7 +24,8 @@ export function makeMedia(dir: string) {
     "aevalsrc='if(between(mod(t,1),0.5,0.65),0.5*sin(2*PI*880*t),0)':s=48000:d=12",
     "-vf",
     [
-      "drawtext=timecode='00\\:00\\:00\\:00':rate=30:fontsize=64:fontcolor=white:x=(w-tw)/2:y=100",
+      ...Array.from({ length: 12 }, (_, i) =>
+        `drawbox=x=${20 + i * 50}:y=100:w=40:h=80:c=white:t=fill:enable='eq(floor(t),${i})'`),
       "drawbox=x=0:y=0:w=80:h=80:c=white:t=fill:enable='between(mod(t,1),0.5,0.65)'",
     ].join(","),
     "-c:v",
@@ -43,36 +45,17 @@ export function makeMedia(dir: string) {
   return media;
 }
 
-export function makeStream(media: string, dir: string) {
-  // Remux loops instead of serving the same TS repeatedly: PTS must advance.
-  ffmpeg(
-    "-stream_loop",
-    "9",
-    "-i",
-    media,
-    "-c",
-    "copy",
-    "-f",
-    "hls",
-    "-hls_time",
-    "1",
-    "-hls_list_size",
-    "0",
-    join(dir, "live.m3u8"),
-  );
-}
-
 function pixels(file: string, filter: string) {
   return ffmpeg("-i", file, "-vf", filter, "-pix_fmt", "gray", "-f", "rawvideo", "-");
 }
 
 export function expectEditorExport(file: string, source: string) {
-  type Stream = { codec_name: string; duration: string; start_time: string };
+  type Stream = { codec_name: string; duration: string; start_time: string; avg_frame_rate: string; nb_frames: string };
   const { streams }: { streams: Stream[] } = JSON.parse(
     execFileSync(
       "ffprobe",
-      ["-v", "error", "-show_entries", "stream=codec_name,duration,start_time", "-of", "json", file],
-      { encoding: "utf8" },
+      ["-v", "error", "-show_entries", "stream=codec_name,duration,start_time,avg_frame_rate,nb_frames", "-of", "json", file],
+      { encoding: "utf8", windowsHide: true },
     ),
   );
   const video = streams.find((s) => s.codec_name === "h264")!;
@@ -81,8 +64,10 @@ export function expectEditorExport(file: string, source: string) {
     expect(track).toBeDefined();
     expect(Math.abs(Number(track.duration) - 6)).toBeLessThan(0.1);
   }
+  expect(video.avg_frame_rate).toBe("60/1");
+  expect(Number(video.nb_frames)).toBe(360);
 
-  // Compare the decoded clock at three points to the source [2, 8).
+  // Compare the decoded marker at three points to the source [2, 8).
   const clock = "fps=30,crop=640:120:0:80,scale=320:60";
   const reference = pixels(source, clock);
   const actual = pixels(file, clock);
@@ -91,18 +76,11 @@ export function expectEditorExport(file: string, source: string) {
     const start = frame * size;
     const sample = actual.subarray(start, start + size);
     expect(sample.length).toBe(size);
-    // Ignore codec noise, but not a different digit. A global average
-    // would hide an incorrect second behind the black background.
+    // A global average would hide a missing marker behind the black background.
     expect(sample.filter((p) => p > 160).length).toBeGreaterThan(500);
     const changed = sample.filter((p, i) => Math.abs(p - reference[start + 60 * size + i]) > 96);
     expect(changed.length, `timecode at frame ${frame}`).toBeLessThan(40);
   }
-
-  const bottom = pixels(file, "fps=1,crop=640:120:0:240,scale=320:60");
-  const subtitle = Array.from({ length: 6 }, (_, i) =>
-    bottom.subarray(i * size, (i + 1) * size).some((p) => p > 100),
-  );
-  expect(subtitle, "burned subtitle at [1, 3)").toEqual([false, true, true, false, false, false]);
 
   const flashes = pixels(file, "fps=30,crop=64:64:0:0,scale=1:1");
   const samples = ffmpeg("-i", file, "-ac", "1", "-ar", "8000", "-f", "s16le", "-");

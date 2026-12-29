@@ -1,137 +1,108 @@
-import { expect, test as base } from "@playwright/test";
-import { spawn, type ChildProcess } from "node:child_process";
+import { chromium, expect, test as base, type Browser, type Page } from "@playwright/test";
+import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { mkdirSync, mkdtempSync } from "node:fs";
+import { createServer, type AddressInfo } from "node:net";
+import { join, resolve } from "node:path";
 import { makeMedia } from "./media";
 import { startPlatform } from "./platform";
 
-type Platform = Awaited<ReturnType<typeof startPlatform>>;
-type Server = {
-  platform: Platform;
+type Desktop = {
+  page: Page;
   media: string;
-  start(): Promise<string>;
-  stop(): Promise<void>;
-};
-type Bsr = Pick<Platform, "cdn" | "live" | "roomId" | "submission"> & {
-  media: string;
-  url: string;
-  restart(): Promise<void>;
+  dir: string;
+  submission: Awaited<ReturnType<typeof startPlatform>>["submission"];
+  projectWindow(): Promise<Page>;
   invoke<T>(command: string, args?: object): Promise<T>;
 };
 
+async function freePort() {
+  const socket = createServer().listen(0, "127.0.0.1");
+  await once(socket, "listening");
+  const { port } = socket.address() as AddressInfo;
+  await new Promise<void>((resolve) => socket.close(() => resolve()));
+  return port;
+}
+
+async function webview(browser: Browser, project: boolean) {
+  // A Tauri-created webview is another target, not a window.open() popup.
+  const find = () => browser.contexts().flatMap((context) => context.pages()).find((page) => {
+    if (!page.url()) return false;
+    const url = new URL(page.url());
+    return url.host === "tauri.localhost" && url.searchParams.has("project") === project;
+  });
+  await expect.poll(() => !!find(), { message: "Wait for the desktop webview" }).toBe(true);
+  return find()!;
+}
+
 export { expect };
-export const test = base.extend<{ bsr: Bsr; server: Server }>({
-  // Register teardown before starting BSR. Playwright can time out while
-  // waiting for the listener or connecting the UI, before `bsr` reaches use().
-  server: async ({}, use, info) => {
-    const dir = info.outputPath("server");
-    mkdirSync(dir, { recursive: true });
-    symlinkSync(process.env.BSR_E2E_DIST!, join(dir, "dist"), "junction");
-    writeFileSync(
-      join(dir, "config.toml"),
-      "status_check_interval = 10\n" + readFileSync("src-tauri/config.example.toml", "utf8"),
-    );
+export const test = base.extend<{ bsr: Desktop }>({
+  page: async ({ bsr }, use) => use(bsr.page),
+  bsr: async ({}, use, info) => {
+    // Do not fall back to the ordinary build, which has access to real accounts.
+    const binary = process.env.BSR_E2E_BINARY;
+    if (!binary) throw new Error("Set BSR_E2E_BINARY to the Windows executable built with --features e2e,custom-protocol");
+    const root = resolve(".tmp");
+    mkdirSync(root, { recursive: true });
+    const dir = mkdtempSync(join(root, "desktop-e2e-"));
     const media = makeMedia(dir);
-    const platform = await startPlatform(dir, media);
-    let child: ChildProcess;
-    const serverLog: string[] = [];
-
-    async function start() {
-      const server = spawn(process.env.BSR_E2E_BINARY!, [], {
-        cwd: dir,
-        env: {
-          ...process.env,
-          BSR_E2E_PORT: String(platform.port),
-          BSR_API_BIND: "127.0.0.1",
-          BSR_API_ALLOWED_ORIGINS: undefined,
-          NO_PROXY: "127.0.0.1",
-          no_proxy: "127.0.0.1",
-          HTTP_PROXY: "http://127.0.0.1:1",
-          HTTPS_PROXY: "http://127.0.0.1:1",
-        },
-      });
-      child = server;
-      serverLog.push(`Starting headless BSR (pid ${server.pid})\n`);
-      return new Promise<string>((ready, reject) => {
-        let listening = false;
-        let boot = "";
-        function capture(chunk: Buffer) {
-          serverLog.push(chunk.toString());
-          if (listening) return;
-          boot += chunk;
-          const match = boot.match(/API server listening on (http:\/\/127\.0\.0\.1:\d+)\s/);
-          if (match) {
-            listening = true;
-            ready(match[1]);
-          }
-        }
-        server.stdout.on("data", capture);
-        server.stderr.on("data", capture);
-        server.once("error", reject);
-        server.once("exit", (code) => {
-          if (!listening) reject(new Error(`BSR exited (${code}):\n${boot}`));
-        });
-      });
-    }
-    async function stop() {
-      if (!child?.pid || child.exitCode !== null || child.signalCode !== null) return;
-      const exited = once(child, "exit");
-      child.kill("SIGTERM");
-      const timer = setTimeout(() => child.kill("SIGKILL"), 8000);
-      await exited;
-      clearTimeout(timer);
-    }
+    const platform = await startPlatform(media);
+    const port = await freePort();
+    const child = spawn(resolve(binary), [], {
+      cwd: dir,
+      windowsHide: true,
+      env: {
+        ...process.env,
+        BSR_E2E_DIR: dir,
+        BSR_E2E_PORT: String(platform.port),
+        WEBVIEW2_USER_DATA_FOLDER: join(dir, "webview"),
+        WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-address=127.0.0.1 --remote-debugging-port=${port}`,
+        NO_PROXY: "127.0.0.1,localhost",
+        HTTP_PROXY: "http://127.0.0.1:1",
+        HTTPS_PROXY: "http://127.0.0.1:1",
+      },
+    });
+    let log = `Desktop fixture: ${dir}\n`;
+    child.stdout.on("data", (data) => { log += data; });
+    child.stderr.on("data", (data) => { log += data; });
+    let browser: Browser | undefined;
     try {
-      await use({ platform, media, start, stop });
-    } finally {
-      await stop();
-      platform.close();
-      if (info.status !== info.expectedStatus) {
-        await info.attach("headless.log", { body: serverLog.join(""), contentType: "text/plain" });
-      }
-    }
-  },
-  bsr: async ({ page, request, server }, use) => {
-    const { platform, media, start, stop } = server;
-    let url = await start();
-
-    async function connect() {
-      await page.goto(url);
-      // A restart may reuse the same ephemeral port (and browser storage).
-      if (await page.evaluate(() => !localStorage.getItem("endpoint"))) {
-        await page.getByRole("button", { name: "使用当前站点地址" }).click();
-        await page.getByRole("button", { name: "连接并进入" }).click();
-      }
+      await once(child, "spawn");
+      const endpoint = `http://127.0.0.1:${port}`;
+      await expect.poll(async () => {
+        if (child.exitCode !== null) throw new Error(`Desktop exited (${child.exitCode}): ${log}`);
+        return fetch(`${endpoint}/json/version`).then((r) => r.ok, () => false);
+      }, { timeout: 30_000, message: "Wait for WebView2 CDP" }).toBe(true);
+      browser = await chromium.connectOverCDP(endpoint);
+      const page = await webview(browser, false);
       await expect(page.getByRole("navigation", { name: "主导航" })).toBeVisible();
+      async function invoke<T>(command: string, args: object = {}): Promise<T> {
+        return page.evaluate(({ command, args }) => {
+          const desktop = window as unknown as {
+            __TAURI_INTERNALS__: { invoke(command: string, args: object): Promise<T> };
+          };
+          return desktop.__TAURI_INTERNALS__.invoke(command, args);
+        }, { command, args });
+      }
+      const config = await invoke<{ output: string }>("get_config");
+      expect(resolve(config.output), "isolated desktop output").toBe(join(dir, "output"));
+      expect(await invoke("get_uploads")).toEqual([]);
+      await use({ page, dir, media, invoke, submission: platform.submission, projectWindow: () => webview(browser!, true) });
+    } finally {
+      if (info.status !== info.expectedStatus) {
+        await info.attach("desktop.log", { body: log, contentType: "text/plain" });
+        for (const page of browser?.contexts().flatMap((context) => context.pages()) ?? []) {
+          const png = await page.screenshot({ timeout: 3000 }).catch(() => null);
+          if (png) await info.attach("desktop.png", { body: png, contentType: "image/png" });
+        }
+      }
+      await browser?.close().catch(() => {});
+      if (child.pid && child.exitCode === null && child.signalCode === null) {
+        const exited = once(child, "exit");
+        child.kill();
+        await exited;
+      }
+      platform.close();
     }
-    async function invoke<T>(command: string, data = {}): Promise<T> {
-      const response = await request.post(`${url}/api/${command}`, { data });
-      if (!response.ok()) throw new Error(`${command}: ${response.status()} ${await response.text()}`);
-      const result = await response.json();
-      if (result.code !== 0) throw new Error(`${command}: ${result.message}`);
-      return result.data;
-    }
-    await invoke("add_account", {
-      platform: "bilibili",
-      cookies: "DedeUserID=12345; SESSDATA=e2e; bili_jct=e2e",
-    });
-    await connect();
-    await use({
-      media,
-      get url() {
-        return url;
-      },
-      invoke,
-      roomId: platform.roomId,
-      live: platform.live,
-      cdn: platform.cdn,
-      submission: platform.submission,
-      async restart() {
-        await stop();
-        url = await start();
-        await connect();
-      },
-    });
   },
 });

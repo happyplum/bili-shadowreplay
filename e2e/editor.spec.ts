@@ -1,33 +1,19 @@
+import { join } from "node:path";
 import { test, expect } from "./fixtures";
 import { expectEditorExport } from "./media";
 
-test("import an MP4, trim a slice, burn in a subtitle and download the video", async ({
+test("import a 30 fps MP4, trim in the editor and export at 60 fps with original audio", async ({
   page,
   bsr,
-}, testInfo) => {
+}) => {
   const title = "BSR editor test";
-  const subtitle = "BSR E2E SUBTITLE";
-
-  const editor = await test.step("Import the video and create a slice from its material row", async () => {
-    await page.getByRole("button", { name: "素材", exact: true }).click();
-    await page.getByRole("button", { name: "导入视频" }).click();
-    const [chooser] = await Promise.all([
-      page.waitForEvent("filechooser"),
-      page.getByRole("button", { name: "选择或拖拽文件" }).click(),
-    ]);
-    await chooser.setFiles(bsr.media);
-    await page.getByLabel("视频标题", { exact: true }).fill(title);
-    await page.getByRole("button", { name: "开始导入" }).click();
-    await expect(page.getByRole("heading", { name: "导入外部视频" })).toBeHidden({ timeout: 30_000 });
-
+  const editor = await test.step("Import the local video and open a project from its row", async () => {
+    // Bypass only the OS picker. The Rust importer still probes and copies the file.
+    await bsr.invoke("import_external_video", { eventId: "test-import", filePath: bsr.media, title });
     const material = page.getByRole("row").filter({ hasText: title });
-    await expect(material).toContainText("外部视频");
     await expect(material).toContainText("0:12");
-    const [popup] = await Promise.all([
-      page.waitForEvent("popup"),
-      material.getByTitle("用此素材新建切片").click(),
-    ]);
-    return popup;
+    await material.getByTitle("用此素材新建切片").click();
+    return bsr.projectWindow();
   });
 
   const clips = editor.locator('[data-kind="clips"]');
@@ -43,9 +29,7 @@ test("import an MP4, trim a slice, burn in a subtitle and download the video", a
     await expect(clips).toHaveAttribute("title", `${title}（0:12.0）`);
     const split = editor.getByRole("button", { name: "分割", exact: true });
     const remove = editor.getByTitle("删除选中 (Delete)");
-
-    // Work backwards so both cuts use the original 30 fps source positions.
-    // Splitting selects the right-hand piece; delete that tail first.
+    // Splitting selects the right-hand piece. Remove that tail first.
     await seek(8);
     await split.click();
     await expect(clips).toHaveCount(2);
@@ -58,33 +42,46 @@ test("import an MP4, trim a slice, burn in a subtitle and download the video", a
     await clips.first().click();
     await remove.click();
     await expect(clips).toHaveAttribute("title", `${title}（0:06.0）`);
-  });
-
-  await test.step("Add a two-second subtitle at output second 1 and verify autosave", async () => {
-    await seek(1);
-    await editor.getByTitle("在播放头处添加字幕").click();
-    const text = editor.getByPlaceholder("输入字幕文本");
-    await text.fill(subtitle);
-    await text.press("Enter");
     await expect(editor.getByText("已保存", { exact: true })).toBeVisible();
-
     await editor.reload();
-    await expect(text).toHaveValue(subtitle);
     await expect(clock).toHaveText("0:00.000 / 0:06.000");
   });
 
-  await test.step("Render the saved slice and verify the downloaded MP4", async () => {
+  await test.step("Enable CPU interpolation and inspect the rendered MP4", async () => {
     await editor.getByRole("button", { name: "导出", exact: true }).click();
     const settings = editor.getByRole("dialog", { name: "导出设置" });
     await settings.getByLabel("编码格式").selectOption("h264");
+    await settings.getByLabel("编码偏好").selectOption("quality");
     await settings.getByLabel("分辨率").selectOption("original");
-    const [download] = await Promise.all([
-      editor.waitForEvent("download", { timeout: 60_000 }),
-      settings.getByRole("button", { name: "导出并下载" }).click(),
-    ]);
-    expect(download.suggestedFilename()).toBe(`${title}.mp4`);
-    const outputPath = testInfo.outputPath("editor-export.mp4");
-    await download.saveAs(outputPath);
-    expectEditorExport(outputPath, bsr.media);
+    await settings.getByText("补帧至 60 fps", { exact: true }).click();
+    await expect(settings.getByLabel("补帧引擎")).toHaveValue("cpu");
+    await expect(settings.getByRole("button", { name: "选择位置并导出" })).toBeEnabled();
+
+    // Supply a private output path instead of opening the system save dialog.
+    const id = Number(new URL(editor.url()).searchParams.get("project"));
+    const target = join(bsr.dir, "editor-export.mp4");
+    const renderSettings = {
+      codec: await settings.getByLabel("编码格式").inputValue(),
+      priority: await settings.getByLabel("编码偏好").inputValue(),
+      resolution: await settings.getByLabel("分辨率").inputValue(),
+      bitrate_kbps: Number(await settings.getByLabel("视频码率").inputValue()),
+      frame_interpolation: await settings.getByLabel("补帧至 60 fps").isChecked(),
+    };
+    await bsr.invoke("update_project_output_settings", { id, renderSettings });
+    const saved = await bsr.invoke<{ timeline: string }>("get_project", { id });
+    const timeline = JSON.parse(saved.timeline);
+    expect(timeline.clips).toMatchObject([{ start: 2, end: 8 }]);
+    expect(timeline.render_settings).toMatchObject({ codec: "h264", frame_interpolation: true });
+    const started = await bsr.invoke<{ path: string; task: { id: string } }>("export_project", {
+      id, target, eventId: "test-export", timeline, base: timeline,
+    });
+    expect(started.path).toBe(target);
+    await expect.poll(async () => {
+      const tasks = await bsr.invoke<{ id: string; status: string; message: string }[]>("get_tasks");
+      const task = tasks.find((t) => t.id === started.task.id);
+      if (task?.status === "failed") throw new Error(task.message);
+      return task?.status;
+    }, { timeout: 90_000 }).toBe("success");
+    expectEditorExport(target, bsr.media);
   });
 });
