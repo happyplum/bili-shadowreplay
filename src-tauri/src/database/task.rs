@@ -34,6 +34,7 @@ impl TaskRow {
 }
 
 impl Database {
+    #[cfg(test)]
     pub async fn generate_task(
         &self,
         task_type: &str,

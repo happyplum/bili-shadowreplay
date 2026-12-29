@@ -16,9 +16,6 @@ use crate::{
 #[cfg(test)]
 use ffmpeg_utils::ffmpeg_command;
 
-#[cfg(test)]
-mod recording_tests;
-
 /// Generate a random filename in hex
 #[cfg(test)]
 async fn random_filename() -> String {
@@ -271,6 +268,7 @@ fn ensure_output_folder(output_path: &Path) -> Result<&Path, String> {
     Ok(output_folder)
 }
 
+#[cfg(test)]
 /// Concatenate full recordings with stream copy when codecs match, otherwise
 /// re-encode them through the concat filter.
 ///
@@ -283,18 +281,6 @@ pub async fn concat_videos(
     output_path: &Path,
 ) -> Result<(), String> {
     concat_videos_with_demuxer(reporter, videos, output_path, None).await
-}
-
-/// Join full recordings already encoded with `settings`. Matching streams can
-/// be copied; any normalization still uses the same explicit output policy.
-pub async fn concat_encoded_videos(
-    reporter: Option<&impl ProgressReporterTrait>,
-    videos: &[PathBuf],
-    output_path: &Path,
-    settings: &crate::project::RenderSettings,
-) -> Result<(), String> {
-    settings.validate()?;
-    concat_videos_with_demuxer(reporter, videos, output_path, Some(settings)).await
 }
 
 /// Join recordings whose streams differ. The concat demuxer feeds every file
@@ -358,191 +344,7 @@ async fn concat_videos_with_demuxer(
             ffmpeg_utils::StreamMode::Copy,
         )
     };
-    run_concat_demuxer(
-        reporter,
-        videos,
-        output_path,
-        video,
-        audio,
-        !should_encode,
-        Vec::new(),
-    )
-    .await
-}
-
-/// Use an actual source canvas, not independently maximized width and height.
-/// Compare display dimensions so rotation is respected; equal pixel areas keep
-/// the first source's orientation. Matching dimensions need no normalization.
-fn recording_normalization_canvas(inputs: &[ffmpeg_utils::MediaProbe]) -> Option<(u32, u32)> {
-    let first = inputs.first()?.display_dimensions;
-    if inputs.iter().all(|input| input.display_dimensions == first) {
-        return None;
-    }
-    let area = |(width, height): (u32, u32)| u64::from(width) * u64::from(height);
-    let largest = inputs.iter().fold(first, |largest, input| {
-        let dimensions = input.display_dimensions;
-        if area(dimensions) > area(largest) {
-            dimensions
-        } else {
-            largest
-        }
-    });
-    Some(crate::project::RenderResolution::Original.dimensions(largest.0, largest.1))
-}
-
-fn recording_join_span(probe: &ffmpeg_utils::MediaProbe, file: &Path) -> Result<f64, String> {
-    probe
-        .container_duration
-        .filter(|duration| duration.is_finite() && *duration > 0.0)
-        .ok_or_else(|| format!("完整录播片段缺少有效容器时长: {}", file.display()))
-}
-
-/// Whole recordings use the largest source canvas for original resolution.
-/// Without settings, matching sizes use stream copy; explicit settings force
-/// encoding unless every source was already encoded with those settings.
-/// Returns the concat input spans in seconds for the external danmaku clock.
-/// Already encoded overlays do not need these spans and return an empty list.
-pub async fn concat_recordings_with_settings(
-    reporter: Option<&impl ProgressReporterTrait>,
-    videos: &[PathBuf],
-    output_path: &Path,
-    settings: Option<&crate::project::RenderSettings>,
-    already_encoded: bool,
-) -> Result<Vec<f64>, String> {
-    if let Some(settings) = settings {
-        settings.validate()?;
-    }
-    let mut inputs = Vec::with_capacity(videos.len());
-    for video in videos {
-        inputs.push(ffmpeg_utils::probe_media(video).await?);
-    }
-    let largest_canvas = recording_normalization_canvas(&inputs);
-    if largest_canvas.is_none() && (settings.is_none() || already_encoded) {
-        // The concat demuxer places the next file after the entire container,
-        // which can extend past the video stream when there is an audio tail.
-        let spans = if already_encoded {
-            Vec::new()
-        } else {
-            inputs
-                .iter()
-                .zip(videos)
-                .map(|(probe, file)| recording_join_span(probe, file))
-                .collect::<Result<_, _>>()?
-        };
-        match settings {
-            Some(settings) => concat_encoded_videos(reporter, videos, output_path, settings).await,
-            None if already_encoded => concat_videos(reporter, videos, output_path).await,
-            None => concat_copy_videos(reporter, videos, output_path).await,
-        }?;
-        return Ok(spans);
-    }
-    let first = inputs.first().ok_or("No videos to concatenate")?;
-    let defaults = crate::project::RenderSettings::default();
-    let settings = settings.unwrap_or(&defaults);
-    let dimensions = match settings.resolution {
-        crate::project::RenderResolution::Original => largest_canvas
-            .unwrap_or_else(|| hwaccel::output_dimensions_from_probe(first, Some(settings))),
-        _ => hwaccel::output_dimensions_from_probe(first, Some(settings)),
-    };
-    // Each recording may itself change format. Reinitializing its independent
-    // encoder's filters is safe; reinitializing a shared concat graph is not.
-    // Encode video once, but retain lossless audio without encoder pre-roll.
-    // The final join copies video and encodes one continuous AAC stream instead
-    // of inserting each segment's AAC priming/edit list at the joins.
-    // Pin the MOV video time base as source frame rates can differ.
-    let temp = std::sync::Arc::new(
-        tempfile::tempdir_in(ensure_output_folder(output_path)?)
-            .map_err(|e| format!("Failed to create normalization directory: {e}"))?,
-    );
-    let encoder = hwaccel::material_encoder(Some(settings)).await;
-    let mut scale = hwaccel::scale_pad_filter(dimensions.0, dimensions.1, false);
-    if !hwaccel::is_vaapi_encoder(encoder) {
-        scale.push(',');
-        scale.push_str(hwaccel::output_format_filter(encoder));
-    }
-    let video = hwaccel::native_video_options(encoder, Some(&scale), None, Some(settings))?;
-    let audio = ffmpeg_utils::AudioEncodeOptions {
-        encoder: "pcm_f32le".into(),
-        sample_rate: Some(48000),
-        channel_layout: Some("stereo".into()),
-        ..Default::default()
-    };
-    let mut normalized = Vec::with_capacity(videos.len());
-    let mut spans = Vec::new();
-    for (index, (source, probe)) in videos.iter().zip(&inputs).enumerate() {
-        let target = temp.path().join(format!("normalized-{index}.mov"));
-        let mut plan = super::clip::single_input_plan(
-            source,
-            &target,
-            ffmpeg_utils::StreamMode::Video(video.clone()),
-            ffmpeg_utils::StreamMode::Audio(audio.clone()),
-        );
-        // Whole recordings carry video/audio, not automatic subtitle routes.
-        plan.routes.truncate(2);
-        plan.outputs[0]
-            .options
-            .insert("video_track_timescale".into(), "90000".into());
-        if probe.metadata.audio_codec.is_empty() {
-            let mut silence =
-                ffmpeg_utils::MediaInput::generated_audio(ffmpeg_utils::SilenceSource {
-                    sample_rate: 48000,
-                    channel_layout: "stereo".into(),
-                });
-            silence.duration = Some(probe.metadata.duration);
-            plan.inputs.push(silence);
-            plan.filter_graph = Some(ffmpeg_utils::FilterGraphPlan {
-                spec: "[silence]anull[outa]".into(),
-                inputs: vec![ffmpeg_utils::GraphInput {
-                    input: 1,
-                    selector: ffmpeg_utils::StreamSelector::FirstAudio,
-                    label: "silence".into(),
-                    required: true,
-                }],
-                outputs: vec![ffmpeg_utils::GraphOutput {
-                    label: "outa".into(),
-                    kind: ffmpeg_utils::MediaKind::Audio,
-                }],
-            });
-            plan.routes[1].source = ffmpeg_utils::StreamSource::Filter {
-                label: "outa".into(),
-            };
-        }
-        plan.resources
-            .push(ffmpeg_utils::MediaResourceLease::new(temp.clone()));
-        let stage = format!(
-            "统一分辨率 {}×{}：片段 {}/{}",
-            dimensions.0,
-            dimensions.1,
-            index + 1,
-            videos.len()
-        );
-        run_native_media(
-            plan,
-            ProgressMode::stage(stage, ProgressTotal::FirstInput),
-            "Normalize recording",
-            reporter,
-        )
-        .await?;
-        if !already_encoded {
-            // After normalization the MOV, not the input MP4, defines the join.
-            spans.push(recording_join_span(
-                &ffmpeg_utils::probe_media(&target).await?,
-                &target,
-            )?);
-        }
-        normalized.push(target);
-    }
-    run_concat_demuxer(
-        reporter,
-        &normalized,
-        output_path,
-        ffmpeg_utils::StreamMode::Copy,
-        ffmpeg_utils::StreamMode::Audio(ffmpeg_utils::AudioEncodeOptions::default()),
-        false,
-        vec![ffmpeg_utils::MediaResourceLease::new(temp)],
-    )
-    .await?;
-    Ok(spans)
+    run_concat_demuxer(reporter, videos, output_path, video, audio).await
 }
 
 /// Join compatible complete files with the concat demuxer and copy streams.
@@ -562,8 +364,6 @@ pub async fn concat_copy_videos(
         output_path,
         ffmpeg_utils::StreamMode::Copy,
         ffmpeg_utils::StreamMode::Copy,
-        true,
-        Vec::new(),
     )
     .await
 }
@@ -574,8 +374,6 @@ async fn run_concat_demuxer(
     output_path: &Path,
     video: ffmpeg_utils::StreamMode,
     audio: ffmpeg_utils::StreamMode,
-    copy_subtitles: bool,
-    resources: Vec<ffmpeg_utils::MediaResourceLease>,
 ) -> Result<(), String> {
     let output_folder = ensure_output_folder(output_path)?;
     let filelist = Builder::new()
@@ -606,23 +404,9 @@ async fn run_concat_demuxer(
     drop(filelist_writer);
 
     let mut plan = super::clip::single_input_plan(&filelist, output_path, video, audio);
-    plan.resources = resources;
     plan.inputs[0] = ffmpeg_utils::MediaInput::owned_file(filelist);
     plan.inputs[0].format = Some("concat".into());
     plan.inputs[0].options.insert("safe".into(), "0".into());
-    if copy_subtitles {
-        for route in &mut plan.routes {
-            if matches!(
-                &route.source,
-                ffmpeg_utils::StreamSource::Input {
-                    selector: ffmpeg_utils::StreamSelector::AutoSubtitle,
-                    ..
-                }
-            ) {
-                route.mode = ffmpeg_utils::StreamMode::Copy;
-            }
-        }
-    }
     // The worker retains the list until its input context has closed, even
     // when cancellation has already dropped this asynchronous caller.
     super::runner::run_native_media(
@@ -840,43 +624,6 @@ mod transition_filter_tests {
             video_config: None,
             audio: None,
         }
-    }
-
-    #[test]
-    fn recording_canvas_uses_largest_display_area_and_keeps_the_first_tie() {
-        let canvas = super::recording_normalization_canvas;
-        assert_eq!(canvas(&[]), None);
-        assert_eq!(canvas(&[input(640, 360, 30.0)]), None);
-        assert_eq!(
-            canvas(&[input(640, 360, 30.0), input(640, 360, 60.0)]),
-            None
-        );
-        for sizes in [[(320, 180), (640, 360)], [(640, 360), (320, 180)]] {
-            assert_eq!(
-                canvas(&sizes.map(|(w, h)| input(w, h, 30.0))),
-                Some((640, 360))
-            );
-        }
-        // Maximize area, not width and height separately.
-        assert_eq!(
-            canvas(&[input(4000, 500, 30.0), input(1920, 1080, 30.0)]),
-            Some((1920, 1080))
-        );
-        assert_eq!(
-            canvas(&[input(360, 640, 30.0), input(640, 360, 30.0)]),
-            Some((360, 640))
-        );
-        assert_eq!(
-            canvas(&[input(640, 360, 30.0), input(360, 640, 30.0)]),
-            Some((640, 360))
-        );
-        let mut rotated = input(640, 360, 30.0);
-        rotated.display_dimensions = (360, 640);
-        assert_eq!(canvas(&[input(320, 180, 30.0), rotated]), Some((360, 640)));
-        assert_eq!(
-            canvas(&[input(320, 180, 30.0), input(853, 479, 30.0)]),
-            Some((854, 480))
-        );
     }
 
     #[test]

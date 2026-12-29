@@ -27,7 +27,6 @@ fn project_range_cuts_after_picture_grid_with_both_original_clocks() {
     )
     .unwrap();
     assert_eq!(selected.originals, [1, 2]);
-    assert_eq!(selected.first_sample, 60_000);
     let [left, right] = selected.segments.as_slice() else {
         panic!()
     };
@@ -42,24 +41,6 @@ fn project_range_cuts_after_picture_grid_with_both_original_clocks() {
     assert_eq!((left.parts[0].skip, left.parts[0].video_skip), (1.25, 1.25));
     let window = super::super::interpolation::window(true, &clips[0], &left.parts[0]).unwrap();
     assert!(window.start < 1.0 && window.end > 1.75, "{window:?}");
-    let mut music = sound(0.5, 3.0, 3.125, true);
-    music.fade_in = 1.5;
-    music.fade_out = 1.0;
-    music.duck = vec![(0.5, 1.0), (2.0, 0.5), (3.0, 1.0)];
-    let sounds = [music, sound(0.0, 0.1, 0.0, false)];
-    let mut mixed = place_sounds(&sounds, &grid);
-    selected.cut_sounds(&mut mixed);
-    assert_eq!(mixed.len(), 1);
-    assert_eq!(
-        (mixed[0].first, mixed[0].offset, mixed[0].samples),
-        (0, 36_000, 48_000)
-    );
-    assert_eq!(mixed[0].duck, [(0, 0.75), (36_000, 0.5), (84_000, 1.0)]);
-    assert_eq!(mixed[0].seek(), (2.875, 1.0));
-    let filter = sound_filter(&mut mixed, 48_000, &mut Vec::new()).unwrap();
-    assert!(filter.contains(
-        "asetpts=N+36000,afade=t=in:ns=72000,afade=t=out:ss=72000:ns=48000,asetpts=PTS-STARTPTS"
-    ));
 }
 
 #[test]
@@ -116,12 +97,6 @@ async fn project_range_matches_full_source_frames_through_interpolation_and_eof(
                 file_duration: 3.0,
                 volume: 1.0,
             }],
-            overlays: vec![],
-            sounds: vec![],
-            subtitle_ass: None,
-            fonts_directory: None,
-            danmus: vec![],
-            danmu_options: Default::default(),
             render_settings: crate::project::RenderSettings {
                 frame_interpolation: motion,
                 resolution: crate::project::RenderResolution::Original,
@@ -164,15 +139,14 @@ async fn project_range_matches_full_source_frames_through_interpolation_and_eof(
 }
 
 /// Two independent public-entry exports cross the main-track cut. Decode
-/// their files (not the render plan) to check origin, end, layer timing and
-/// the actual mixed waveform against the same interval of a full export.
+/// their files to check the original picture and audio cut points and
+/// compare the waveform with the same interval of a full export.
 #[tokio::test]
-#[ignore = "requires FFmpeg/ffprobe with libx264 and native system fonts"]
-async fn project_range_exports_selected_picture_layers_and_sound() {
+#[ignore = "requires FFmpeg/ffprobe with libx264"]
+async fn project_range_exports_selected_picture_and_original_sound() {
     let dir = tempfile::tempdir().unwrap();
     let red = dir.path().join("red.mp4");
     let blue = dir.path().join("blue.mp4");
-    let music = dir.path().join("music.wav");
     for (path, color, size, rate) in [(&red, "red", "320x180", 25), (&blue, "blue", "160x90", 20)] {
         run_ffmpeg(
             &[
@@ -195,23 +169,6 @@ async fn project_range_exports_selected_picture_layers_and_sound() {
         )
         .await;
     }
-    run_ffmpeg(
-        &[
-            "-f",
-            "lavfi",
-            "-i",
-            "sine=frequency=769:sample_rate=48000:duration=3",
-            "-ac",
-            "2",
-        ],
-        &music,
-    )
-    .await;
-    let ass = "[Script Info]\nScriptType: v4.00+\nPlayResX: 1920\nPlayResY: 1080\n\
-        [V4+ Styles]\nFormat: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\n\
-        Style: Default,Arial,130,&H00FFFFFF,&H00FFFFFF,&H00000000,&H00000000,0,0,0,0,100,100,0,0,1,0,0,5,0,0,0,1\n\
-        [Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n\
-        Dialogue: 0,0:00:01.20,0:00:01.60,Default,,0,0,0,,RANGE\n";
     let full = dir.path().join("full.mp4");
     let first = dir.path().join("first.mp4");
     let second = dir.path().join("second.mp4");
@@ -228,46 +185,11 @@ async fn project_range_exports_selected_picture_layers_and_sound() {
             RenderClip {
                 path: blue.clone(),
                 start: 0.1,
-                duration: 0.6,
+                duration: 1.0,
                 fps: 20.0,
-                ..timed("second", 0.6)
+                ..timed("second", 1.0)
             },
-            RenderClip::blank(0.4),
         ],
-        overlays: vec![RenderOverlay {
-            start: 1.12,
-            end: 1.68,
-            layer: OverlayLayer::Video(VideoLayer {
-                path: red.clone(),
-                source_start: 0.04,
-                playback_rate: None,
-                crop: None,
-                motion: None,
-                duration: 2.0,
-                has_audio: true,
-                x: 240.0,
-                y: 135.0,
-                width: 480.0,
-                rotation: 0.0,
-                volume: 0.35,
-                opacity: 1.0,
-            }),
-        }],
-        sounds: vec![RenderSound {
-            path: music.clone(),
-            start: 0.1,
-            end: 2.0,
-            source_start: 0.075,
-            volume: 0.8,
-            fade_in: 1.3,
-            fade_out: 0.6,
-            seek: true,
-            duck: vec![],
-        }],
-        subtitle_ass: Some(ass.into()),
-        fonts_directory: None,
-        danmus: vec![],
-        danmu_options: Default::default(),
         render_settings: crate::project::RenderSettings {
             codec: crate::project::VideoCodec::H264,
             resolution: crate::project::RenderResolution::Original,
@@ -320,47 +242,15 @@ async fn project_range_exports_selected_picture_layers_and_sound() {
         let samples = mono(output).await;
         let len = ((end - start) * SAMPLE_RATE).round() as usize;
         let base = (start * SAMPLE_RATE).round() as usize;
-        // Ignore the AAC encoder's boundary windows/padding, not mix timing.
+        // Ignore the AAC encoder's boundary windows/padding, not clip timing.
         for i in (2048..len - 2048).step_by(2048) {
             let error = (i..i + 1024)
                 .map(|n| (f64::from(samples[n]) - f64::from(reference[base + n])).powi(2))
                 .sum::<f64>();
             assert!(
                 (error / 1024.0).sqrt() < 140.0,
-                "different mixed audio at sample {i}"
+                "different original audio at sample {i}"
             );
         }
-    }
-    assert!(area_color(&second, 0.4, [20, 10, 24, 24]).await[0] > 180); // overlay
-    assert!(area_color(&second, 0.12, [20, 10, 24, 24]).await[2] > 180); // before overlay
-    assert!(area_color(&second, 0.88, [20, 10, 24, 24])
-        .await
-        .iter()
-        .all(|&x| x < 12)); // tail
-    for (t, expected) in [(0.12, false), (0.4, true), (0.80, false)] {
-        let raw = ffmpeg_command()
-            .args(["-v", "error", "-ss", &t.to_string(), "-i"])
-            .arg(&second)
-            .args([
-                "-frames:v",
-                "1",
-                "-vf",
-                "crop=160:72:80:54",
-                "-pix_fmt",
-                "rgb24",
-                "-f",
-                "rawvideo",
-                "-",
-            ])
-            .output()
-            .await
-            .unwrap();
-        assert!(raw.status.success());
-        let white = raw
-            .stdout
-            .chunks_exact(3)
-            .filter(|px| px.iter().all(|&c| c > 190))
-            .count();
-        assert_eq!(white > 20, expected, "{white} white subtitle pixels at {t}");
     }
 }

@@ -29,7 +29,9 @@ async fn edges(path: &Path) -> Vec<usize> {
     );
     decoded
         .stdout
-        .chunks_exact(512)
+        .as_chunks::<512>()
+        .0
+        .iter()
         .map(|frame| frame[..256].iter().position(|&pixel| pixel > 150).unwrap())
         .collect()
 }
@@ -61,9 +63,8 @@ async fn motion_interpolation_adds_intermediate_positions_without_changing_audio
     };
     let mut project = ProjectRender {
         output: &output,
-        overlays: Vec::new(),
         segment_cache: Some(&cache),
-        ..job(vec![main], 0.0, 0.0)
+        ..job(vec![main])
     };
     project.render_settings.codec = crate::project::VideoCodec::H264;
     let limits = SegmentLimits {
@@ -165,8 +166,7 @@ async fn single_picture_before_a_jump_holds_until_the_cut() {
     });
     let mut project = ProjectRender {
         output: &output,
-        overlays: Vec::new(),
-        ..job(clips.into(), 0.0, 0.0)
+        ..job(clips.into())
     };
     project.render_settings.frame_interpolation = true;
     render_with_encoder(&NoopReporter, &project, SEGMENT_LIMITS, "libx264")
@@ -201,18 +201,13 @@ async fn high_rate_sources_keep_the_legacy_cap_and_selected_frames() {
         .await;
         let mut project = ProjectRender {
             output: &output,
-            overlays: Vec::new(),
-            ..job(
-                vec![RenderClip {
-                    path: source,
-                    start: 0.0,
-                    duration: 0.5,
-                    file_duration: 0.5,
-                    ..clip(false, f64::from(rate))
-                }],
-                0.0,
-                0.0,
-            )
+            ..job(vec![RenderClip {
+                path: source,
+                start: 0.0,
+                duration: 0.5,
+                file_duration: 0.5,
+                ..clip(false, f64::from(rate))
+            }])
         };
         let mut control = Vec::new();
         for enabled in [false, true] {

@@ -20,7 +20,7 @@ const command = (id, group, title, fields = {}) => ({ id, group, title, ...field
 const commands = [
   command("page:设置", "page", "设置", { keywords: ["settings", "preferences"] }),
   command("page:切片", "page", "切片", { keywords: ["clips"] }),
-  command("room:add", "action", "添加直播间", { detail: "直播间", keywords: ["add room"] }),
+  command("account:add", "action", "添加账号", { detail: "账号", keywords: ["add account"] }),
   command("clip:import", "action", "导入视频", { detail: "切片", keywords: ["import video"] }),
   command("setting:cache-path", "setting", "缓存路径", { detail: "存储设置", keywords: ["cache"] }),
   command("setting:output-path", "setting", "切片保存路径", { detail: "存储设置", keywords: ["output"] }),
@@ -33,15 +33,15 @@ const plain = (value) => JSON.parse(JSON.stringify(value));
 
 test("an empty query groups commands, recent ones first and not repeated", async () => {
   const { paletteSections } = await loadModule();
-  const sections = paletteSections(commands, "  ", ["setting:cache-path", "missing", "room:add"]);
+  const sections = paletteSections(commands, "  ", ["setting:cache-path", "missing", "account:add"]);
   assert.deepEqual(
     plain(sections.map((section) => section.label)),
     ["最近使用", "页面", "功能", "设置项"],
   );
-  assert.deepEqual(plain(ids(sections.slice(0, 1))), ["setting:cache-path", "room:add"]);
+  assert.deepEqual(plain(ids(sections.slice(0, 1))), ["setting:cache-path", "account:add"]);
   assert.deepEqual(plain(ids(sections)), [
     "setting:cache-path",
-    "room:add",
+    "account:add",
     "page:设置",
     "page:切片",
     "clip:import",
@@ -52,8 +52,8 @@ test("an empty query groups commands, recent ones first and not repeated", async
 
 test("unavailable commands are left out, including from recent ones", async () => {
   const { paletteSections } = await loadModule();
-  const hidden = [...commands, command("ai:clear", "action", "清空助手对话", { available: () => false })];
-  assert.ok(!ids(paletteSections(hidden, "", ["ai:clear"])).includes("ai:clear"));
+  const hidden = [...commands, command("tasks:clear", "action", "清空任务记录", { available: () => false })];
+  assert.ok(!ids(paletteSections(hidden, "", ["tasks:clear"])).includes("tasks:clear"));
   assert.deepEqual(plain(ids(paletteSections(hidden, "清空"))), []);
 });
 
@@ -80,7 +80,7 @@ test("keywords match case-insensitively", async () => {
 test("characters may be spread out, within limits", async () => {
   const { paletteSections } = await loadModule();
   assert.deepEqual(plain(ids(paletteSections(commands, "切路"))), ["setting:output-path"]);
-  assert.deepEqual(plain(ids(paletteSections(commands, "adrm"))), ["room:add"]);
+  assert.deepEqual(plain(ids(paletteSections(commands, "adnt"))), ["account:add"]);
   const long = [command("long", "action", "a" + "x".repeat(20) + "b")];
   assert.deepEqual(plain(ids(paletteSections(long, "ab"))), []);
 });

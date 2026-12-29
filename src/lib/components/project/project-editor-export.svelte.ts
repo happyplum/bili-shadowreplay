@@ -1,17 +1,10 @@
 import { save } from "@tauri-apps/plugin-dialog";
 import type { TaskRow } from "../../db";
-import { generateEventId, type ExportStarted, type OverlayImage, type RenderResolution, type RenderSettings, type SubtitleStyle } from "../../interface";
-import { get_static_url, invoke, TAURI_ENV } from "../../invoker";
-import {
-  defaultRenderSettings,
-  exportSubtitleFps,
-  frameRateQuery,
-  projectCues,
-  visibleSubtitles,
-} from "../../project-timeline";
+import { generateEventId, type ExportStarted, type RenderResolution, type RenderSettings } from "../../interface";
+import { invoke } from "../../invoker";
+import { defaultRenderSettings } from "../../project-timeline";
 import { announceTask, openTaskCenter, settleTask } from "../../stores/tasks";
 import { createStateRefresh, watchStateChanges } from "../../state-refresh";
-import { buildSubtitleAss } from "../../subtitle-ass";
 import { isActiveTaskStatus } from "../../task-progress";
 import type { ProjectDocument } from "./project-editor-document.svelte";
 
@@ -25,17 +18,6 @@ export interface ProjectExportOptions {
   alert: (message: string) => void;
   confirm: (message: string) => boolean | Promise<boolean>;
   pausePlayer: () => void;
-  /** Apply pending overlay edits as undo steps before an export is written. */
-  settleEdits: () => void;
-  /** Render overlays; null when one failed and was already reported. */
-  renderOverlays: (timeline: ExportDocument["timeline"]) => Promise<OverlayImage[] | null>;
-  getSubtitleStyle: () => SubtitleStyle;
-  getFrameRate: () => number;
-  /** Identity of the timeline whose frame rate is known or being loaded. */
-  getFrameRateKey: () => string;
-  /** Keep a frame rate probed by export for the edits after it. */
-  adoptFrameRate: (fps: number, sourceKey: string) => void;
-  download: (url: string, fileName: string) => void;
 }
 
 /** The export settings dialog, the editor's output resolution and the export
@@ -43,13 +25,12 @@ export interface ProjectExportOptions {
 export class ProjectExport {
   showSettings = $state(false);
   preparing = $state(false);
-  danmu = $state(false);
   settings = $state<RenderSettings>(defaultRenderSettings());
   pendingResolution = $state<RenderResolution | null>(null);
   resolutionSaving: Promise<boolean> | null = null;
   exporting = $state<string | null>(null);
   /** The options the dialog opened with, to persist only what changed. */
-  private base = { danmu: false, renderSettings: defaultRenderSettings() };
+  private base = defaultRenderSettings();
   private stopWatch: (() => void) | null = null;
 
   constructor(private readonly options: ProjectExportOptions) {}
@@ -65,7 +46,6 @@ export class ProjectExport {
       try {
         // Output options are saved separately: timeline saves deliberately keep
         // the backend's current export/upload options.
-        this.options.settleEdits();
         await this.options.doc.saveAll();
         await invoke("update_project_output_settings", {
           id: this.options.doc.projectId,
@@ -94,9 +74,8 @@ export class ProjectExport {
     try {
       await this.options.doc.projectRefresh.run();
       const timeline = this.options.doc.timeline;
-      this.danmu = timeline.danmu;
       this.settings = { ...(timeline.render_settings ?? defaultRenderSettings()) };
-      this.base = { danmu: this.danmu, renderSettings: { ...this.settings } };
+      this.base = { ...this.settings };
       this.showSettings = true;
     } catch (error) {
       this.options.alert("读取导出设置失败：" + error);
@@ -118,7 +97,7 @@ export class ProjectExport {
   }
 
   private encodingChanged() {
-    const before = this.base.renderSettings;
+    const before = this.base;
     return this.settings.codec !== before.codec ||
       this.settings.priority !== before.priority ||
       this.settings.bitrate_kbps !== before.bitrate_kbps ||
@@ -127,40 +106,14 @@ export class ProjectExport {
       this.settings.frame_interpolation_engine !== before.frame_interpolation_engine;
   }
 
-  private async prepareRenderAssets(exported: ExportDocument["timeline"]) {
-    const style = $state.snapshot(this.options.getSubtitleStyle());
-    const overlayImages = await this.options.renderOverlays(exported);
-    if (!overlayImages) return;
-    const exportedSubtitles = visibleSubtitles(exported).length > 0;
-    // On the frames of the render, also when exporting before the editor
-    // learned them.
-    let fps = this.options.getFrameRate();
-    if (exportedSubtitles) {
-      const sourceKey = this.options.getFrameRateKey();
-      try {
-        fps = await invoke<number>("get_project_frame_rate", frameRateQuery(exported));
-        // Kept for the edits after, as when the editor learns it itself.
-        if (!this.options.getFrameRate() && this.options.getFrameRateKey() === sourceKey) {
-          this.options.adoptFrameRate(fps, sourceKey);
-        }
-      } catch (error) {
-        console.warn("Failed to load the project's frame rate:", error);
-      }
-    }
-    const exportedAss = buildSubtitleAss(projectCues(exported, exportSubtitleFps(exported, fps)), style);
-    return { overlays: overlayImages, subtitleAss: exportedSubtitles ? exportedAss : null };
-  }
-
   async exportRangesAsMaterials(eventId: string, ranges: { start: number; end: number }[]) {
     const timeline = this.options.doc.timeline;
-    const assets = await this.prepareRenderAssets(timeline);
-    if (!assets) throw new Error("无法生成叠加画面");
     return invoke<TaskRow>("export_project_materials", {
-      id: this.options.doc.projectId, eventId, timeline, ranges, ...assets,
+      id: this.options.doc.projectId, eventId, timeline, ranges,
     });
   }
 
-  /** Write the timeline to a file the user picks, or download it on the web. */
+  /** Export an MP4 to the selected local file. */
   private async exportProject() {
     const doc = this.options.doc;
     if (this.exporting || !doc.project) return;
@@ -171,39 +124,23 @@ export class ProjectExport {
     }
     // The file takes the title at export start; the task records the title saved then.
     const fileName = `${(doc.title || "切片").replace(/[\\/:*?"<>|]/g, "_")}.mp4`;
-    let target: string | null = null;
-    if (TAURI_ENV) {
-      target = await save({
-        title: "导出切片",
-        defaultPath: fileName,
-        filters: [{ name: "MP4 视频", extensions: ["mp4"] }],
-      });
-      if (!target) return;
-    }
-    // The export renders the saved danmaku setting, and the subtitles below
-    // must include any the backend has added meanwhile.
-    this.options.settleEdits();
+    const target = await save({
+      title: "导出切片",
+      defaultPath: fileName,
+      filters: [{ name: "MP4 视频", extensions: ["mp4"] }],
+    });
+    if (!target) return;
     await doc.saveAll();
     // Only persist after the file picker succeeds. Omitted options are kept
     // atomically by the backend, including changes made while the picker was open.
-    const danmuPatch = this.danmu !== this.base.danmu ? this.danmu : null;
-    // Persist the complete encoding choice as one option.
-    const renderSettings = this.encodingChanged()
-      ? $state.snapshot(this.settings) as RenderSettings
-      : null;
-    if (danmuPatch !== null || renderSettings !== null) {
+    if (this.encodingChanged()) {
       await invoke("update_project_output_settings", {
-        id: doc.projectId, danmu: danmuPatch, renderSettings,
+        id: doc.projectId, renderSettings: $state.snapshot(this.settings),
       });
-      this.base = { danmu: this.danmu, renderSettings: { ...this.settings } };
+      this.base = { ...this.settings };
     }
     await doc.projectRefresh.run();
     this.showSettings = false;
-    // Texts and stickers are burned as drawn here, from the timeline exported.
-    const exported = doc.timeline;
-    const exportedBase = doc.baseSnapshot;
-    const assets = await this.prepareRenderAssets(exported);
-    if (!assets) return;
     const eventId = generateEventId();
     this.exporting = eventId;
     try {
@@ -215,10 +152,9 @@ export class ProjectExport {
       const started = await invoke<ExportStarted>("export_project", {
         eventId,
         id: doc.projectId,
-        timeline: exported,
-        ...assets,
+        timeline: doc.timeline,
         target,
-        base: exportedBase,
+        base: doc.baseSnapshot,
       });
       if (this.exporting !== eventId) return;
       openTaskCenter(eventId);
@@ -232,7 +168,7 @@ export class ProjectExport {
         this.exporting = null;
         this.stopWatch?.();
         this.stopWatch = null;
-        if (task?.status === "success") await this.exportFinished(started, fileName);
+        if (task?.status === "success") await this.exportFinished(started);
         else if (task?.status === "failed") this.options.alert(task.message || "导出失败");
       });
       this.stopWatch = watchStateChanges(refresh, ["tasks-changed"], 5000);
@@ -244,12 +180,7 @@ export class ProjectExport {
     }
   }
 
-  private async exportFinished(started: ExportStarted, fileName: string) {
-    if (started.download) {
-      const url = await get_static_url("cache", started.download);
-      this.options.download(url, fileName);
-      return;
-    }
+  private async exportFinished(started: ExportStarted) {
     // Tauri's dialog plugin makes confirm() asynchronous.
     if (await this.options.confirm(`导出完成：${started.path}\n\n是否在文件夹中显示？`)) {
       void invoke("show_in_folder", { path: started.path });

@@ -1,6 +1,6 @@
 <script lang="ts">
   import { CircleCheck, FolderOpen, ImagePlus, LoaderCircle, Send, X } from "lucide-svelte";
-  import { invoke, TAURI_ENV } from "../invoker";
+  import { invoke } from "../invoker";
   import { formatSize } from "../size-format";
 
   let { show = $bindable(false) }: { show?: boolean } = $props();
@@ -287,15 +287,13 @@
 
           <p class="ui-hint">
             提交时会自动附带最近的运行日志（已隐去账号凭据），便于排查问题。
-            {#if TAURI_ENV}
-              <button
-                type="button"
-                class="inline-flex items-center gap-1 text-accent-fg hover:underline"
-                onclick={() => invoke("open_log_folder")}
-              >
-                <FolderOpen class="h-3 w-3" />查看日志
-              </button>
-            {/if}
+            <button
+              type="button"
+              class="inline-flex items-center gap-1 text-accent-fg hover:underline"
+              onclick={() => invoke("open_log_folder")}
+            >
+              <FolderOpen class="h-3 w-3" />查看日志
+            </button>
           </p>
 
           {#if error}

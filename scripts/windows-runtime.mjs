@@ -24,8 +24,7 @@ const run = (program, args, env) => execFileSync(program, args, {
 
 function visualStudioEnvironment(env) {
   const vswhere = path.join(env["PROGRAMFILES(X86)"] || "C:\\Program Files (x86)", "Microsoft Visual Studio/Installer/vswhere.exe");
-  // Preserve a deliberately selected developer toolchain (e.g. CUDA's
-  // supported VS version) instead of switching it to the newest installation.
+  // Keep a developer's explicitly selected Visual Studio toolchain.
   let installation = env.VSINSTALLDIR;
   if (!installation || !fs.existsSync(path.join(installation, "Common7/Tools/VsDevCmd.bat"))) {
     if (!fs.existsSync(vswhere)) throw new Error("Install Visual Studio 2022 or Build Tools with Desktop development with C++ (MSVC, Windows SDK and CMake tools).");

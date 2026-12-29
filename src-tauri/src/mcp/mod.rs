@@ -1,23 +1,23 @@
-//! Optional local MCP service, independent of the desktop/web API servers.
+//! Optional MCP service on the desktop app's loopback interface.
 
-/// The state command handlers take: Tauri's managed state in the desktop
-/// app, the state itself in headless builds.
+/// Tests use an isolated State, desktop commands use Tauri's managed state.
 macro_rules! command_state {
     ($state:expr) => {{
-        #[cfg(feature = "gui")]
-        let command_state = {
+        #[cfg(not(test))]
+        {
             use tauri::Manager;
             $state.app_handle.state::<$crate::state::State>()
-        };
-        #[cfg(feature = "headless")]
-        let command_state = $state.clone();
-        command_state
+        }
+        #[cfg(test)]
+        {
+            $state.clone()
+        }
     }};
 }
 
-pub(crate) mod jobs;
+mod jobs;
 mod protocol;
-pub(crate) mod tools;
+mod tools;
 mod workflow;
 
 use std::sync::{atomic::AtomicBool, Arc};
@@ -275,7 +275,7 @@ struct BsrBackend(State);
 
 impl Backend for BsrBackend {
     fn definitions(&self) -> Vec<Value> {
-        tools::definitions(tools::readonly(&self.0))
+        tools::definitions()
     }
 
     fn call<'a>(&'a self, name: &'a str, arguments: Value) -> BoxFuture<'a, Result<Value, String>> {
@@ -587,12 +587,8 @@ mod mcp_server_runtime_tests {
     impl ConfigurationFixture {
         fn new() -> Self {
             let directory = tempfile::tempdir().unwrap();
-            let config = Config::load(
-                &directory.path().join("config.toml"),
-                directory.path(),
-                directory.path(),
-            )
-            .unwrap();
+            let config =
+                Config::load(&directory.path().join("config.toml"), directory.path()).unwrap();
             Self {
                 server: McpServer::default(),
                 config: Arc::new(RwLock::new(config)),
@@ -626,7 +622,6 @@ mod mcp_server_runtime_tests {
         fn persisted(&self) -> Config {
             Config::load(
                 &self.directory.path().join("config.toml"),
-                self.directory.path(),
                 self.directory.path(),
             )
             .unwrap()
@@ -748,8 +743,15 @@ mod mcp_server_runtime_tests {
         }
 
         let new_port = available_port().await;
-        fixture.config.write().await.config_path =
-            fixture.directory.path().to_string_lossy().into_owned();
+        // Reading a missing configuration is valid. A missing parent fails
+        // the subsequent temporary-file write on every supported platform.
+        fixture.config.write().await.config_path = fixture
+            .directory
+            .path()
+            .join("missing-parent")
+            .join("config.toml")
+            .to_string_lossy()
+            .into_owned();
         let error = fixture.configure(true, Some(new_port)).await.err().unwrap();
         assert!(error.contains("Failed to save config"), "{error}");
         let status = fixture.status().await;

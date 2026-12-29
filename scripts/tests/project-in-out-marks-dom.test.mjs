@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync } from "node:fs";
 import { readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -13,10 +13,9 @@ import { register } from "node:module";
 register("./ts-resolve-hook.mjs", import.meta.url);
 
 // Svelte's client runtime reads `window` when it loads, so the DOM goes up
-// before anything Svelte is imported (the pattern of ai-message-render.test).
+// before importing any Svelte components.
 const dom = new JSDOM('<div id="toolbar"></div><div id="track"></div>', { pretendToBeVisual: true, url: "http://localhost/" });
-// Run as the desktop shell does: the Tauri bridge present, so the event
-// client takes its local path instead of opening a socket to a server.
+// The desktop Tauri bridge, including local task events.
 dom.window.__TAURI_INTERNALS__ = {
   transformCallback: () => 1,
   invoke: async (name) => name === "get_tasks" ? [{ id: "t1", status: "pending" }, { id: "q", status: "pending" }] : 1,
@@ -65,7 +64,6 @@ test("the one in point and out point land on the timeline as marks and export as
   const duration = 60;
   const state = proxy({ time: 0, inPoint: null, outPoint: null });
   const submitted = [];
-  const noAudio = new Map();
   const timeline = { ...JSON.parse(JSON.stringify(emptyTimeline())), clips: [{ id: "c1", material_id: 1, start: 0, end: duration }] };
   const materials = new Map([[1, { id: 1, name: "A", coverUrl: "", url: "", file: "a.mp4", duration }]]);
   let toolbar, track;
@@ -87,15 +85,14 @@ test("the one in point and out point land on the timeline as marks and export as
     track = mount(Track, {
       target: window.document.getElementById("track"),
       props: {
-        timeline, materials, peaks: noAudio, audioFiles: noAudio, audioPeaks: noAudio, frameRate: 30,
+        timeline, materials, peaks: new Map(), frameRate: 30, previewRange: null,
         get time() { return state.time; },
         zoom: 1,
         get inPoint() { return state.inPoint; },
         get outPoint() { return state.outPoint; },
-        selectedClipId: null, selectedSubtitleId: null, selectedOverlayId: null, selectedAudioId: null, stickerUrls: noAudio,
+        selectedClipIds: [],
         onSeek: (time) => (state.time = time),
-        onPreview() {}, onCommit() {}, onSelectClip() {}, onSelectSubtitle() {}, onSelectOverlay() {}, onSelectAudio() {},
-        onDropMaterial() {}, onDropOverlay() {}, onLiftClip() {}, onDropAudio() {}, onZoom() {},
+        onGesture() {}, onCommit() {}, onSelectClips() {}, onDropMaterial() {}, onZoom() {},
       },
     });
     flushSync();
@@ -169,7 +166,7 @@ test("the one in point and out point land on the timeline as marks and export as
   }
 });
 
-test("quick cut submits the one window without rendering, and steps aside when the window has overlays", async () => {
+test("quick cut submits the marked window and steps aside when the window spans clips", async () => {
   const window = dom.window;
   const { mount, flushSync, unmount } = await import(new URL("./index-client.js", import.meta.resolve("svelte")));
   const { proxy } = await import("svelte/internal/client");
@@ -196,7 +193,6 @@ test("quick cut submits the one window without rendering, and steps aside when t
   });
   try {
     flushSync();
-    const doc = window.document;
     const byText = (label) => [...host.querySelectorAll("button")].find((b) => b.textContent.includes(label));
     const quick = () => byText("快速切片");
     const exportBtn = () => byText("导出为素材");
@@ -210,11 +206,11 @@ test("quick cut submits the one window without rendering, and steps aside when t
     assert.equal(quick().disabled, false);
     assert.equal(exportBtn().disabled, false);
     assert.match(quick().className, /export-material/);
-    // An overlay on the window blocks only the quick cut, and says why.
-    state.blocked = "该区间包含叠加的画面、文字或贴纸，请用「导出为素材」";
+    // A window spanning clips can be rendered, but cannot be stream-copied.
+    state.blocked = "该区间跨越了多个片段，无法无重编码拼接，请用「导出为素材」";
     flushSync();
     assert.equal(quick().disabled, true);
-    assert.match(quick().title, /叠加/);
+    assert.match(quick().title, /多个片段/);
     assert.equal(exportBtn().disabled, false);
     state.blocked = null;
     flushSync();

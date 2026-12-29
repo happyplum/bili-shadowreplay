@@ -1,6 +1,5 @@
 import { get, writable } from "svelte/store";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { TAURI_ENV } from "../web-endpoint";
 
 // Light / dark theme of the main window. Preview windows are always dark and
 // do not read this.
@@ -39,10 +38,8 @@ export function initTheme() {
     apply();
     // The native appearance drives `prefers-color-scheme`, scrollbars and
     // form popups; null lets the window follow the system again.
-    if (TAURI_ENV) {
-      void getCurrentWindow()
-        .setTheme(preference === "system" ? null : preference)
-        .catch((error) => console.error("设置窗口主题失败", error));
-    }
+    void getCurrentWindow()
+      .setTheme(preference === "system" ? null : preference)
+      .catch((error) => console.error("设置窗口主题失败", error));
   });
 }

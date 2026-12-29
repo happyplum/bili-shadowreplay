@@ -158,15 +158,14 @@ pub enum ProgressMode {
     /// Execute without sending reporter updates.
     #[default]
     None,
-    /// Report [`StageProgress`] under a user-facing stage name such as "压制弹幕".
+    /// Report [`StageProgress`] under a user-facing stage name such as "导出切片".
     Stage { name: String, total: ProgressTotal },
 }
 
 /// Where a stage's total media duration comes from.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum ProgressTotal {
-    /// The first input's duration: single-video jobs, and overlays whose extra
-    /// inputs are still images.
+    /// Use the first input's duration for single-video jobs.
     FirstInput,
     /// The sum of all input durations, as in hard-cut concatenation.
     AllInputs,

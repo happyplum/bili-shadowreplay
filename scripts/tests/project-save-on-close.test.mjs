@@ -25,20 +25,12 @@ function fixture({ realTimeline = false } = {}) {
   documentFixture.control.set_title = async () => {};
   doc = new documentFixture.ProjectDocument({
     getProjectId: () => 1,
-    isPreview: () => false,
     confirm: (message) => doc.confirm(message),
     alert: (message) => alerts.push(message),
     getFrameRate: () => (realTimeline ? 30 : 0),
     requestFrameRate: () => {},
     loadMaterialData: () => {},
-    hasTextDraft: () =>
-      doc.editingOverlayId !== null &&
-      (doc.stage?.editedText() ?? doc.editContent) !== doc.editContent,
-    onRemoteReplaced: () => {
-      doc.editingOverlayId = null;
-      doc.selection = null;
-    },
-    finishOverlayEditing: () => {},
+    onRemoteReplaced: () => { doc.selectedClipIds = []; },
     getResolutionSaving: () => doc.resolutionSaving,
   });
   // Fixture-only controls and the starting editor state live on the document
@@ -47,14 +39,11 @@ function fixture({ realTimeline = false } = {}) {
     invoke: null,
     confirm: async () => true,
     resolutionSaving: null,
-    editingOverlayId: null,
-    stage: null,
-    editContent: "",
-    selection: null,
+    selectedClipIds: [],
   });
   doc.project = { title: "old" };
   doc.timeline = timelineApi.emptyTimeline();
-  doc.syncedTimeline = "{}";
+  doc.syncedTimeline = JSON.stringify(doc.timeline);
   doc.saveState = "pending";
   doc.title = "new";
   doc.titleBase = "old";
@@ -69,65 +58,10 @@ function fixture({ realTimeline = false } = {}) {
   }
   return { doc, requestClose, alerts };
 }
-test("web unload only warns for unsaved edits or in-flight writes", async () => {
-  function warns(doc) {
-    const event = { preventDefault() { this.prevented = true; } };
-    doc.handleBeforeUnload(event);
-    return Boolean(event.prevented && event.returnValue);
-  }
-  function savedFixture() {
-    const f = fixture();
-    Object.assign(f.doc, { title: "old", saveState: "saved" });
-    return f;
-  }
-  assert.equal(warns(savedFixture().doc), false);
-
-  let f = savedFixture();
-  f.doc.title = "draft";
-  assert.equal(warns(f.doc), true);
-
-  f = savedFixture();
-  f.doc.commit({ ...f.doc.timeline, danmu: true });
-  assert.equal(f.doc.saveState, "pending");
-  assert.equal(warns(f.doc), true);
-
-  f = savedFixture();
-  f.doc.commit({ ...f.doc.timeline, danmu: true });
-  f.doc.invoke = () => new Promise(() => {});
-  void f.doc.flushSave();
-  await Promise.resolve();
-  assert.equal(warns(f.doc), true, "in-flight timeline write");
-
-  f = savedFixture();
-  f.doc.title = "new";
-  f.doc.invoke = () => new Promise(() => {});
-  void f.doc.saveInfo();
-  await Promise.resolve();
-  assert.equal(warns(f.doc), true, "in-flight title write");
-
-  f = savedFixture();
-  f.doc.saveState = "error";
-  assert.equal(warns(f.doc), true);
-
-  f = savedFixture();
-  f.doc.resolutionSaving = Promise.resolve();
-  assert.equal(warns(f.doc), true);
-
-  f = savedFixture();
-  f.doc.timelineGesture(true);
-  assert.equal(warns(f.doc), true);
-
-  f = savedFixture();
-  f.doc.editingOverlayId = "text";
-  f.doc.stage = { editedText: () => "composing" };
-  f.doc.editContent = "old";
-  assert.equal(warns(f.doc), true);
-});
 
 const view = await readFile(new URL("../../src/lib/components/project/ProjectTimeline.svelte", import.meta.url), "utf8");
 const viewScript = ts.createSourceFile("ProjectTimeline.ts", view.match(/<script lang="ts">([\s\S]*?)<\/script>/)[1], ts.ScriptTarget.Latest, true);
-const gestures = ["trackEditGesture", "startSelectionDrag", "startClipDrag", "moveClipDrag", "trimSource",
-  "endClipDrag", "startOverlayDrag", "endOverlayDrag", "startSubtitleDrag", "endSubtitleDrag", "selected"];
+const gestures = ["trackEditGesture", "startClipDrag", "moveClipDrag", "trimSource", "trimmed", "endClipDrag", "insertionIndex"];
 const gestureCode = ts.transpileModule(viewScript.statements
   .filter((node) => ts.isFunctionDeclaration(node) && gestures.includes(node.name?.text))
   .map((node) => node.getText(viewScript)).join("\n"), { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
@@ -138,7 +72,6 @@ function gestureFixture() {
     { id: "b", material_id: 2, start: 0, end: 5 }] };
   const remote = doc.trimClip(base, "a", "end", 8, 10, 30);
   const listeners = new Map();
-  const emptySelection = () => ({ clips: [], subtitles: [], audio: [], overlays: [] });
   const noop = () => {};
   Object.assign(doc, {
     timeline: base, syncedTimeline: JSON.stringify(base), saveState: "saved", title: "old",
@@ -146,13 +79,12 @@ function gestureFixture() {
       addEventListener: (type, handler) => listeners.set(type, handler),
       removeEventListener: (type) => listeners.delete(type),
     },
-    drag: null, cancelEdit: null, emptySelection, selection: emptySelection(), selectionCount: 0,
+    drag: null, cancelEdit: null, snapTime: null, DRAG_THRESHOLD_PX: 4,
     placed: doc.placeClips(base), cleanupSelectionGesture: noop, materials: new Map(),
     EDGE_PX: 8, pxPerSecond: 10, timeAt: (x) => x / 10, time: 0, snap: (t) => t, clipEdges: () => [],
-    onSelectClip: noop, onSelectSubtitle: noop, onSelectOverlay: noop, onSelectAudio: noop, onSeek: noop,
-    moveOverlayDrag: noop, moveSubtitleDrag: noop, onGesture: doc.timelineGesture.bind(doc),
+    onSelectClips: (ids) => { doc.selectedClipIds = ids; }, onSeek: noop,
+    onGesture: doc.timelineGesture.bind(doc),
     onCommit: doc.commitGesture.bind(doc),
-    onPreview: (next) => doc.timeline = next,
   });
   doc.invoke = async () => ({ title: "old", timeline: JSON.stringify(remote) });
   vm.runInContext(gestureCode, vm.createContext(doc));
@@ -178,26 +110,19 @@ test("a trim holds the original base through pointer-up and then reports the com
   assert.equal(doc.saveState, "error");
 });
 
-for (const kind of ["reorder", "group", "overlay", "audio", "subtitle", "clamped trim"]) {
+for (const kind of ["reorder", "group", "teardown", "clamped trim"]) {
   test(`${kind} holds refresh without a preview and releases cleanly on cancel or no change`, async () => {
     const { doc, pointer, send, listeners } = gestureFixture();
-    if (kind === "group") {
-      doc.selection.clips = ["a", "b"];
-      doc.selectionCount = 2;
-    }
-    if (kind === "overlay" || kind === "audio") {
-      doc.startOverlayDrag(pointer(50), { item: { id: "x", kind: "text" }, start: 0, end: 3 }, kind);
-    } else if (kind === "subtitle") {
-      doc.startSubtitleDrag(pointer(50), { subtitle: { id: "s" }, start: 0, end: 2 });
-    } else doc.startClipDrag(pointer(kind === "clamped trim" ? 99 : 50), doc.placed[0]);
+    if (kind === "group") doc.selectedClipIds = ["a", "b"];
+    doc.startClipDrag(pointer(kind === "clamped trim" ? 99 : 50), doc.placed[0]);
     assert.equal(doc.hasTimelineDraft(), true);
     const refresh = doc.refreshProject();
     if (kind === "clamped trim") {
       doc.materials.set(1, { duration: 10 });
       send("pointermove", 110);
     }
-    if (kind === "audio") doc.cancelEdit(); // teardown
-    else await send(kind === "group" || kind === "overlay" ? "pointercancel" : "pointerup");
+    if (kind === "teardown") doc.cancelEdit();
+    else await send(kind === "group" ? "pointercancel" : "pointerup");
     await refresh;
     assert.equal(listeners.size, 0);
     assert.equal(doc.hasTimelineDraft(), false);
@@ -207,24 +132,20 @@ for (const kind of ["reorder", "group", "overlay", "audio", "subtitle", "clamped
 
 test("a read racing pointer-down retries after cancellation without saving the live preview", async () => {
   const { doc, base, pointer, send } = gestureFixture();
-  base.subtitles = [{ id: "s", clip_id: "a", start: 1, end: 2, text: "caption" }];
-  doc.syncedTimeline = JSON.stringify(base);
   const read = Promise.withResolvers();
   let retry;
   doc.projectRefresh.schedule = () => { retry = doc.refreshProject(); };
   doc.invoke = () => read.promise;
   const initial = doc.refreshProject();
-  doc.startSubtitleDrag(pointer(50), doc.visibleSubtitles(base)[0]);
-  doc.drag.moved = true;
-  doc.onPreview(doc.moveSubtitle(base, "s", 4, 5));
+  doc.startClipDrag(pointer(99), doc.placed[0]);
+  send("pointermove", 69);
   read.resolve({ title: "old", timeline: JSON.stringify(doc.trimClip(base, "a", "end", 8, 10, 30)) });
   await initial;
   assert.ok(retry);
-  assert.equal(doc.timeline.subtitles[0].start, 4);
+  assert.equal(doc.timeline, base);
   assert.equal(doc.syncedTimeline, JSON.stringify(base));
   await send("pointercancel");
   await retry;
-  assert.equal(doc.timeline.subtitles[0].start, 1);
   assert.equal(doc.timeline.clips[0].end, 8);
   assert.equal(doc.hasTimelineDraft(), false);
 });
@@ -233,7 +154,7 @@ test("a clean window adopts a trim without writing it back; conflicts leave the 
   const { doc } = fixture({ realTimeline: true });
   const base = { ...doc.emptyTimeline(), clips: [{ id: "a", material_id: 1, start: 0, end: 10 }] };
   const remote = { ...base, clips: [{ ...base.clips[0], end: 8.01 }] };
-  doc.timeline = { ...base, subtitle_style: { fontName: "room default" } };
+  doc.timeline = base;
   doc.syncedTimeline = JSON.stringify(base);
   doc.undoStack = doc.redoStack = [base];
   doc.saveState = "saved";
@@ -315,7 +236,7 @@ test("closing shares an in-flight timeline write and waits for edits made during
   const initial = doc.timeline;
   const autosave = doc.flushSave();
   const close = requestClose();
-  doc.timeline = timelineApi.parseTimeline(JSON.stringify({ clips: [{ id: "new clip" }] }));
+  doc.timeline = { ...initial, clips: [{ id: "new", material_id: 1, start: 0, end: 8 }] };
   doc.saveState = "pending";
   first.resolve();
   assert.equal(await close, true);

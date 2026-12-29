@@ -3,7 +3,6 @@ import { readFile } from "node:fs/promises";
 import test from "node:test";
 import vm from "node:vm";
 import ts from "typescript";
-import { recordingStorage } from "./recording-storage-fixture.mjs";
 
 const read = (path) => readFile(new URL(`../../${path}`, import.meta.url), "utf8");
 const source = await read("src/lib/components/DeleteConfirmActions.svelte");
@@ -81,27 +80,6 @@ test("failure remains visible, releases busy state and allows retry", async () =
   assert.equal(f.get("busy"), false);
 });
 
-test("audio deletion waits for the desktop confirmation and respects cancellation", async () => {
-  const code = scriptCode(await read("src/lib/components/project/AudioPanel.svelte"), ["remove"]);
-  for (const accepted of [false, true]) {
-    const answer = deferred();
-    const opened = deferred();
-    const calls = [];
-    const context = vm.createContext({
-      invoke: async (name) => { calls.push(name); return []; },
-      confirm: () => { opened.resolve(); return answer.promise; },
-      playingId: 1, player: { pause: () => calls.push("pause") },
-    });
-    vm.runInContext(code, context);
-    const done = context.remove({ id: 1, name: "music" });
-    await opened.promise;
-    assert.deepEqual(calls, ["get_audio_usage"]);
-    answer.resolve(accepted);
-    await done;
-    assert.deepEqual(calls, accepted ? ["get_audio_usage", "pause", "delete_audio_file"] : ["get_audio_usage"]);
-  }
-});
-
 test("removal reports its own action label and Error message", async () => {
   const f = fixture(() => Promise.resolve(), { confirmLabel: "移除" });
   // Create the Error in the component's realm, as a real frontend callback would.
@@ -146,131 +124,6 @@ test("each page wires its own targets into the shared confirmation dialog", asyn
     assert.ok(block.includes(`onconfirm={${handler}}`), `${page} awaits ${handler}`);
     assert.ok(block.includes("oncancel="), `${page} closes its dialog`);
   }
-});
-
-test("all destructive confirmation modals await their action through the shared component", async () => {
-  assert.match(await read("src/page/Room.svelte"), /<DeleteConfirmActions[\s\S]*?onconfirm=/);
-  assert.match(await read("src/lib/components/ArchiveList.svelte"), /<DeleteConfirmActions[\s\S]*?onconfirm=/);
-  const room = await read("src/page/Room.svelte");
-  assert.match(room, /bind:busy=\{deletingRoom\}/);
-  assert.match(room, /if \(deleteModal\) \{\s*if \(deletingRoom\) return;/);
-});
-
-async function archiveKeyboardFixture() {
-  const context = vm.createContext({
-    showDeleteConfirm: true, archiveToDelete: { live_id: "live" }, deleting: false,
-    pageVisible: () => true,
-  });
-  vm.runInContext(scriptCode(await read("src/lib/components/ArchiveList.svelte"), ["cancelDelete", "handleDeleteKeydown"]), context);
-  return context;
-}
-
-function escapeKey(changes = {}) {
-  return {
-    key: "Escape", defaultPrevented: false, isComposing: false,
-    prevented: 0, stopped: 0,
-    preventDefault() { this.prevented++; },
-    stopImmediatePropagation() { this.stopped++; },
-    ...changes,
-  };
-}
-
-test("a hidden archive confirmation preserves Escape for the active page and works again when revisited", async () => {
-  const f = await archiveKeyboardFixture();
-  f.pageVisible = () => false;
-  const hidden = escapeKey();
-  f.handleDeleteKeydown(hidden);
-  assert.equal(f.showDeleteConfirm, true);
-  assert.equal(f.archiveToDelete.live_id, "live");
-  assert.equal(hidden.prevented, 0);
-  assert.equal(hidden.stopped, 0);
-  f.pageVisible = () => true;
-  const visible = escapeKey();
-  f.handleDeleteKeydown(visible);
-  assert.equal(f.showDeleteConfirm, false);
-  assert.equal(f.archiveToDelete, null);
-  assert.equal(visible.prevented, 1);
-  assert.equal(visible.stopped, 1);
-});
-
-test("visible archive confirmation protects pending deletions and ignores composed or handled keys", async () => {
-  const f = await archiveKeyboardFixture();
-  for (const changes of [{ key: "Enter" }, { isComposing: true }, { defaultPrevented: true }]) {
-    const event = escapeKey(changes);
-    f.handleDeleteKeydown(event);
-    assert.equal(f.showDeleteConfirm, true);
-    assert.equal(event.prevented, 0);
-    assert.equal(event.stopped, 0);
-  }
-  f.deleting = true;
-  const busy = escapeKey();
-  f.handleDeleteKeydown(busy);
-  assert.equal(f.showDeleteConfirm, true);
-  assert.equal(busy.prevented, 1);
-  assert.equal(busy.stopped, 1);
-  f.showDeleteConfirm = false;
-  const closed = escapeKey();
-  f.handleDeleteKeydown(closed);
-  assert.equal(closed.prevented, 0);
-  assert.equal(closed.stopped, 0);
-});
-
-test("archive batch survives list refreshes and retries only unfinished deletions", async () => {
-  const text = await read("src/lib/components/ArchiveList.svelte");
-  const records = ["one", "two", "three"].map((live_id) => ({ live_id, room_id: "room", platform: "bilibili" }));
-  const calls = [];
-  let fail = true;
-  const refresh = deferred();
-  const context = vm.createContext({
-    ...recordingStorage,
-    selectedArchives: new Set(records.map((record) => record.live_id)),
-    archives: records,
-    showDeleteConfirm: true,
-    archiveToDelete: null,
-    invoke: async (command, args) => {
-      assert.equal(command, "delete_archive");
-      calls.push(args.liveId);
-      if (args.liveId === "two" && fail) throw new Error("busy");
-      // A deletion event replaces the list while the request is awaited.
-      context.archives = context.archives.filter((record) => record.live_id !== args.liveId);
-    },
-    onrefresh: () => refresh.promise,
-  });
-  vm.runInContext(scriptCode(text, ["deleteSelectedArchives"]), context);
-  await assert.rejects(context.deleteSelectedArchives(), /busy/);
-  assert.deepEqual([...context.selectedArchives], ["two", "three"]);
-  assert.equal(context.showDeleteConfirm, true);
-  fail = false;
-  const retry = context.deleteSelectedArchives();
-  await new Promise((resolve) => setImmediate(resolve));
-  assert.deepEqual(calls, ["one", "two", "two", "three"]);
-  assert.equal(context.showDeleteConfirm, true, "keep the modal until list refresh completes");
-  refresh.resolve();
-  await retry;
-  assert.equal(context.showDeleteConfirm, false);
-  assert.equal(context.selectedArchives.size, 0);
-});
-
-test("archive batch uses its initial targets even if a refresh replaces the entire visible page", async () => {
-  const text = await read("src/lib/components/ArchiveList.svelte");
-  const records = ["one", "two", "three"].map((live_id) => ({ live_id, room_id: "room", platform: "bilibili" }));
-  const calls = [];
-  const context = vm.createContext({
-    ...recordingStorage,
-    selectedArchives: new Set(records.map((record) => record.live_id)),
-    archives: records,
-    showDeleteConfirm: true,
-    archiveToDelete: null,
-    invoke: async (_command, args) => {
-      calls.push(args.liveId);
-      context.archives = [];
-    },
-    onrefresh: async () => {},
-  });
-  vm.runInContext(scriptCode(text, ["deleteSelectedArchives"]), context);
-  await context.deleteSelectedArchives();
-  assert.deepEqual(calls, ["one", "two", "three"]);
-  assert.equal(context.showDeleteConfirm, false);
 });
 
 async function materialDeletion(invoke) {

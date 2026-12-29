@@ -29,11 +29,6 @@ pub struct ShapeStyle {
 }
 
 impl Element {
-    /// Also used by timeline validation before accepting editor-supplied PNGs.
-    pub fn validate_shape(&self) -> Result<()> {
-        self.shape_paint().map(|_| ())
-    }
-
     pub(super) fn shape_paint(&self) -> Result<(ShapeKind, Color, f32)> {
         let Layer::Sticker {
             src,
@@ -86,8 +81,7 @@ mod tests {
                 .unwrap()
                 .extend(patch.as_object().unwrap().clone());
             if let Ok(element) = serde_json::from_value::<Element>(raw) {
-                assert!(element.validate_shape().is_err(), "{patch}");
-                assert!(element.render_overlay(|_| panic!("asset lookup")).is_err());
+                assert!(draw_element(&element).is_err(), "{patch}");
             }
         }
     }

@@ -4,7 +4,7 @@ import { svelte } from "@sveltejs/vite-plugin-svelte";
 import { JSDOM } from "jsdom";
 import { build } from "vite";
 
-// Mount the real pickers, substituting only the installed fonts and canvas probe.
+// Mount the real cover picker, substituting only the installed fonts and canvas probe.
 const entry = "virtual:font-pickers";
 const bundle = await build({
   configFile: false, publicDir: false, logLevel: "silent",
@@ -19,9 +19,8 @@ const bundle = await build({
       if (id === "\0./render") return 'export const fontAvailable = name => name !== "Missing";';
       if (id === `\0${entry}`) return `
         import { mount, unmount, tick } from "svelte";
-        import Subtitle from "/src/lib/components/SubtitleFontSelect.svelte";
         import Cover from "/src/lib/components/cover/CoverFontSelect.svelte";
-        const view = mount({ Cover, Subtitle }[window.picker], { target: document.body, props: window.props });
+        const view = mount(Cover, { target: document.body, props: window.props });
         window.tick = tick;
         window.cleanup = () => unmount(view);
       `;
@@ -30,11 +29,10 @@ const bundle = await build({
   build: { write: false, rollupOptions: { input: entry, output: { format: "iife" } } },
 });
 
-async function render(t, picker, props) {
+async function render(t, props) {
   const { window } = new JSDOM("", { runScripts: "outside-only" });
   const { document } = window;
   const loads = [], choices = [], scrolls = [];
-  window.picker = picker;
   window.props = { ...props, onSelect: family => choices.push(family) };
   window.loadFonts = async command => {
     loads.push(command);
@@ -63,45 +61,13 @@ async function render(t, picker, props) {
   return { window, document, loads, choices, scrolls, input, options, active, type, key };
 }
 
-test("subtitle picker preloads, positions and reveals the localized selection, then keeps focus on choose", async t => {
-  const { window, document, loads, choices, scrolls, input, options, active, type, key } =
-    await render(t, "Subtitle", { value: "宋体" });
-  assert.deepEqual(loads, ["get_subtitle_font_families"]);
-  input.getBoundingClientRect = () => ({ top: 700, bottom: 728, width: 190, left: 10 });
-  input.focus();
-  await window.tick();
-  assert.equal(document.querySelector("ul").style.transform, "translateY(-100%)");
-  assert.equal(active(), options()[1]);
-  assert.deepEqual(scrolls, [[active().id, "nearest"]]);
-  await key("ArrowDown");
-  assert.equal(active(), options()[2]);
-  assert.deepEqual(scrolls.at(-1), [active().id, "nearest"]);
-  await type("宋");
-  assert.equal(active(), options()[0]);
-  assert.equal(scrolls.length, 2);
-  await key("Enter");
-  assert.deepEqual(choices, ["Songti"]);
-  assert.equal(document.activeElement, input);
-  assert.equal(input.value, "宋体");
-  await key("ArrowUp");
-  assert.equal(input.value, "");
-  assert.equal(active(), options()[1]);
-});
-
-test("disabled subtitle picker cannot open", async t => {
-  const { input, key } = await render(t, "Subtitle", { value: "", disabled: true });
-  assert.equal(input.disabled, true);
-  await key("ArrowDown");
-  assert.equal(input.getAttribute("aria-expanded"), "false");
-});
-
 test("cover picker loads on open, excludes unusable fonts, restores selection and blurs on default", async t => {
   const { window, document, loads, choices, scrolls, input, options, active, type, key } =
-    await render(t, "Cover", { value: "Songti" });
+    await render(t, { value: "Songti" });
   assert.deepEqual(loads, []);
   input.focus();
   await new Promise(resolve => setImmediate(resolve));
-  assert.deepEqual(loads, ["get_subtitle_font_families"]);
+  assert.deepEqual(loads, ["get_cover_font_families"]);
   assert.equal(options().length, 3);
   assert.equal(active().textContent.trim(), "默认黑体");
   await type("Missing");

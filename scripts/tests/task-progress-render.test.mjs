@@ -25,27 +25,27 @@ await component.link(async (name) => {
 await component.evaluate();
 
 test("preparation messages expose file and byte counts without a false percent", () => {
-  const content = "准备录播 1/2：65/2275 文件，已读取 210.6 MiB";
+  const content = "准备素材 1/2：65/2275 文件，已读取 210.6 MiB";
   const { body } = render(component.namespace.default, {
     props: { update: { id: "task", content } },
   });
-  assert.match(body, /<span class="[^"]*break-words[^"]*">准备录播 1\/2：65\/2275 文件，已读取 210\.6 MiB<\/span>/);
+  assert.match(body, /<span class="[^"]*break-words[^"]*">准备素材 1\/2：65\/2275 文件，已读取 210\.6 MiB<\/span>/);
   assert.match(body, /indeterminate/);
   assert.doesNotMatch(body, /aria-valuenow|w-\[8\.5rem\]/);
 });
 
 test("preparation survives reopening from the saved task message", () => {
   const { body } = render(component.namespace.default, {
-    props: { update: null, placeholder: "准备录播 1/1：连接存储" },
+    props: { update: null, placeholder: "准备素材 1/1：读取视频信息" },
   });
-  assert.match(body, /准备录播 1\/1：连接存储/);
+  assert.match(body, /准备素材 1\/1：读取视频信息/);
   assert.doesNotMatch(body, /等待开始|aria-valuenow/);
 });
 
 test("measured media stages keep their percentage and remaining time", () => {
   const { body } = render(component.namespace.default, {
-    props: { update: { id: "task", content: "压制弹幕 50%", progress: {
-      stage: "压制弹幕", processed: 30, total: 60, speed: 2,
+    props: { update: { id: "task", content: "视频补帧 50%", progress: {
+      stage: "视频补帧", processed: 30, total: 60, speed: 2,
     } } },
   });
   assert.match(body, /aria-valuenow="50"/);

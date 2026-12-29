@@ -18,10 +18,6 @@ async fn database() -> Database {
         CREATE TABLE tasks (
             id TEXT PRIMARY KEY, type TEXT, status TEXT, message TEXT,
             metadata TEXT, created_at TEXT
-        );
-        CREATE TABLE records (
-            platform TEXT, parent_id TEXT, live_id TEXT PRIMARY KEY, room_id TEXT,
-            title TEXT, length REAL, size INTEGER, created_at TEXT, cover TEXT
         );",
     )
     .execute(&pool)
@@ -32,47 +28,6 @@ async fn database() -> Database {
         CredentialCipher::new(&[0; 32]).unwrap(),
         EventBus::new(),
     )
-}
-
-#[tokio::test]
-async fn room_records_filter_platform_and_room_with_stable_pagination() {
-    use ::recorder::platforms::PlatformType;
-
-    let db = database().await;
-    for (platform, room_id, live_id) in [
-        (PlatformType::BiliBili, "same", "1000"),
-        (PlatformType::BiliBili, "same", "2000"),
-        (PlatformType::Douyin, "same", "3000"),
-        (PlatformType::BiliBili, "other", "4000"),
-    ] {
-        db.add_record(platform, "parent", live_id, room_id, "title", None)
-            .await
-            .unwrap();
-    }
-    sqlx::query("UPDATE records SET created_at = '2026-11-01T00:00:00Z'")
-        .execute(&db.pool)
-        .await
-        .unwrap();
-    let first = db.get_room_records("bilibili", "same", 0, 1).await.unwrap();
-    let second = db.get_room_records("bilibili", "same", 1, 1).await.unwrap();
-    assert_eq!(first[0].live_id, "2000");
-    assert_eq!(second[0].live_id, "1000");
-    assert!(db
-        .get_room_records("bilibili", "same", 2, 1)
-        .await
-        .unwrap()
-        .is_empty());
-    assert_eq!(
-        db.get_room_records("douyin", "same", 0, 20).await.unwrap()[0].live_id,
-        "3000"
-    );
-    assert!(db.get_record("bilibili", "same", "3000").await.is_err());
-    let group = db
-        .get_archives_by_parent_id("douyin", "same", "parent")
-        .await
-        .unwrap();
-    assert_eq!(group.len(), 1);
-    assert_eq!(group[0].live_id, "3000");
 }
 
 async fn add_video(db: &Database) -> VideoRow {
@@ -111,12 +66,6 @@ async fn video_notifications_follow_committed_mutations() {
         "videos-changed"
     );
     assert_eq!(db.get_all_videos().await.unwrap()[0].id, video.id);
-    assert!(db.get_videos("douyin", "1").await.unwrap().is_empty());
-    assert_eq!(
-        db.get_videos("bilibili", "1").await.unwrap()[0].id,
-        video.id
-    );
-
     db.update_video_note(video.id, "updated").await.unwrap();
     assert_eq!(
         changes.recv().await.unwrap().client_event().name,
@@ -142,7 +91,7 @@ async fn video_notifications_follow_committed_mutations() {
         Err(DatabaseError::DB(sqlx::Error::RowNotFound))
     ));
     assert!(matches!(
-        db.mark_video_posted(video.id, "BVgone", None).await,
+        db.mark_video_posted(video.id, "BVgone").await,
         Err(DatabaseError::DB(sqlx::Error::RowNotFound))
     ));
     assert!(matches!(
@@ -162,7 +111,6 @@ async fn video_notifications_follow_committed_mutations() {
     );
 }
 
-#[cfg(feature = "headless")]
 #[tokio::test]
 async fn cover_edits_publish_complete_files_before_updating_the_video() {
     use crate::handlers::video::update_video_cover;
@@ -210,33 +158,21 @@ async fn cover_edits_publish_complete_files_before_updating_the_video() {
 
 #[tokio::test]
 async fn material_notes_and_posting_update_only_their_own_fields() {
-    use ::recorder::platforms::bilibili::profile::Profile;
-
     let db = database().await;
     let id = add_video(&db).await.id;
     let mut changes = db.events.subscribe();
-    let profile = Profile {
-        title: "legacy title".into(),
-        desc: "description".into(),
-        tag: "tags".into(),
-        tid: 42,
-        ..Default::default()
-    };
     let (note, posted) = tokio::join!(
         db.update_video_note(id, " new note "),
-        db.mark_video_posted(id, "BVfirst", Some(&profile)),
+        db.mark_video_posted(id, "BVfirst"),
     );
     note.unwrap();
     posted.unwrap();
     let first = db.get_video(id).await.unwrap();
     assert_eq!(first.note, " new note ");
     assert_eq!((first.status, first.bvid.as_str()), (1, "BVfirst"));
-    assert_eq!(first.title, profile.title);
-    assert_eq!(first.desc, profile.desc);
-    assert_eq!(first.tags, profile.tag);
-    assert_eq!(first.area, 42);
+    assert_eq!(first.title, "clip");
 
-    db.mark_video_posted(id, "BVsecond", None).await.unwrap();
+    db.mark_video_posted(id, "BVsecond").await.unwrap();
     db.update_video_note(id, "").await.unwrap();
     let second = db.get_video(id).await.unwrap();
     assert!(second.note.is_empty());
@@ -307,7 +243,7 @@ async fn tasks_notify_on_creation_progress_completion_and_deletion() {
 async fn cancelled_task_cannot_be_revived_by_late_progress_or_completion() {
     let db = database().await;
     let task = db
-        .generate_task("encode_video_subtitle", "waiting", "{}")
+        .generate_task("export_project", "waiting", "{}")
         .await
         .unwrap();
     db.update_task(&task.id, "cancelled", "任务取消", None)
@@ -329,7 +265,7 @@ async fn completed_task_cannot_be_overwritten_by_cancellation_or_late_progress()
     let db = database().await;
     for status in ["success", "completed", "failed", "error"] {
         let task = db
-            .generate_task("encode_video_subtitle", "waiting", "{}")
+            .generate_task("export_project", "waiting", "{}")
             .await
             .unwrap();
         db.update_task(&task.id, status, "finished", Some("{\"finished\":true}"))
@@ -376,7 +312,7 @@ async fn cancellation_claim_only_succeeds_once_for_active_tasks() {
     let db = database().await;
     for status in ["pending", "processing"] {
         let task = db
-            .generate_task("encode_video_subtitle", "waiting", "{}")
+            .generate_task("export_project", "waiting", "{}")
             .await
             .unwrap();
         db.update_task(&task.id, status, "working", None)
@@ -389,42 +325,4 @@ async fn cancellation_claim_only_succeeds_once_for_active_tasks() {
         assert_eq!(row.message, "任务取消");
     }
     assert!(!db.cancel_task_if_active("missing").await.unwrap());
-}
-
-#[tokio::test]
-async fn recording_statistics_notify_after_committing_and_coalesce_bursts() {
-    let db = database().await;
-    let mut changes = db.events.subscribe();
-    db.add_record(
-        ::recorder::platforms::PlatformType::BiliBili,
-        "parent",
-        "live",
-        "1",
-        "title",
-        None,
-    )
-    .await
-    .unwrap();
-    changes.recv().await.unwrap();
-    for _ in 0..100 {
-        db.update_record_delta("live", 0.5, 10).await.unwrap();
-    }
-    assert_eq!(
-        changes.recv().await.unwrap().client_event().name,
-        "records-changed"
-    );
-    let record = db.get_record("bilibili", "1", "live").await.unwrap();
-    assert_eq!(record.length, 50.0);
-    assert_eq!(record.size, 1_000);
-    assert!(
-        tokio::time::timeout(std::time::Duration::from_millis(20), changes.recv())
-            .await
-            .is_err()
-    );
-    assert!(db.update_record_delta("live", 1.0, u64::MAX).await.is_err());
-    assert!(
-        tokio::time::timeout(std::time::Duration::from_millis(1_100), changes.recv())
-            .await
-            .is_err()
-    );
 }

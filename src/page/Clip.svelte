@@ -30,18 +30,15 @@
 
   let projects: ProjectRow[] = $state([]);
   let loading = $state(true);
-  let selectedRoomId: string | null = $state(null);
   let search = $state("");
   let sortBy: "updated_at" | "created_at" | "title" | "duration" = $state("updated_at");
   const selectedProjects = new SvelteSet<number>();
   let projectsToDelete: ProjectRow[] | null = $state(null);
   let creating = $state(false);
 
-  let roomIds = $derived([...new Set(projects.map((project) => project.room_id))].filter(Boolean).sort());
   let filtered = $derived.by(() => {
     const keyword = search.trim().toLowerCase();
     return projects
-      .filter((project) => selectedRoomId === null || project.room_id === selectedRoomId)
       .filter(
         (project) =>
           !keyword ||
@@ -59,12 +56,13 @@
         }
       });
   });
-  let selected = $derived(filtered.filter((project) => selectedProjects.has(project.id)));
-  let allSelected = $derived(filtered.length > 0 && selected.length === filtered.length);
+  // Older projects with unsupported tracks stay visible but must be left intact.
+  let selectable = $derived(filtered.filter((project) => !project.unavailable_reason));
+  let selected = $derived(selectable.filter((project) => selectedProjects.has(project.id)));
+  let allSelected = $derived(selectable.length > 0 && selected.length === selectable.length);
 
   $effect(() => {
-    // Keep selection within the current results, including after a remote deletion.
-    const visibleIds = new Set(filtered.map((project) => project.id));
+    const visibleIds = new Set(selectable.map((project) => project.id));
     for (const id of selectedProjects) {
       if (!visibleIds.has(id)) selectedProjects.delete(id);
     }
@@ -112,8 +110,6 @@
     try {
       const project = await invoke<ProjectItem>("create_project", {
         title: "",
-        roomId: selectedRoomId ?? "",
-        platform: projects.find((item) => item.room_id === selectedRoomId)?.platform ?? "",
         materialIds: [],
       });
       await openProject(project.id);
@@ -128,7 +124,7 @@
     try {
       await invoke("open_project", { projectId: id });
     } catch (error) {
-      console.error("Failed to open project:", error);
+      alert("打开切片失败：" + error);
     }
   }
 
@@ -139,7 +135,7 @@
 
   function selectAllProjects() {
     if (allSelected) selectedProjects.clear();
-    else filtered.forEach((project) => selectedProjects.add(project.id));
+    else selectable.forEach((project) => selectedProjects.add(project.id));
   }
 
   function confirmDelete(project: ProjectRow | null = null) {
@@ -175,7 +171,7 @@
 <PageTitlebar title="切片">
   {#snippet subtitle()}
     <span class="truncate text-[12px] text-fg-muted">
-      切片是由一个或多个素材组成的剪辑工程，可裁剪、分割、添加字幕和压制弹幕，完成后导出到文件或在投稿页投稿。
+      裁剪、分割或拼接素材，完成后导出到文件或直接投稿。
     </span>
   {/snippet}
   <button
@@ -206,21 +202,15 @@
   <div class="space-y-4">
     <div class="ui-card px-3 py-2.5">
       <div class="flex flex-wrap items-center justify-between gap-3">
-        <div class="flex items-center gap-2">
-          <select bind:value={selectedRoomId} class="ui-input min-w-[160px]">
-            <option value={null}>所有直播间</option>
-            {#each roomIds as roomId}
-              <option value={roomId}>{roomId}</option>
-            {/each}
-          </select>
-          <div class="relative">
-            <Search class="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-fg-faint" />
-            <input
-              class="ui-input w-56 pl-8"
-              placeholder="搜索标题或备注"
-              bind:value={search}
-            />
-          </div>
+        <div class="relative">
+          <Search class="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-fg-faint" />
+          <input
+            type="search"
+            class="ui-input w-56 pl-8"
+            aria-label="搜索切片"
+            placeholder="搜索标题或备注"
+            bind:value={search}
+          />
         </div>
         <div class="flex items-center gap-1.5">
           <span class="mr-0.5 text-[12px] text-fg-muted">排序:</span>
@@ -249,29 +239,29 @@
           <p class="text-[12px]">
             {projects.length > 0
               ? "没有找到匹配的切片"
-              : "在素材页选择素材新建切片，或生成素材时勾选「同时新建切片」"}
+              : "在素材页选择视频创建切片，或点击「新建切片」从空白开始"}
           </p>
         </div>
       {:else}
         <div class="overflow-x-auto custom-scrollbar-light">
-          <table class="w-full table-fixed whitespace-nowrap">
+          <table class="w-full min-w-[910px] table-fixed whitespace-nowrap">
             <thead>
               <tr class="border-b border-line bg-control/60">
                 <th class="w-12 px-4 py-2.5 text-left">
                   <input
                     type="checkbox"
                     checked={allSelected}
+                    disabled={selectable.length === 0}
                     indeterminate={selected.length > 0 && !allSelected}
                     onchange={selectAllProjects}
                     class="ui-checkbox"
                     aria-label="全选当前筛选结果中的切片"
                   />
                 </th>
-                <th class="w-80 px-4 py-2.5 text-left text-[11px] font-medium text-fg-muted">切片</th>
-                <th class="w-28 px-4 py-2.5 text-left text-[11px] font-medium text-fg-muted">直播间</th>
-                <th class="w-32 px-4 py-2.5 text-left text-[11px] font-medium text-fg-muted">内容</th>
+                <th class="px-4 py-2.5 text-left text-[11px] font-medium text-fg-muted">切片</th>
+                <th class="w-40 px-4 py-2.5 text-left text-[11px] font-medium text-fg-muted">内容</th>
                 <th class="w-36 px-4 py-2.5 text-left text-[11px] font-medium text-fg-muted">投稿</th>
-                <th class="w-40 px-4 py-2.5 text-left text-[11px] font-medium text-fg-muted">最近编辑</th>
+                <th class="w-44 px-4 py-2.5 text-left text-[11px] font-medium text-fg-muted">最近编辑</th>
                 <th class="w-40 px-4 py-2.5 text-left text-[11px] font-medium text-fg-muted">操作</th>
               </tr>
             </thead>
@@ -282,6 +272,7 @@
                     <input
                       type="checkbox"
                       checked={selectedProjects.has(project.id)}
+                      disabled={!!project.unavailable_reason}
                       onchange={() => toggleProjectSelection(project.id)}
                       class="ui-checkbox"
                       aria-label={`选择切片「${project.title || "未命名切片"}」`}
@@ -290,7 +281,8 @@
                   <td class="px-4 py-2.5">
                     <button
                       class="flex w-full items-center gap-3 text-left"
-                      title="编辑切片"
+                      title={project.unavailable_reason || "编辑切片"}
+                      disabled={!!project.unavailable_reason}
                       onclick={() => openProject(project.id)}
                     >
                       <div class="flex h-10 w-16 flex-shrink-0 items-center justify-center overflow-hidden rounded-[6px] border border-line bg-sunken">
@@ -304,21 +296,28 @@
                         <p class="truncate text-[12px] font-medium text-fg" title={project.title}>
                           {project.title || "未命名切片"}
                         </p>
-                        <p class="truncate text-[11px] text-fg-muted" title={project.note}>
-                          {project.note || "无备注"}
-                        </p>
+                        {#if project.unavailable_reason}
+                          <p class="whitespace-normal break-words text-[11px] text-danger-fg">
+                            {project.unavailable_reason}
+                          </p>
+                        {:else}
+                          <p class="truncate text-[11px] text-fg-muted" title={project.note}>
+                            {project.note || "无备注"}
+                          </p>
+                        {/if}
                       </div>
                     </button>
                   </td>
                   <td class="px-4 py-2.5">
-                    <span class="truncate text-[12px] text-fg-secondary">{project.room_id || "—"}</span>
-                  </td>
-                  <td class="px-4 py-2.5">
-                    <div class="flex items-center gap-2 text-[12px] text-fg-secondary">
-                      <Clock class="table-icon text-fg-faint" />
-                      <span class="tabular-nums">{formatTimecode(project.duration, 0)}</span>
-                      <span class="text-fg-faint">· {project.clip_count} 段</span>
-                    </div>
+                    {#if project.unavailable_reason}
+                      <span class="text-[12px] text-fg-faint">—</span>
+                    {:else}
+                      <div class="flex items-center gap-2 text-[12px] text-fg-secondary">
+                        <Clock class="table-icon text-fg-faint" />
+                        <span class="tabular-nums">{formatTimecode(project.duration, 0)}</span>
+                        <span class="text-fg-faint">· {project.clip_count} 段</span>
+                      </div>
+                    {/if}
                   </td>
                   <td class="px-4 py-2.5">
                     {#if project.bvid}
@@ -344,29 +343,33 @@
                   <td class="px-4 py-2.5">
                     <div class="flex items-center gap-1">
                       <button
-                        class="action-button hover:bg-accent-soft"
-                        title="编辑"
+                        class="action-button hover:bg-accent-soft disabled:opacity-40"
+                        title={project.unavailable_reason || "编辑"}
+                        disabled={!!project.unavailable_reason}
                         onclick={() => openProject(project.id)}
                       >
                         <Pencil class="h-3.5 w-3.5 text-accent-fg" />
                       </button>
                       <button
-                        class="action-button hover:bg-accent-soft"
-                        title="投稿"
+                        class="action-button hover:bg-accent-soft disabled:opacity-40"
+                        title={project.unavailable_reason || "投稿"}
+                        disabled={!!project.unavailable_reason}
                         onclick={() => requestUpload("project", project.id)}
                       >
                         <Upload class="h-3.5 w-3.5 text-accent-fg" />
                       </button>
                       <button
-                        class="action-button hover:bg-success-soft"
-                        title="编辑备注"
+                        class="action-button hover:bg-success-soft disabled:opacity-40"
+                        title={project.unavailable_reason || "编辑备注"}
+                        disabled={!!project.unavailable_reason}
                         onclick={() => notes.open(project.id, project.title || "未命名切片", project.note)}
                       >
                         <Edit class="h-3.5 w-3.5 text-success-fg" />
                       </button>
                       <button
-                        class="action-button hover:bg-danger-soft"
-                        title="删除"
+                        class="action-button hover:bg-danger-soft disabled:opacity-40"
+                        title={project.unavailable_reason || "删除"}
+                        disabled={!!project.unavailable_reason}
                         onclick={() => confirmDelete(project)}
                       >
                         <Trash2 class="h-3.5 w-3.5 text-danger-fg" />
@@ -437,7 +440,7 @@
           rows="4"
           onkeydown={notes.onkeydown}
         ></textarea>
-        <div class="ui-hint">按 ⌘+Enter 快速保存</div>
+        <div class="ui-hint">按 Ctrl+Enter 快速保存</div>
       </div>
       <div class="ui-modal-footer">
         <button class="ui-btn w-20" onclick={notes.close}>取消</button>

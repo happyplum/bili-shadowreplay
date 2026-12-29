@@ -1,6 +1,7 @@
 import "./styles.css";
-import { mountPage } from "./lib/mount-page";
+import { mount } from "svelte";
+import App from "./App.svelte";
 import { initTheme } from "./lib/stores/theme";
 
 initTheme();
-void mountPage(() => import("./App.svelte"));
+mount(App, { target: document.getElementById("app")! });

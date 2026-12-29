@@ -29,7 +29,7 @@ const TITLE_LIMIT: usize = 256;
 fn source_properties() -> Value {
     json!({
         "id": { "type": "integer", "minimum": 1, "description": "Editable upload draft id." },
-        "material_id": { "type": "integer", "minimum": 1, "description": "Library video id from get_videos or get_project, not an archive or draft id." },
+        "material_id": { "type": "integer", "minimum": 1, "description": "Library material id from get_all_videos or get_project." },
         "title": { "type": "string", "minLength": 1, "maxLength": TITLE_LIMIT, "description": "Cover text only. Defaults to the draft title." }
     })
 }
@@ -65,7 +65,7 @@ async fn source(
         return Err("id and material_id must be positive".into());
     }
     let upload = state.db.get_upload(id).await?;
-    upload::ensure_editable(&upload)?;
+    upload::ensure_editable(state, &upload).await?;
     let profile: Value = serde_json::from_str(&upload.profile).map_err(|_| "Invalid draft form")?;
     let title = title
         .or_else(|| profile["title"].as_str())
@@ -256,7 +256,7 @@ pub(in crate::mcp) async fn apply(state: &State, args: &Value) -> Result<Value, 
             .ok_or("Unknown or expired design for this draft; preview again")?
     };
     let upload = state.db.get_upload(design.id).await?;
-    upload::ensure_editable(&upload)?;
+    upload::ensure_editable(state, &upload).await?;
     if upload.updated_at != design.expected_at {
         return Err("Draft changed; preview the cover again".into());
     }
@@ -278,7 +278,7 @@ mod tests {
 
     #[test]
     fn only_local_preview_is_read_only_and_apply_warns_about_overwriting() {
-        let list = crate::mcp::protocol::tool_list(tools::definitions(false));
+        let list = crate::mcp::protocol::tool_list(tools::definitions());
         let tools = list["tools"].as_array().unwrap();
         let tool = |name: &str| tools.iter().find(|t| t["name"] == name).unwrap();
         let ai = tool("design_upload_cover_ai");
@@ -295,14 +295,15 @@ mod tests {
             tool("apply_upload_cover")["annotations"]["destructiveHint"],
             true
         );
-        let readonly = tools::definitions(true);
-        assert!(readonly.iter().any(|t| t["name"] == "design_upload_cover"));
+        assert_eq!(
+            tool("design_upload_cover")["annotations"]["readOnlyHint"],
+            true
+        );
         for name in ["design_upload_cover_ai", "apply_upload_cover"] {
-            assert!(!readonly.iter().any(|t| t["name"] == name));
+            assert_eq!(tool(name)["annotations"]["readOnlyHint"], false);
         }
     }
 
-    #[cfg(feature = "headless")]
     async fn fixture() -> (tempfile::TempDir, State, UploadRow) {
         let root = tempfile::tempdir().unwrap();
         let state = crate::state::test_state(root.path()).await;
@@ -332,12 +333,32 @@ mod tests {
         .await
         .unwrap();
         row.uid = "123".into();
-        row.danmu = true;
         let row = state.db.add_upload(&row).await.unwrap();
         (root, state, row)
     }
 
-    #[cfg(feature = "headless")]
+    #[tokio::test]
+    async fn legacy_material_draft_rejects_mcp_form_and_cover_edits() {
+        let (_root, state, mut row) = fixture().await;
+        row.danmu = true;
+        let old = state.db.add_upload(&row).await.unwrap();
+        let view = upload::get_upload(state.clone(), old.id).await.unwrap();
+        let reason = view.unavailable_reason.unwrap();
+        let cover = json!({ "id": old.id, "material_id": old.source_id, "timestamp": 0.25 });
+        let form = json!({ "id": old.id, "title":"changed" });
+        for (name, args) in [
+            ("design_upload_cover", cover),
+            ("update_upload_draft", form),
+        ] {
+            let result = tools::call(&state, name, args).await;
+            assert_eq!(result.unwrap_err(), reason);
+        }
+        let saved = state.db.get_upload(old.id).await.unwrap();
+        assert_eq!(saved.profile, old.profile);
+        assert_eq!(saved.updated_at, old.updated_at);
+        assert!(saved.cover.is_empty());
+    }
+
     #[tokio::test]
     async fn refuses_unsafe_inputs_and_requires_remote_consent() {
         let (_root, state, row) = fixture().await;
@@ -380,10 +401,9 @@ mod tests {
             .contains("local file"));
     }
 
-    #[cfg(feature = "headless")]
     #[tokio::test]
     async fn draft_cover_preview_and_guarded_apply() {
-        let (root, mut state, row) = fixture().await;
+        let (root, state, row) = fixture().await;
         let output = root.path().join("output");
         let id = row.id;
         let mut args = json!({ "id": id, "material_id": row.source_id, "timestamp": 0.25 });
@@ -403,11 +423,6 @@ mod tests {
             row.updated_at
         );
         let apply = json!({ "id": id, "design_id": chosen["response"]["design_id"] });
-        state.readonly = true;
-        assert!(tools::call(&state, "apply_upload_cover", apply.clone())
-            .await
-            .is_err());
-        state.readonly = false;
         let mut wrong = apply.clone();
         wrong["id"] = (id + 1).into();
         assert!(tools::call(&state, "apply_upload_cover", wrong)
@@ -430,7 +445,6 @@ mod tests {
         assert_eq!(saved.status, "draft");
         assert_eq!(saved.uid, row.uid);
         assert_eq!(saved.profile, row.profile);
-        assert!(saved.danmu);
         let read = |name: &str| std::fs::read(output.join(name)).unwrap();
         for (i, path) in [&saved.cover, &saved.cover43].into_iter().enumerate() {
             let part = &chosen["parts"][i];

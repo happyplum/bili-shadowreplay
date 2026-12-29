@@ -1,9 +1,9 @@
 <script lang="ts">
   import { List, RefreshCw } from "lucide-svelte";
   import ProviderPicker from "./ProviderPicker.svelte";
-  import { onMount, untrack } from "svelte";
+  import { untrack } from "svelte";
   import type { LlmConfig, LlmProvider } from "../interface";
-  import { invoke, TAURI_ENV } from "../invoker";
+  import { invoke } from "../invoker";
   import { llmConnectionArgs, llmConnectionReady, llmMissingApiKey, llmRequiresApiKey, llmUsesEndpoint } from "../llm";
 
   let { initialConfig }: { initialConfig: LlmConfig } = $props();
@@ -150,31 +150,16 @@
       keyInput = "";
       clearKey = false;
       saveNotice = "模型配置已保存";
-      window.dispatchEvent(new CustomEvent("llm-config-updated"));
     } catch (error) {
       saveError = `模型配置未保存：${error}`;
     } finally {
       saving = false;
     }
   }
-
-  function syncModel(event: Event) {
-    const model = (event as CustomEvent<{ model?: string }>).detail?.model;
-    if (typeof model !== "string") return;
-    // The assistant only changes the saved model; leave a draft for another
-    // provider (or a manually edited model) untouched.
-    if (draft.provider === saved.provider && draft.model === saved.model) draft.model = model;
-    saved = { ...saved, model };
-  }
-
-  onMount(() => {
-    window.addEventListener("llm-config-updated", syncModel);
-    return () => window.removeEventListener("llm-config-updated", syncModel);
-  });
 </script>
 
 <form class="ui-card divide-y divide-line" data-setting="llm" onsubmit={save} autocomplete="off">
-  <ProviderPicker setting="llm-provider" title="模型提供商" hint="保存后生效。AI 助手、录播总结和 AI 封面共用此配置。"
+  <ProviderPicker setting="llm-provider" title="模型提供商" hint="为投稿的 AI 封面选择支持图像输入的模型。保存后生效。"
     {presets} {other} selected={draft.provider} disabled={saving} onchoose={chooseProvider} />
 
   <fieldset class="min-w-0 px-4 py-3" disabled={saving}>
@@ -236,23 +221,21 @@
             aria-describedby="{id}-model-help"
             spellcheck={false}
           />
-          {#if TAURI_ENV}
-            <button
-              class="ui-btn"
-              type="button"
-              onclick={toggleModels}
-              disabled={discovering || !llmConnectionReady(next)}
-              aria-expanded={models !== null}
-              aria-controls={models === null ? undefined : `${id}-models`}
-              title="获取模型列表"
-            >
-              {#if discovering}<RefreshCw size={13} class="motion-safe:animate-spin" />{:else}<List size={14} />{/if}
-              {discovering ? "获取中…" : models ? "收起列表" : "模型列表"}
-            </button>
-          {/if}
+          <button
+            class="ui-btn"
+            type="button"
+            onclick={toggleModels}
+            disabled={discovering || !llmConnectionReady(next)}
+            aria-expanded={models !== null}
+            aria-controls={models === null ? undefined : `${id}-models`}
+            title="获取模型列表"
+          >
+            {#if discovering}<RefreshCw size={13} class="motion-safe:animate-spin" />{:else}<List size={14} />{/if}
+            {discovering ? "获取中…" : models ? "收起列表" : "模型列表"}
+          </button>
         </div>
         <p id="{id}-model-help" class="ui-hint mt-1.5">
-          {TAURI_ENV ? "从列表选择，或直接输入模型名称。" : "输入服务商提供的模型名称。"}
+          从列表选择，或直接输入模型名称。
         </p>
         {#if models}
           <select

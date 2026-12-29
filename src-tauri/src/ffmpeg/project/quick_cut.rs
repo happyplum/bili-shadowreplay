@@ -1,10 +1,8 @@
 //! Cut a marked project window out of one main-track clip without re-encoding.
 //!
 //! The window is mapped back to the material it spans and trimmed by stream
-//! copy. Nothing is drawn, mixed or burned: subtitles, overlays and extra
-//! sounds are left to the final export. The cut keeps the packets from the
-//! keyframe before the in point on, and the container hides that preroll, so
-//! playback starts at the in point and ends exactly where asked.
+//! copy. The cut keeps packets from the keyframe before the in point so
+//! decoding can start there. The container hides the preroll from playback.
 //!
 //! A window over several clips is refused rather than joined: a copy concat
 //! applies only the first file's edit lists and side data, so later pieces
@@ -20,10 +18,6 @@ use crate::project::{ProjectExportRange, Timeline};
 /// Why a window cannot be cut by stream copy; the final export renders it.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub(crate) enum QuickCutBlocked {
-    #[error("该区间包含叠加的画面、文字或贴纸，请用「导出为素材」")]
-    Overlay,
-    #[error("该区间包含额外加入的音频，请用「导出为素材」")]
-    ExtraAudio,
     #[error("该区间内的片段调整了音量，请用「导出为素材」")]
     ClipVolume,
     #[error("该区间跨越了多个片段，无法无重编码拼接，请用「导出为素材」")]
@@ -58,27 +52,12 @@ pub(crate) struct QuickCutPiece {
 ///
 /// Main-track clips play back to back, so a clip starts where the previous ones
 /// end. A window is cut by stream copy only while it is a plain span of ONE
-/// clip: overlays and extra sounds on the window, or a clip played at another
-/// volume, cannot be reproduced by copying packets, and a window over several
-/// clips would have to be joined (see [`plan`]).
+/// clip at the original volume. A window over several clips requires
+/// decoding and re-encoding the joined result.
 pub(crate) fn plan(
     timeline: &Timeline,
     range: ProjectExportRange,
 ) -> Result<Vec<QuickCutPiece>, QuickCutBlocked> {
-    if timeline
-        .placed_overlays()
-        .iter()
-        .any(|overlay| overlay.start < range.end && overlay.end > range.start)
-    {
-        return Err(QuickCutBlocked::Overlay);
-    }
-    if timeline
-        .placed_audio()
-        .iter()
-        .any(|audio| audio.start < range.end && audio.end > range.start)
-    {
-        return Err(QuickCutBlocked::ExtraAudio);
-    }
     let mut pieces = Vec::new();
     let mut offset: f64 = 0.0;
     for clip in &timeline.clips {
@@ -170,10 +149,16 @@ async fn verify_cut(cut: &Path, duration: f64, has_sound: bool) -> Result<(), St
     if has_sound && measure.sound.is_none() {
         return Err(QuickCutBlocked::MissingAtInPoint.to_string());
     }
-    if measure.first_picture.is_some_and(|first| first > A_V_TOLERANCE) {
+    if measure
+        .first_picture
+        .is_some_and(|first| first > A_V_TOLERANCE)
+    {
         return Err(QuickCutBlocked::MissingAtInPoint.to_string());
     }
-    if measure.last_picture.is_some_and(|last| last >= duration + A_V_TOLERANCE) {
+    if measure
+        .last_picture
+        .is_some_and(|last| last >= duration + A_V_TOLERANCE)
+    {
         return Err(QuickCutBlocked::OvershootsOutPoint.to_string());
     }
     if has_sound {
@@ -195,7 +180,9 @@ async fn verify_cut(cut: &Path, duration: f64, has_sound: bool) -> Result<(), St
     Ok(())
 }
 
-const DECODE: ffmpeg_utils::AudioDecodeOptions = ffmpeg_utils::AudioDecodeOptions { sample_rate: 48_000 };
+const DECODE: ffmpeg_utils::AudioDecodeOptions = ffmpeg_utils::AudioDecodeOptions {
+    sample_rate: 48_000,
+};
 
 /// Counts the samples it is given.
 struct CountSamples(u64);
@@ -259,7 +246,7 @@ pub(crate) async fn render<R: ProgressReporterTrait>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::project::{AudioItem, AudioSource, AudioTrack, Overlay, OverlayContent, OverlayTrack, TimelineClip, TrackKind};
+    use crate::project::TimelineClip;
 
     fn clip(id: &str, material_id: i64, start: f64, end: f64) -> TimelineClip {
         TimelineClip {
@@ -346,64 +333,6 @@ mod tests {
     }
 
     #[test]
-    fn overlays_on_the_window_block_the_cut() {
-        let mut timeline = timeline(vec![clip("a", 1, 0.0, 30.0)]);
-        timeline.tracks.push(OverlayTrack {
-            id: "t".into(),
-            kind: Some(TrackKind::Video),
-            items: vec![Overlay {
-                id: "pip".into(),
-                animation: Default::default(),
-                keyframes: vec![],
-                graphic_role: None,
-                clip_id: "a".into(),
-                start: 5.0,
-                duration: 3.0,
-                content: OverlayContent::Text {
-                    element: serde_json::json!({ "x": 0, "y": 0 }),
-                },
-            }],
-        });
-        assert_eq!(
-            plan(&timeline, window(4.0, 8.0)).unwrap_err(),
-            QuickCutBlocked::Overlay
-        );
-        // The same window clear of the overlay is cut.
-        assert_eq!(
-            plan(&timeline, window(10.0, 20.0)).unwrap(),
-            vec![piece(1, 10.0, 10.0)]
-        );
-    }
-
-    #[test]
-    fn extra_sounds_on_the_window_block_the_cut() {
-        let mut timeline = timeline(vec![clip("a", 1, 0.0, 30.0)]);
-        timeline.audio_tracks.push(AudioTrack {
-            id: "music".into(),
-            items: vec![AudioItem {
-                id: "bgm".into(),
-                clip_id: "a".into(),
-                start: 5.0,
-                duration: 3.0,
-                source: AudioSource::File { audio_id: 7 },
-                source_start: 0.0,
-                volume: 1.0,
-                fade_in: 0.0,
-                fade_out: 0.0,
-                duck_db: 0.0,
-            }],
-        });
-        assert_eq!(
-            plan(&timeline, window(4.0, 8.0)).unwrap_err(),
-            QuickCutBlocked::ExtraAudio
-        );
-        assert_eq!(
-            plan(&timeline, window(10.0, 20.0)).unwrap(),
-            vec![piece(1, 10.0, 10.0)]
-        );
-    }
-
-    #[test]
     fn a_clip_played_at_another_volume_blocks_the_cut() {
         let mut quiet = clip("a", 1, 0.0, 30.0);
         quiet.volume = 0.5;
@@ -417,19 +346,31 @@ mod tests {
     /// A 30 fps source with a keyframe every 2 s, 30 s long, with a 440 Hz
     /// tone at `sample_rate`, encoded with libx264 at `preset` (ultrafast
     /// has no B-frames; medium does).
-    async fn source_with(
-        directory: &Path,
-        name: &str,
-        preset: &str,
-        sample_rate: u32,
-    ) -> PathBuf {
+    async fn source_with(directory: &Path, name: &str, preset: &str, sample_rate: u32) -> PathBuf {
         let source = directory.join(name);
         let generated = ffmpeg_utils::ffmpeg_command()
             .args([
-                "-f", "lavfi", "-i", "testsrc2=s=320x180:r=30:d=30",
-                "-f", "lavfi", "-i", &format!("sine=frequency=440:sample_rate={sample_rate}:duration=30"),
-                "-c:v", "libx264", "-preset", preset, "-g", "60", "-keyint_min", "60",
-                "-sc_threshold", "0", "-c:a", "aac", "-y",
+                "-f",
+                "lavfi",
+                "-i",
+                "testsrc2=s=320x180:r=30:d=30",
+                "-f",
+                "lavfi",
+                "-i",
+                &format!("sine=frequency=440:sample_rate={sample_rate}:duration=30"),
+                "-c:v",
+                "libx264",
+                "-preset",
+                preset,
+                "-g",
+                "60",
+                "-keyint_min",
+                "60",
+                "-sc_threshold",
+                "0",
+                "-c:a",
+                "aac",
+                "-y",
             ])
             .arg(&source)
             .output()
@@ -452,7 +393,17 @@ mod tests {
         let output = ffmpeg_utils::ffmpeg_command()
             .args(["-v", "error", "-i"])
             .arg(path)
-            .args(["-map", "0:v:0", "-frames:v", "1", "-f", "hash", "-hash", "sha256", "-"])
+            .args([
+                "-map",
+                "0:v:0",
+                "-frames:v",
+                "1",
+                "-f",
+                "hash",
+                "-hash",
+                "sha256",
+                "-",
+            ])
             .output()
             .await
             .unwrap();
@@ -461,10 +412,7 @@ mod tests {
             "{}",
             String::from_utf8_lossy(&output.stderr)
         );
-        String::from_utf8(output.stdout)
-            .unwrap()
-            .trim()
-            .to_owned()
+        String::from_utf8(output.stdout).unwrap().trim().to_owned()
     }
 
     /// SHA-256 of the picture a file shows at `seconds`.
@@ -474,7 +422,17 @@ mod tests {
             .arg(seconds.to_string())
             .arg("-i")
             .arg(path)
-            .args(["-map", "0:v:0", "-frames:v", "1", "-f", "hash", "-hash", "sha256", "-"])
+            .args([
+                "-map",
+                "0:v:0",
+                "-frames:v",
+                "1",
+                "-f",
+                "hash",
+                "-hash",
+                "sha256",
+                "-",
+            ])
             .output()
             .await
             .unwrap();
@@ -483,17 +441,21 @@ mod tests {
             "{}",
             String::from_utf8_lossy(&output.stderr)
         );
-        String::from_utf8(output.stdout)
-            .unwrap()
-            .trim()
-            .to_owned()
+        String::from_utf8(output.stdout).unwrap().trim().to_owned()
     }
 
     async fn video_frame_count(path: &Path) -> usize {
         let output = ffmpeg_utils::ffprobe_command()
             .args([
-                "-v", "error", "-select_streams", "v:0", "-count_frames",
-                "-show_entries", "stream=nb_read_frames", "-of", "csv=p=0",
+                "-v",
+                "error",
+                "-select_streams",
+                "v:0",
+                "-count_frames",
+                "-show_entries",
+                "stream=nb_read_frames",
+                "-of",
+                "csv=p=0",
             ])
             .arg(path)
             .output()
@@ -511,7 +473,13 @@ mod tests {
         type Reporter = crate::progress::progress_reporter::ProgressReporter;
         let directory = tempfile::tempdir().unwrap();
         let source = gop_source(directory.path()).await;
-        let files = |id: i64| Ok::<_, String>(if id == 1 { source.clone() } else { unreachable!() });
+        let files = |id: i64| {
+            Ok::<_, String>(if id == 1 {
+                source.clone()
+            } else {
+                unreachable!()
+            })
+        };
         let output = directory.path().join("cut.mp4");
         // 10.5 s is half a second past the keyframe at 10 s.
         let coverage = render(
@@ -539,7 +507,10 @@ mod tests {
         assert!((9.5..=9.6).contains(&duration), "duration {duration}");
         // The retained keyframe is reported as where the piece begins reading.
         assert_eq!(coverage[0].material_id, 1);
-        assert!((10.0 - 0.05..=10.0 + 0.05).contains(&coverage[0].start), "{coverage:?}");
+        assert!(
+            (10.0 - 0.05..=10.0 + 0.05).contains(&coverage[0].start),
+            "{coverage:?}"
+        );
         assert_eq!(coverage[0].end, 20.0);
     }
 
@@ -552,11 +523,23 @@ mod tests {
         type Reporter = crate::progress::progress_reporter::ProgressReporter;
         let directory = tempfile::tempdir().unwrap();
         let source = source_with(directory.path(), "bframes.mp4", "medium", 48_000).await;
-        let files = |id: i64| Ok::<_, String>(if id == 1 { source.clone() } else { unreachable!() });
+        let files = |id: i64| {
+            Ok::<_, String>(if id == 1 {
+                source.clone()
+            } else {
+                unreachable!()
+            })
+        };
         let output = directory.path().join("cut.mp4");
-        let error = render(None::<&Reporter>, &[piece(1, 10.5, 9.5)], files, &output, directory.path())
-            .await
-            .unwrap_err();
+        let error = render(
+            None::<&Reporter>,
+            &[piece(1, 10.5, 9.5)],
+            files,
+            &output,
+            directory.path(),
+        )
+        .await
+        .unwrap_err();
         assert_eq!(error, QuickCutBlocked::BFrames.to_string());
         assert!(!output.exists());
     }
@@ -569,19 +552,43 @@ mod tests {
         type Reporter = crate::progress::progress_reporter::ProgressReporter;
         let directory = tempfile::tempdir().unwrap();
         let slow = source_with(directory.path(), "slow-audio.mp4", "ultrafast", 8_000).await;
-        let files = |id: i64| Ok::<_, String>(if id == 1 { slow.clone() } else { unreachable!() });
+        let files = |id: i64| {
+            Ok::<_, String>(if id == 1 {
+                slow.clone()
+            } else {
+                unreachable!()
+            })
+        };
         let output = directory.path().join("slow.mp4");
-        let error = render(None::<&Reporter>, &[piece(1, 6.4, 1.8)], files, &output, directory.path())
-            .await
-            .unwrap_err();
+        let error = render(
+            None::<&Reporter>,
+            &[piece(1, 6.4, 1.8)],
+            files,
+            &output,
+            directory.path(),
+        )
+        .await
+        .unwrap_err();
         assert_eq!(error, QuickCutBlocked::LongAudioFrames.to_string());
         assert!(!output.exists());
         let fast = source_with(directory.path(), "fast-audio.mp4", "ultrafast", 48_000).await;
-        let files = |id: i64| Ok::<_, String>(if id == 1 { fast.clone() } else { unreachable!() });
+        let files = |id: i64| {
+            Ok::<_, String>(if id == 1 {
+                fast.clone()
+            } else {
+                unreachable!()
+            })
+        };
         let output = directory.path().join("fast.mp4");
-        render(None::<&Reporter>, &[piece(1, 6.4, 1.8)], files, &output, directory.path())
-            .await
-            .unwrap();
+        render(
+            None::<&Reporter>,
+            &[piece(1, 6.4, 1.8)],
+            files,
+            &output,
+            directory.path(),
+        )
+        .await
+        .unwrap();
         assert_eq!(video_frame_count(&output).await, 54);
     }
 
@@ -598,30 +605,138 @@ mod tests {
         let mkv = directory.path().join("late.mkv");
         let video = directory.path().join("v.mp4");
         let sound = directory.path().join("a.m4a");
-        encode_fixture(&["-f", "lavfi", "-i", "testsrc2=s=320x180:r=30:d=10", "-c:v", "libx264", "-preset", "ultrafast",
-                  "-g", "60", "-keyint_min", "60", "-sc_threshold", "0"], &video).await;
-        encode_fixture(&["-f", "lavfi", "-i", "sine=frequency=880:sample_rate=48000:duration=30", "-c:a", "aac"], &sound).await;
-        encode_fixture(&["-itsoffset", "20", "-i", video.to_str().unwrap(), "-i", sound.to_str().unwrap(),
-                  "-map", "0:v", "-map", "1:a", "-c", "copy"], &mkv).await;
+        encode_fixture(
+            &[
+                "-f",
+                "lavfi",
+                "-i",
+                "testsrc2=s=320x180:r=30:d=10",
+                "-c:v",
+                "libx264",
+                "-preset",
+                "ultrafast",
+                "-g",
+                "60",
+                "-keyint_min",
+                "60",
+                "-sc_threshold",
+                "0",
+            ],
+            &video,
+        )
+        .await;
+        encode_fixture(
+            &[
+                "-f",
+                "lavfi",
+                "-i",
+                "sine=frequency=880:sample_rate=48000:duration=30",
+                "-c:a",
+                "aac",
+            ],
+            &sound,
+        )
+        .await;
+        encode_fixture(
+            &[
+                "-itsoffset",
+                "20",
+                "-i",
+                video.to_str().unwrap(),
+                "-i",
+                sound.to_str().unwrap(),
+                "-map",
+                "0:v",
+                "-map",
+                "1:a",
+                "-c",
+                "copy",
+            ],
+            &mkv,
+        )
+        .await;
         let cases: [(&str, PathBuf, f64, f64); 2] = [
             ("1 fps", directory.path().join("onefps.mp4"), 0.5, 1.0),
             ("avi", directory.path().join("bframes.avi"), 10.5, 9.5),
         ];
         let onefps = directory.path().join("onefps.mp4");
-        encode_fixture(&["-f", "lavfi", "-i", "testsrc2=s=320x180:r=1:d=10", "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=10",
-                  "-c:v", "libx264", "-preset", "ultrafast", "-g", "2", "-keyint_min", "2", "-sc_threshold", "0", "-c:a", "aac"], &onefps).await;
+        encode_fixture(
+            &[
+                "-f",
+                "lavfi",
+                "-i",
+                "testsrc2=s=320x180:r=1:d=10",
+                "-f",
+                "lavfi",
+                "-i",
+                "sine=frequency=440:sample_rate=48000:duration=10",
+                "-c:v",
+                "libx264",
+                "-preset",
+                "ultrafast",
+                "-g",
+                "2",
+                "-keyint_min",
+                "2",
+                "-sc_threshold",
+                "0",
+                "-c:a",
+                "aac",
+            ],
+            &onefps,
+        )
+        .await;
         let avi = directory.path().join("bframes.avi");
-        encode_fixture(&["-f", "lavfi", "-i", "testsrc2=s=320x180:r=30:d=30", "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=30",
-                  "-c:v", "libx264", "-preset", "medium", "-g", "60", "-keyint_min", "60", "-sc_threshold", "0", "-c:a", "aac"], &avi).await;
+        encode_fixture(
+            &[
+                "-f",
+                "lavfi",
+                "-i",
+                "testsrc2=s=320x180:r=30:d=30",
+                "-f",
+                "lavfi",
+                "-i",
+                "sine=frequency=440:sample_rate=48000:duration=30",
+                "-c:v",
+                "libx264",
+                "-preset",
+                "medium",
+                "-g",
+                "60",
+                "-keyint_min",
+                "60",
+                "-sc_threshold",
+                "0",
+                "-c:a",
+                "aac",
+            ],
+            &avi,
+        )
+        .await;
         for (name, source, start, duration) in cases {
             if !source.exists() {
                 eprintln!("skipping {name}: fixture not produced");
                 continue;
             }
-            let files = |id: i64| Ok::<_, String>(if id == 1 { source.clone() } else { unreachable!() });
+            let files = |id: i64| {
+                Ok::<_, String>(if id == 1 {
+                    source.clone()
+                } else {
+                    unreachable!()
+                })
+            };
             let output = directory.path().join(format!("cut-{name}.mp4"));
-            let result = render(None::<&Reporter>, &[piece(1, start, duration)], files, &output, directory.path()).await;
-            let error = result.expect_err(&format!("{name}: a copy that misses the marks must be refused"));
+            let result = render(
+                None::<&Reporter>,
+                &[piece(1, start, duration)],
+                files,
+                &output,
+                directory.path(),
+            )
+            .await;
+            let error = result.expect_err(&format!(
+                "{name}: a copy that misses the marks must be refused"
+            ));
             eprintln!("{name}: {error}");
             assert!(!output.exists(), "{name}: the refused cut must be removed");
         }
@@ -630,12 +745,24 @@ mod tests {
         // from 20 s, which is what the material holds there, so it is accepted.
         let files = |id: i64| Ok::<_, String>(if id == 1 { mkv.clone() } else { unreachable!() });
         let output = directory.path().join("cut-late.mkv.mp4");
-        let coverage = render(None::<&Reporter>, &[piece(1, 20.0, 2.0)], files, &output, directory.path())
-            .await
-            .expect("a window on a late-shifted video is cut where the material holds it");
+        let coverage = render(
+            None::<&Reporter>,
+            &[piece(1, 20.0, 2.0)],
+            files,
+            &output,
+            directory.path(),
+        )
+        .await
+        .expect("a window on a late-shifted video is cut where the material holds it");
         assert_eq!(coverage.len(), 1);
-        assert!((coverage[0].start - 20.0).abs() < A_V_TOLERANCE, "{coverage:?}");
-        assert!((coverage[0].end - 22.0).abs() < A_V_TOLERANCE, "{coverage:?}");
+        assert!(
+            (coverage[0].start - 20.0).abs() < A_V_TOLERANCE,
+            "{coverage:?}"
+        );
+        assert!(
+            (coverage[0].end - 22.0).abs() < A_V_TOLERANCE,
+            "{coverage:?}"
+        );
         assert!(output.exists());
     }
 
@@ -649,19 +776,54 @@ mod tests {
         type Reporter = crate::progress::progress_reporter::ProgressReporter;
         let directory = tempfile::tempdir().unwrap();
         let flv = directory.path().join("flac.flv");
-        encode_fixture(&["-f", "lavfi", "-i", "testsrc2=s=320x180:r=30:d=12", "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=12",
-                  "-c:v", "libx264", "-preset", "ultrafast", "-g", "60", "-keyint_min", "60", "-sc_threshold", "0", "-c:a", "flac"], &flv).await;
+        encode_fixture(
+            &[
+                "-f",
+                "lavfi",
+                "-i",
+                "testsrc2=s=320x180:r=30:d=12",
+                "-f",
+                "lavfi",
+                "-i",
+                "sine=frequency=440:sample_rate=48000:duration=12",
+                "-c:v",
+                "libx264",
+                "-preset",
+                "ultrafast",
+                "-g",
+                "60",
+                "-keyint_min",
+                "60",
+                "-sc_threshold",
+                "0",
+                "-c:a",
+                "flac",
+            ],
+            &flv,
+        )
+        .await;
         let files = |id: i64| Ok::<_, String>(if id == 1 { flv.clone() } else { unreachable!() });
         let output = directory.path().join("cut-flac.mp4");
-        render(None::<&Reporter>, &[piece(1, 6.4, 1.6)], files, &output, directory.path())
-            .await
-            .expect("a FLAC-in-FLV cut whose sound covers its pictures is accepted");
+        render(
+            None::<&Reporter>,
+            &[piece(1, 6.4, 1.6)],
+            files,
+            &output,
+            directory.path(),
+        )
+        .await
+        .expect("a FLAC-in-FLV cut whose sound covers its pictures is accepted");
         let measure = ffmpeg_utils::measure_file(&output).await.unwrap();
-        let decoded = ffmpeg_utils::decode_audio(&output, DECODE, CountSamples(0)).await.unwrap();
+        let decoded = ffmpeg_utils::decode_audio(&output, DECODE, CountSamples(0))
+            .await
+            .unwrap();
         let sound = decoded.samples as f64 / f64::from(DECODE.sample_rate);
         let picture = measure.last_picture.unwrap();
         assert!(measure.sound.is_some(), "{measure:?}");
-        assert!((sound - picture).abs() < 0.15, "sound {sound} vs picture span {picture}");
+        assert!(
+            (sound - picture).abs() < 0.15,
+            "sound {sound} vs picture span {picture}"
+        );
     }
 
     /// The preflight measures the packets of the streams the copy selects, not
@@ -679,60 +841,151 @@ mod tests {
         let two_tracks = directory.path().join("two-tracks.mp4");
         let generated = ffmpeg_utils::ffmpeg_command()
             .args([
-                "-f", "lavfi", "-i", "testsrc2=s=320x180:r=30:d=12",
-                "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=8000:duration=12",
-                "-f", "lavfi", "-i", "sine=frequency=880:sample_rate=48000:duration=12",
-                "-map", "0:v", "-map", "1:a", "-map", "2:a",
-                "-c:v", "libx264", "-preset", "ultrafast", "-g", "60", "-keyint_min", "60",
-                "-sc_threshold", "0", "-c:a", "aac", "-y",
+                "-f",
+                "lavfi",
+                "-i",
+                "testsrc2=s=320x180:r=30:d=12",
+                "-f",
+                "lavfi",
+                "-i",
+                "sine=frequency=440:sample_rate=8000:duration=12",
+                "-f",
+                "lavfi",
+                "-i",
+                "sine=frequency=880:sample_rate=48000:duration=12",
+                "-map",
+                "0:v",
+                "-map",
+                "1:a",
+                "-map",
+                "2:a",
+                "-c:v",
+                "libx264",
+                "-preset",
+                "ultrafast",
+                "-g",
+                "60",
+                "-keyint_min",
+                "60",
+                "-sc_threshold",
+                "0",
+                "-c:a",
+                "aac",
+                "-y",
             ])
             .arg(&two_tracks)
             .output()
             .await
             .unwrap();
-        assert!(generated.status.success(), "{}", String::from_utf8_lossy(&generated.stderr));
-        let scan = ffmpeg_utils::scan_copy_window(&two_tracks, 2.0, 2.0).await.unwrap();
-        assert!(scan.longest_audio_packet > 0.1, "{scan:?}");
-        let files = |id: i64| Ok::<_, String>(if id == 1 { two_tracks.clone() } else { unreachable!() });
-        let output = directory.path().join("refused.mp4");
-        let error = render(None::<&Reporter>, &[piece(1, 2.0, 2.0)], files, &output, directory.path())
+        assert!(
+            generated.status.success(),
+            "{}",
+            String::from_utf8_lossy(&generated.stderr)
+        );
+        let scan = ffmpeg_utils::scan_copy_window(&two_tracks, 2.0, 2.0)
             .await
-            .unwrap_err();
+            .unwrap();
+        assert!(scan.longest_audio_packet > 0.1, "{scan:?}");
+        let files = |id: i64| {
+            Ok::<_, String>(if id == 1 {
+                two_tracks.clone()
+            } else {
+                unreachable!()
+            })
+        };
+        let output = directory.path().join("refused.mp4");
+        let error = render(
+            None::<&Reporter>,
+            &[piece(1, 2.0, 2.0)],
+            files,
+            &output,
+            directory.path(),
+        )
+        .await
+        .unwrap_err();
         assert_eq!(error, QuickCutBlocked::LongAudioFrames.to_string());
         assert!(!output.exists());
         // A codec whose parameters carry no frame size: the packets are measured.
         let alac = directory.path().join("alac.mkv");
         let generated = ffmpeg_utils::ffmpeg_command()
             .args([
-                "-f", "lavfi", "-i", "testsrc2=s=320x180:r=30:d=12",
-                "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=8000:duration=12",
-                "-c:v", "libx264", "-preset", "ultrafast", "-g", "60", "-keyint_min", "60",
-                "-sc_threshold", "0", "-c:a", "alac", "-y",
+                "-f",
+                "lavfi",
+                "-i",
+                "testsrc2=s=320x180:r=30:d=12",
+                "-f",
+                "lavfi",
+                "-i",
+                "sine=frequency=440:sample_rate=8000:duration=12",
+                "-c:v",
+                "libx264",
+                "-preset",
+                "ultrafast",
+                "-g",
+                "60",
+                "-keyint_min",
+                "60",
+                "-sc_threshold",
+                "0",
+                "-c:a",
+                "alac",
+                "-y",
             ])
             .arg(&alac)
             .output()
             .await
             .unwrap();
-        assert!(generated.status.success(), "{}", String::from_utf8_lossy(&generated.stderr));
+        assert!(
+            generated.status.success(),
+            "{}",
+            String::from_utf8_lossy(&generated.stderr)
+        );
         let probe = ffmpeg_utils::probe_media(&alac).await.unwrap();
         assert_eq!(probe.audio_config.as_ref().map(|a| a.frame_size), Some(0));
-        let scan = ffmpeg_utils::scan_copy_window(&alac, 2.0, 2.0).await.unwrap();
+        let scan = ffmpeg_utils::scan_copy_window(&alac, 2.0, 2.0)
+            .await
+            .unwrap();
         assert!(scan.longest_audio_packet > 0.1, "{scan:?}");
         // A stream that reports no reorder delay but holds B-pictures.
         let fragmented = directory.path().join("fragmented.mp4");
         let generated = ffmpeg_utils::ffmpeg_command()
             .args([
-                "-f", "lavfi", "-i", "testsrc2=s=320x180:r=30:d=12",
-                "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=12",
-                "-c:v", "libx264", "-preset", "medium", "-g", "60", "-keyint_min", "60",
-                "-sc_threshold", "0", "-c:a", "aac", "-movflags", "frag_keyframe+empty_moov", "-y",
+                "-f",
+                "lavfi",
+                "-i",
+                "testsrc2=s=320x180:r=30:d=12",
+                "-f",
+                "lavfi",
+                "-i",
+                "sine=frequency=440:sample_rate=48000:duration=12",
+                "-c:v",
+                "libx264",
+                "-preset",
+                "medium",
+                "-g",
+                "60",
+                "-keyint_min",
+                "60",
+                "-sc_threshold",
+                "0",
+                "-c:a",
+                "aac",
+                "-movflags",
+                "frag_keyframe+empty_moov",
+                "-y",
             ])
             .arg(&fragmented)
             .output()
             .await
             .unwrap();
-        assert!(generated.status.success(), "{}", String::from_utf8_lossy(&generated.stderr));
-        let scan = ffmpeg_utils::scan_copy_window(&fragmented, 2.0, 2.0).await.unwrap();
+        assert!(
+            generated.status.success(),
+            "{}",
+            String::from_utf8_lossy(&generated.stderr)
+        );
+        let scan = ffmpeg_utils::scan_copy_window(&fragmented, 2.0, 2.0)
+            .await
+            .unwrap();
         assert!(scan.has_b_pictures, "{scan:?}");
     }
 
@@ -747,12 +1000,37 @@ mod tests {
         let source = directory.path().join("late-video.mp4");
         let generated = ffmpeg_utils::ffmpeg_command()
             .args([
-                "-f", "lavfi", "-i", "testsrc2=s=320x180:r=30:d=30",
-                "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=30",
-                "-itsoffset", "0.5", "-f", "lavfi", "-i", "testsrc2=s=320x180:r=30:d=30",
-                "-map", "2:v", "-map", "1:a",
-                "-c:v", "libx264", "-preset", "ultrafast", "-g", "60", "-keyint_min", "60",
-                "-sc_threshold", "0", "-c:a", "aac", "-y",
+                "-f",
+                "lavfi",
+                "-i",
+                "testsrc2=s=320x180:r=30:d=30",
+                "-f",
+                "lavfi",
+                "-i",
+                "sine=frequency=440:sample_rate=48000:duration=30",
+                "-itsoffset",
+                "0.5",
+                "-f",
+                "lavfi",
+                "-i",
+                "testsrc2=s=320x180:r=30:d=30",
+                "-map",
+                "2:v",
+                "-map",
+                "1:a",
+                "-c:v",
+                "libx264",
+                "-preset",
+                "ultrafast",
+                "-g",
+                "60",
+                "-keyint_min",
+                "60",
+                "-sc_threshold",
+                "0",
+                "-c:a",
+                "aac",
+                "-y",
             ])
             .arg(&source)
             .output()
@@ -764,33 +1042,66 @@ mod tests {
             String::from_utf8_lossy(&generated.stderr)
         );
         let probe = ffmpeg_utils::probe_media(&source).await.unwrap();
-        assert!(probe.video_start_time.unwrap() > 0.4, "{:?}", probe.video_start_time);
-        let files = |id: i64| Ok::<_, String>(if id == 1 { source.clone() } else { unreachable!() });
+        assert!(
+            probe.video_start_time.unwrap() > 0.4,
+            "{:?}",
+            probe.video_start_time
+        );
+        let files = |id: i64| {
+            Ok::<_, String>(if id == 1 {
+                source.clone()
+            } else {
+                unreachable!()
+            })
+        };
         let output = directory.path().join("refused.mp4");
-        let error = render(None::<&Reporter>, &[piece(1, 0.25, 2.25)], files, &output, directory.path())
-            .await
-            .unwrap_err();
+        let error = render(
+            None::<&Reporter>,
+            &[piece(1, 0.25, 2.25)],
+            files,
+            &output,
+            directory.path(),
+        )
+        .await
+        .unwrap_err();
         assert_eq!(error, QuickCutBlocked::BeforeFirstPicture.to_string());
         assert!(!output.exists());
         // A window inside the picture is cut, and reports the keyframe on the
         // container's clock: before the in point, never after it.
-        let files = |id: i64| Ok::<_, String>(if id == 1 { source.clone() } else { unreachable!() });
+        let files = |id: i64| {
+            Ok::<_, String>(if id == 1 {
+                source.clone()
+            } else {
+                unreachable!()
+            })
+        };
         let output = directory.path().join("cut.mp4");
-        let coverage = render(None::<&Reporter>, &[piece(1, 10.5, 2.0)], files, &output, directory.path())
-            .await
-            .unwrap();
+        let coverage = render(
+            None::<&Reporter>,
+            &[piece(1, 10.5, 2.0)],
+            files,
+            &output,
+            directory.path(),
+        )
+        .await
+        .unwrap();
         assert!(coverage[0].start <= 10.5, "{coverage:?}");
         assert_eq!(coverage[0].end, 12.5);
         assert_eq!(video_frame_count(&output).await, 60);
     }
-
 
     #[tokio::test]
     async fn several_pieces_are_refused_by_render_as_well() {
         type Reporter = crate::progress::progress_reporter::ProgressReporter;
         let directory = tempfile::tempdir().unwrap();
         let source = gop_source(directory.path()).await;
-        let files = |id: i64| Ok::<_, String>(if id == 1 { source.clone() } else { unreachable!() });
+        let files = |id: i64| {
+            Ok::<_, String>(if id == 1 {
+                source.clone()
+            } else {
+                unreachable!()
+            })
+        };
         let output = directory.path().join("joined.mp4");
         let error = render(
             None::<&Reporter>,

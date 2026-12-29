@@ -1,20 +1,18 @@
 <script lang="ts">
-  import { invoke, TAURI_ENV, listen } from "../invoker";
+  import { invoke, listen } from "../invoker";
   import { generateEventId } from "../interface";
-  import { uploadAndImportFiles, uploadFile } from "../web-upload";
-  import { hasBatchVideoExtension, isVideoFile, VIDEO_ACCEPT, VIDEO_EXTENSIONS, VIDEO_FORMAT_LABELS } from "../video-files";
-  import { Upload, X, CheckCircle } from "lucide-svelte";
+  import { VIDEO_EXTENSIONS, VIDEO_FORMAT_LABELS } from "../video-files";
+  import { formatSize } from "../size-format";
+  import { Upload, X, CheckCircle, Loader2 } from "lucide-svelte";
   import { onDestroy } from "svelte";
   import { open } from "@tauri-apps/plugin-dialog";
 
   interface Props {
     showDialog?: boolean;
-    roomId?: string | null;
     onImported?: () => void;
   }
 
-  let { showDialog = $bindable(false), roomId = null, onImported }: Props = $props();
-  const IMPORTED_VIDEO_ROOM = "bsr:import";
+  let { showDialog = $bindable(false), onImported }: Props = $props();
 
   let selectedFilePath: string | null = $state(null);
   let selectedFileName: string = $state("");
@@ -22,19 +20,13 @@
   let selectionRequest = 0;
   let videoTitle = $state("");
   let importing = $state(false);
-  let uploading = $state(false);
-  let uploadProgress = $state(0);
-  let activeUpload: XMLHttpRequest | null = null;
   let importListeners: AbortController | undefined;
-  let dragOver = $state(false);
-  let fileInput: HTMLInputElement = $state();
   let importProgress = $state("");
 
   // 批量导入状态
   let selectedFiles: string[] = $state([]);
   let batchImporting = $state(false);
   let currentFileIndex = $state(0);
-  let totalFiles = 0;
 
   // 获取当前正在处理的文件名（从文件路径中提取文件名）
   let currentFileName =
@@ -42,81 +34,31 @@
       ? selectedFiles[currentFileIndex - 1]?.split(/[/\\]/).pop() || "未知文件"
       : "");
 
-  // 格式化文件大小
-  function formatFileSize(sizeInBytes: number): string {
-    if (sizeInBytes === 0) return "0 B";
-
-    const units = ["B", "KB", "MB", "GB", "TB"];
-    const k = 1024;
-    let unitIndex = 0;
-    let size = sizeInBytes;
-
-    // 找到合适的单位
-    while (size >= k && unitIndex < units.length - 1) {
-      size /= k;
-      unitIndex++;
-    }
-
-    // 对于GB以上，显示2位小数；MB显示2位小数；KB及以下显示1位小数
-    const decimals = unitIndex >= 3 ? 2 : unitIndex >= 2 ? 2 : 1;
-
-    return size.toFixed(decimals) + " " + units[unitIndex];
-  }
-
   async function handleFileSelect() {
-    if (TAURI_ENV) {
-      // A picker or size lookup can outlive this dialog or a later selection.
-      const request = ++selectionRequest;
-      try {
-        const selected = await open({
-          multiple: true,
-          filters: [{ name: "视频文件", extensions: VIDEO_EXTENSIONS }],
-        });
+    if (importing) return;
+    // A picker or size lookup can outlive this dialog or a later selection.
+    const request = ++selectionRequest;
+    try {
+      const selected = await open({
+        multiple: true,
+        filters: [{ name: "视频文件", extensions: VIDEO_EXTENSIONS }],
+      });
 
-        if (request !== selectionRequest || !selected) return;
-        const paths = Array.isArray(selected) ? selected : [selected];
-        if (paths.length > 1) {
-          selectedFiles = paths;
-          await startBatchImport();
-        } else if (paths.length === 1) {
-          const filePath = paths[0];
-          setSelectedFile(filePath, 0);
-          const size = await invoke<number>("get_file_size", { filePath }).catch(() => 0);
-          if (request === selectionRequest) selectedFileSize = size;
-        }
-      } catch (error) {
-        if (request !== selectionRequest) return;
-        console.error("文件选择失败:", error);
-        alert("文件选择失败: " + error);
+      if (request !== selectionRequest || !selected) return;
+      const paths = Array.isArray(selected) ? selected : [selected];
+      if (paths.length > 1) {
+        selectedFiles = paths;
+        await startBatchImport();
+      } else if (paths.length === 1) {
+        const filePath = paths[0];
+        setSelectedFile(filePath, 0);
+        const size = await invoke<number>("get_file_size", { filePath }).catch(() => 0);
+        if (request === selectionRequest) selectedFileSize = size;
       }
-    } else {
-      // Web模式：触发文件输入
-      fileInput?.click();
-    }
-  }
-
-  async function handleFileInputChange(event: Event) {
-    const target = event.target as HTMLInputElement;
-    const files = Array.from(target.files ?? []);
-    // Allow the same file to be selected again after a failed upload.
-    target.value = "";
-    if (files.length) await uploadFiles(files);
-  }
-
-  async function handleDrop(event: DragEvent) {
-    event.preventDefault();
-    dragOver = false;
-
-    if (TAURI_ENV || uploading || importing) return;
-
-    const files = event.dataTransfer?.files;
-    if (files && files.length > 0) {
-      const file = files[0];
-      if (isVideoFile(file)) {
-        await uploadFiles([file]);
-      } else {
-        alert(`请选择支持的视频文件格式 (${VIDEO_FORMAT_LABELS})`);
-      }
+    } catch (error) {
+      if (request !== selectionRequest) return;
+      console.error("文件选择失败:", error);
+      alert("文件选择失败: " + error);
     }
   }
 
@@ -127,67 +69,10 @@
 
   function stopDialogWork() {
     clearSelectedFile();
-    activeUpload?.abort();
-    activeUpload = null;
     stopImportListeners();
   }
 
   onDestroy(stopDialogWork);
-
-  async function uploadFiles(files: File[]) {
-    if (uploading || importing) return;
-    const batch = files.length > 1;
-    if (batch) {
-      const invalid = files.find((file) => !hasBatchVideoExtension(file.name));
-      if (invalid) {
-        alert(`上传失败：不支持的文件格式: ${invalid.name}`);
-        return;
-      }
-    }
-    const xhr = new XMLHttpRequest();
-    selectedFilePath = null;
-    activeUpload = xhr;
-    uploading = !batch;
-    uploadProgress = 0;
-    if (batch) {
-      batchImporting = true;
-      importing = true;
-      selectedFiles = files.map((file) => file.name);
-      importProgress = `准备批量上传和导入 ${files.length} 个文件...`;
-    }
-    try {
-      const room = roomId || IMPORTED_VIDEO_ROOM;
-      function progress(percent: number, fraction: number) {
-        if (xhr !== activeUpload) return;
-        uploadProgress = percent;
-        if (batch) {
-          importProgress = `批量上传进度: ${uploadProgress}%`;
-          currentFileIndex = Math.min(Math.floor(fraction * files.length) + 1, files.length);
-        }
-      }
-      if (batch) {
-        await uploadAndImportFiles(xhr, files, room, progress);
-        if (xhr !== activeUpload) return;
-        showDialog = false;
-        onImported?.();
-      } else {
-        const path = await uploadFile(xhr, files[0], progress, room);
-        if (xhr !== activeUpload) return;
-        setSelectedFile(path, files[0].size);
-      }
-    } catch (error) {
-      if (xhr === activeUpload) {
-        alert(`上传失败：${error instanceof Error ? error.message : error}`);
-      }
-    } finally {
-      if (xhr === activeUpload) {
-        activeUpload = null;
-        uploading = false;
-        uploadProgress = 0;
-        if (batch) resetBatchImportState();
-      }
-    }
-  }
 
   function setSelectedFile(filePath: string, fileSize: number) {
     selectedFilePath = filePath;
@@ -218,7 +103,7 @@
         importProgress = payload.content;
         const match = importProgress.match(/正在导入第(\d+)个/);
         if (match) currentFileIndex = parseInt(match[1], 10);
-      }, undefined, signal);
+      }, signal);
       if (signal.aborted) return;
       await listen(`progress-finished:${eventId}`, ({ payload }) => {
         if (signal.aborted) return;
@@ -229,14 +114,15 @@
           clearSelectedFile();
           onImported?.();
         } else {
-          alert("导入失败: " + payload.message);
+          // A batch can finish with some files imported and others rejected.
+          if (batch) onImported?.();
+          alert(payload.message || "导入失败，请重试。");
         }
-      }, undefined, signal);
+      }, signal);
       if (signal.aborted) return;
       await invoke(batch ? "batch_import_external_videos" : "import_external_video", {
         eventId,
         ...source,
-        roomId: roomId || IMPORTED_VIDEO_ROOM,
       });
     } catch (error) {
       if (signal.aborted) return;
@@ -253,27 +139,22 @@
 
     batchImporting = true;
     importing = true;
-    totalFiles = selectedFiles.length;
     currentFileIndex = 0;
-    importProgress = `准备批量导入 ${totalFiles} 个文件...`;
+    importProgress = `准备批量导入 ${selectedFiles.length} 个文件...`;
 
     await runImport({ filePaths: selectedFiles });
   }
 
-  /**
-   * 重置批量导入状态
-   */
   function resetBatchImportState() {
     batchImporting = false;
     importing = false;
     importProgress = "";
     selectedFiles = [];
-    totalFiles = 0;
     currentFileIndex = 0;
   }
 
   async function startImport() {
-    if (!selectedFilePath) return;
+    if (importing || !selectedFilePath || !videoTitle.trim()) return;
 
     importing = true;
     importProgress = "准备导入...";
@@ -281,43 +162,12 @@
     await runImport({ filePath: selectedFilePath, title: videoTitle });
   }
 
-  /**
-   * 关闭对话框并重置所有状态
-   */
   function closeDialog() {
     stopDialogWork();
     showDialog = false;
-    uploading = false;
-    uploadProgress = 0;
-    importing = false;
-    importProgress = "";
-    // 重置批量导入状态
     resetBatchImportState();
   }
-
-  function handleDragOver(event: DragEvent) {
-    event.preventDefault();
-    if (!TAURI_ENV) {
-      dragOver = true;
-    }
-  }
-
-  function handleDragLeave() {
-    dragOver = false;
-  }
 </script>
-
-<!-- 隐藏的文件输入 -->
-{#if !TAURI_ENV}
-  <input
-    bind:this={fileInput}
-    type="file"
-    accept={VIDEO_ACCEPT}
-    multiple
-    style="display: none"
-    onchange={handleFileInputChange}
-  />
-{/if}
 
 {#if showDialog}
   <div class="ui-modal-backdrop">
@@ -325,6 +175,7 @@
       <div class="ui-modal-header">
         <h3 class="text-[14px] font-semibold text-fg">导入外部视频</h3>
         <button
+          aria-label="关闭"
           onclick={closeDialog}
           class="ui-btn ui-btn-sm ui-btn-icon ui-btn-ghost -mr-1.5"
         >
@@ -334,55 +185,10 @@
 
       <div class="ui-modal-body space-y-4">
         <!-- 文件选择区域 -->
-        <div
-          class="rounded-[10px] border border-dashed p-8 text-center transition-colors {dragOver
-            ? 'border-accent bg-accent-soft'
-            : 'border-line-strong bg-control/40'}"
-          role="presentation"
-          ondragover={handleDragOver}
-          ondragleave={handleDragLeave}
-          ondrop={handleDrop}
-        >
-          {#if uploading}
-            <!-- 上传进度 -->
+        <div class="rounded-[10px] border border-dashed border-line-strong bg-control/40 p-8 text-center">
+          {#if batchImporting}
             <div class="space-y-3">
-              <Upload class="mx-auto h-10 w-10 animate-bounce text-accent" />
-              <p class="text-[13px] font-medium text-fg">上传中...</p>
-              <div class="h-1.5 w-full overflow-hidden rounded-full bg-sunken">
-                <div
-                  class="h-1.5 rounded-full bg-accent transition-all"
-                  style="width: {uploadProgress}%"
-                ></div>
-              </div>
-              <p class="text-[11px] tabular-nums text-fg-muted">
-                {uploadProgress}%
-              </p>
-            </div>
-          {:else if batchImporting}
-            <!-- 批量导入中 -->
-            <div class="space-y-3">
-              <div class="flex items-center justify-center">
-                <svg
-                  class="h-10 w-10 animate-spin text-accent"
-                  xmlns="http://www.w3.org/2000/svg"
-                  fill="none"
-                  viewBox="0 0 24 24"
-                >
-                  <circle
-                    class="opacity-25"
-                    cx="12"
-                    cy="12"
-                    r="10"
-                    stroke="currentColor"
-                    stroke-width="4"
-                  ></circle>
-                  <path
-                    class="opacity-75"
-                    fill="currentColor"
-                    d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"
-                  ></path>
-                </svg>
-              </div>
+              <Loader2 class="mx-auto h-10 w-10 animate-spin text-accent" />
               <p class="text-[13px] font-medium text-fg">批量导入进行中...</p>
               <div class="text-[12px] text-fg-muted">{importProgress}</div>
               {#if currentFileName}
@@ -401,7 +207,7 @@
                 {selectedFileName}
               </p>
               <p class="text-[12px] text-fg-muted">
-                大小: {formatFileSize(selectedFileSize)}
+                大小: {formatSize(selectedFileSize)}
               </p>
               <p
                 class="break-all text-[11px] text-fg-faint"
@@ -410,6 +216,7 @@
                 {selectedFilePath}
               </p>
               <button
+                disabled={importing}
                 onclick={clearSelectedFile}
                 class="mt-1 text-[12px] text-danger-fg hover:underline"
               >
@@ -420,28 +227,12 @@
             <!-- 选择文件提示 -->
             <div class="space-y-2">
               <Upload class="mx-auto mb-1 h-10 w-10 text-fg-faint" />
-              {#if TAURI_ENV}
-                <p class="text-[13px] text-fg-secondary">
-                  点击按钮选择视频文件（支持多选）
-                </p>
-              {:else}
-                <p class="text-[13px] text-fg-secondary">
-                  拖拽视频文件到此处，或点击按钮选择文件（支持多选）
-                </p>
-              {/if}
+              <p class="text-[13px] text-fg-secondary">选择多个视频后将直接批量导入。</p>
               <p class="text-[11px] text-fg-muted">
                 支持 {VIDEO_FORMAT_LABELS} 格式
               </p>
+              <button onclick={handleFileSelect} class="ui-btn ui-btn-primary mt-4">选择文件</button>
             </div>
-          {/if}
-
-          {#if !uploading && !selectedFilePath && !batchImporting}
-            <button
-              onclick={handleFileSelect}
-              class="ui-btn ui-btn-primary mt-4"
-            >
-              {TAURI_ENV ? "选择文件" : "选择或拖拽文件"}
-            </button>
           {/if}
         </div>
 
@@ -455,6 +246,7 @@
               <input
                 id="video-title-input"
                 type="text"
+                disabled={importing}
                 bind:value={videoTitle}
                 class="ui-input w-full"
                 placeholder="输入视频标题"
@@ -466,37 +258,14 @@
 
       <!-- 操作按钮 - 固定在底部 -->
       <div class="ui-modal-footer">
-        <button onclick={closeDialog} class="ui-btn">取消</button>
+        <button onclick={closeDialog} class="ui-btn">{importing ? "关闭" : "取消"}</button>
         <button
           onclick={startImport}
-          disabled={!selectedFilePath ||
-            importing ||
-            !videoTitle.trim() ||
-            uploading ||
-            batchImporting}
-          class="inline-flex h-[30px] items-center gap-1.5 whitespace-nowrap rounded-[8px] bg-success px-[11px] text-[12px] font-medium text-white transition-colors hover:bg-success/90 disabled:cursor-not-allowed disabled:opacity-50 disabled:hover:bg-success"
+          disabled={!selectedFilePath || importing || !videoTitle.trim()}
+          class="ui-btn ui-btn-primary"
         >
           {#if importing}
-            <svg
-              class="h-3.5 w-3.5 animate-spin"
-              xmlns="http://www.w3.org/2000/svg"
-              fill="none"
-              viewBox="0 0 24 24"
-            >
-              <circle
-                class="opacity-25"
-                cx="12"
-                cy="12"
-                r="10"
-                stroke="currentColor"
-                stroke-width="4"
-              ></circle>
-              <path
-                class="opacity-75"
-                fill="currentColor"
-                d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"
-              ></path>
-            </svg>
+            <Loader2 class="h-3.5 w-3.5 animate-spin" />
           {/if}
           <span>{importing ? importProgress || "导入中..." : "开始导入"}</span>
         </button>

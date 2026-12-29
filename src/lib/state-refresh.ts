@@ -76,9 +76,9 @@ export function watchStateChanges(
   const resync = () => { if (ready && visible()) void refresh.run(); };
 
   void (async () => {
-    await Promise.all([...new Set([...events, "state-resync"])].map(async (event) => {
+    await Promise.all([...new Set(events)].map(async (event) => {
       try {
-        const unlisten = await listen(event, event === "state-resync" ? resync : schedule);
+        const unlisten = await listen(event, schedule);
         if (disposed) unlisten();
         else unlisteners.push(unlisten);
       } catch (error) {
@@ -93,7 +93,6 @@ export function watchStateChanges(
 
   const timer = setInterval(schedule, fallbackMs);
   document.addEventListener("visibilitychange", resync);
-  window.addEventListener("online", resync);
 
   return () => {
     disposed = true;
@@ -102,6 +101,5 @@ export function watchStateChanges(
     refresh.stop();
     for (const unlisten of unlisteners) unlisten();
     document.removeEventListener("visibilitychange", resync);
-    window.removeEventListener("online", resync);
   };
 }

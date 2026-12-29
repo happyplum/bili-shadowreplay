@@ -17,11 +17,12 @@ function editor() {
   const f = vm.createContext({
     calls, editable: true, busy: false, dirty: false, saving: false, posting: false,
     covers: null, confirmClose: false, generatingCover: false, saveError: "", coverEditorKey: 0,
-    base: { id: 0, source: "material", source_id: 3, file: "", updated_at: "", danmu: false },
-    danmu: true, settingsChanged: true, renderSettings: { bitrate_kbps: 12000 }, originalSettings: { bitrate_kbps: 10000 },
+    base: { id: 0, source: "project", source_id: 3, file: "", updated_at: "" },
+    settingsChanged: true, renderSettings: { bitrate_kbps: 12000, frame_interpolation: true, frame_interpolation_engine: "rife_vulkan" },
+    originalSettings: { bitrate_kbps: 10000 },
     profile: { title: "new", tid: 27 }, fallbackTid: undefined, uid: "", blocker: "",
-    upload: { source: "material" }, $state: { snapshot: structuredClone },
-    onClose: () => calls.push("closed"), onChanged: async () => {}, saveRoomTemplate() {},
+    upload: { source: "project" }, $state: { snapshot: structuredClone },
+    onClose: () => calls.push("closed"), onChanged: async () => {}, saveUploadTemplate() {},
     adopt: row => { f.base = row; }, invoke: async (cmd, args) => { calls.push([cmd, args]); return { id: 42 }; },
     generateEventId: () => "event", announceTask() {}, openTaskCenter() {}, settleTask() {},
   });
@@ -60,7 +61,8 @@ test("manual and AI cover changes stay local until an explicit save", async () =
   assert.equal(edit.uid, "", "saving needs no posting account");
   assert.equal(edit.coverProject, design.project);
   assert.equal(edit.covers, null, "JPEG preview must never replace its editable source");
-  assert.equal(edit.danmu.value, true);
+  assert.equal(edit.renderSettings.value.frame_interpolation, true);
+  assert.equal(edit.renderSettings.value.frame_interpolation_engine, "rife_vulkan");
   assert.equal(edit.renderSettings.value.bitrate_kbps, 12000);
   assert.equal(f.calls[2], "closed");
 });
@@ -88,7 +90,7 @@ test("direct posting uses the id returned by the explicit save", async () => {
   await f.post();
   assert.equal(f.calls[0][0], "save_upload_draft");
   assert.equal(f.calls[1][0], "post_upload");
-  assert.equal(f.calls[1][1].id, 42);
+  assert.deepEqual({ ...f.calls[1][1] }, { id: 42, eventId: "event" });
   assert.equal(f.calls[2], "closed");
 });
 

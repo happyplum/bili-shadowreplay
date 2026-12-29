@@ -1,19 +1,10 @@
 output = "./output"
-live_start_notify = true
-live_end_notify = true
 clip_notify = true
 post_notify = true
-auto_subtitle = false
 mcp_enabled = false
 mcp_port = 18763
-# whisper (local), whisper_online, powerlive, moss, or tencent.
-# Configure each cloud provider's credentials in Settings > Subtitles.
-subtitle_generator_type = "whisper_online"
-whisper_model = "./whisper_model.bin"
-whisper_prompt = "这是一段中文 你们好"
-openai_api_key = ""
-clip_name_format = "[{room_id}][{live_id}][{title}][{created_at}].mp4"
 
+# Used for AI-assisted cover design.
 [llm]
 # glm, kimi, deepseek, openrouter and openai use their official API addresses.
 # Use custom for another OpenAI-compatible address, or ollama for a local server.
@@ -21,30 +12,3 @@ provider = "openai"
 # endpoint = "https://example.com/v1" # Required for custom; optional for ollama.
 api_key = ""
 model = ""
-
-[auto_generate]
-enabled = false
-encode_danmu = false
-
-# One-time bootstrap only. After the first successful database import these
-# settings are DB-owned and omitted from saved TOML; use recording storage
-# settings/API to change them. Each new recording chooses the current default
-# unless its recorder has an explicit preference. Resumes keep their binding.
-[storage]
-default_backend = "default"
-
-# Preserve the old cache root on upgrade. Legacy archives are pinned during
-# import; changing defaults never redirects them. Removal retains archive rows
-# but disables file operations. Removed IDs stay reserved; use a new ID.
-[storage.backends.default]
-type = "local"
-root = "./cache"
-
-# Add S3-compatible or WebDAV backends and credentials through recording storage settings.
-# Remote storage credentials are not read from the application environment.
-# Never put credential values in this file.
-
-# [storage.backends.archive]
-# type = "local"
-# root = "/mnt/recordings"
-# Other custom adapters must register their IDs in app code.

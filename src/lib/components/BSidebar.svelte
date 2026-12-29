@@ -80,8 +80,11 @@
   </div>
   <!-- The divider starts below the title row, so the traffic lights never sit on it. -->
   <div class="flex min-h-0 flex-1 flex-col border-r border-line px-2 pb-3 pt-1">
-    <nav bind:this={nav} class="sidebar-scrollbar min-h-0 flex-1 space-y-0.5 overflow-y-auto" aria-label="主导航">
+    <nav bind:this={nav} class="sidebar-scrollbar flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto [&>*]:shrink-0" aria-label="主导航">
       {#each pages as page (page.label)}
+        {#if page.label === "设置"}
+          <div class="grow" aria-hidden="true"></div>
+        {/if}
         <SidebarItem
           label={page.label}
           active={activeUrl === page.label}

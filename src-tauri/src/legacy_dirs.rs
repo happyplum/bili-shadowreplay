@@ -96,27 +96,12 @@ fn relocated(path: &str, legacy: &AppDirs, current: &AppDirs) -> Option<String> 
 /// Point the paths of `config` that were inside the legacy directories to
 /// where they have moved, saving it if any has.
 pub fn relocate_config(config: &mut Config, legacy: &AppDirs, current: &AppDirs) {
-    let mut changed = false;
-    // Only the legacy default recording backend followed the old cache path.
-    // Session temp and unrelated/custom recording backends must never migrate.
-    if let Some(backend) = config.storage.backends.get_mut("default") {
-        if backend.kind == "local" {
-            if let Some(moved) = relocated(&backend.root, legacy, current) {
-                log::info!("Recording storage root {} moved to {moved}", backend.root);
-                backend.root = moved;
-                changed = true;
-            }
+    if let Some(moved) = relocated(&config.output, legacy, current) {
+        log::info!("Output directory moved to {moved}");
+        config.output = moved;
+        if let Err(error) = config.try_save() {
+            log::warn!("Failed to save relocated output: {error}");
         }
-    }
-    for path in [&mut config.output, &mut config.whisper_model] {
-        if let Some(moved) = relocated(path, legacy, current) {
-            log::info!("Config path {path} moved to {moved}");
-            *path = moved;
-            changed = true;
-        }
-    }
-    if changed {
-        config.save();
     }
 }
 

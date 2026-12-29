@@ -1,95 +1,70 @@
 // Prevents additional console window on Windows in release, DO NOT REMOVE!!
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+// GUI entry points are not registered by the Rust unit-test harness.
+#![cfg_attr(test, allow(dead_code))]
 
-mod agent;
-mod archive_storage;
-mod archive_timing;
-mod audio_utils;
 mod config;
 mod constants;
-mod danmu2ass;
 mod database;
-#[cfg(feature = "gui")]
 mod delta;
 mod events;
 mod feedback;
 mod ffmpeg;
 mod handlers;
-#[cfg(feature = "headless")]
-mod http_server;
 mod image_signature;
-#[cfg(any(feature = "gui", test))]
-#[cfg_attr(not(feature = "gui"), allow(dead_code))]
 mod legacy_dirs;
+mod llm;
 mod material;
 mod material_assets;
 mod mcp;
 mod migration;
-mod powerlive;
 mod preview_audio;
 mod progress;
 mod project;
-mod recorder_manager;
-mod recording_assets;
-mod recording_materialization;
 mod safe_path;
 mod state;
-#[cfg(feature = "gui")]
+#[cfg(not(test))]
 mod static_server;
-mod subtitle_generator;
 mod task;
 mod temp_storage;
-#[cfg(feature = "gui")]
+#[cfg(not(test))]
 mod tray;
-mod webhook;
 
-use chrono::Utc;
-use config::Config;
-use database::credentials::CredentialCipher;
-use database::Database;
-use events::EventBus;
-use migration::migration_methods::try_convert_clip_covers;
-use recorder_manager::RecorderManager;
 use simplelog::ConfigBuilder;
-use state::State;
-use std::fs::File;
-#[cfg(feature = "gui")]
-use std::fs::OpenOptions;
-#[cfg(feature = "gui")]
-use std::io;
-use std::path::Path;
-#[cfg(feature = "gui")]
-use std::path::PathBuf;
-use std::sync::Arc;
-use tokio::fs;
-use tokio::sync::RwLock;
+use tauri_plugin_sql::{Migration, MigrationKind};
 
-#[cfg(not(target_os = "windows"))]
+#[cfg(all(not(test), not(target_os = "windows")))]
 use std::os::unix::fs::MetadataExt;
-
-#[cfg(target_os = "windows")]
-use std::os::windows::fs::MetadataExt;
-
-#[cfg(feature = "gui")]
+#[cfg(not(test))]
 use {
+    chrono::Utc,
+    config::Config,
+    database::{credentials::CredentialCipher, Database},
+    events::EventBus,
+    migration::try_convert_clip_covers,
+    state::State,
+    std::{
+        fs::{File, OpenOptions},
+        io,
+        path::{Path, PathBuf},
+        sync::Arc,
+    },
     tauri::{Manager, WindowEvent},
-    tauri_plugin_sql::{Migration, MigrationKind},
+    tokio::{fs, sync::RwLock},
 };
-
-#[cfg(feature = "headless")]
+#[cfg(test)]
 use {
-    clap::Parser,
-    futures_core::future::BoxFuture,
-    migration::{Migration, MigrationKind},
-    sqlx::error::BoxDynError,
-    sqlx::migrate::Migration as SqlxMigration,
-    sqlx::migrate::MigrationSource,
+    futures::future::BoxFuture,
     sqlx::{
-        migrate::{MigrateDatabase, Migrator},
-        Pool, Sqlite,
+        error::BoxDynError,
+        migrate::{Migration as SqlxMigration, MigrationSource, Migrator},
     },
 };
 
+#[cfg(all(not(test), target_os = "windows"))]
+use std::os::windows::fs::MetadataExt;
+
+#[cfg(not(test))]
 /// open a log file, if file size exceeds 1MB, backup log file and create a new one.
 async fn open_log_file(log_dir: &Path) -> Result<File, Box<dyn std::error::Error>> {
     let log_filename = log_dir.join("bsr.log");
@@ -133,6 +108,7 @@ fn log_configs() -> (simplelog::Config, simplelog::Config) {
     (terminal, file)
 }
 
+#[cfg(not(test))]
 async fn setup_logging(log_dir: &Path) -> Result<(), Box<dyn std::error::Error>> {
     // mkdir if not exists
     if !log_dir.exists() {
@@ -157,7 +133,7 @@ async fn setup_logging(log_dir: &Path) -> Result<(), Box<dyn std::error::Error>>
     Ok(())
 }
 
-#[cfg(feature = "gui")]
+#[cfg(not(test))]
 fn ensure_database_access(app_config_dir: &Path) -> io::Result<()> {
     std::fs::create_dir_all(app_config_dir)?;
 
@@ -186,13 +162,14 @@ fn ensure_database_access(app_config_dir: &Path) -> io::Result<()> {
     Ok(())
 }
 
-#[cfg(feature = "gui")]
+#[cfg(not(test))]
 fn app_config_dir(identifier: &str) -> io::Result<PathBuf> {
     platform_dirs::AppDirs::new(Some(identifier), false)
         .map(|dirs| dirs.config_dir)
         .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "系统未提供应用配置目录"))
 }
 
+// SQLite checks the exact SQL of released migrations, including tables that are now archival.
 fn get_migrations() -> Vec<Migration> {
     vec![
         Migration {
@@ -638,31 +615,81 @@ fn get_migrations() -> Vec<Migration> {
         Migration {
             version: 26,
             description: "add_recording_storage_bindings",
-            sql: database::storage::SCHEMA_SQL,
+            sql: "
+    CREATE TABLE IF NOT EXISTS recording_storage_bindings (
+        platform TEXT NOT NULL,
+        room_id TEXT NOT NULL,
+        live_id TEXT NOT NULL,
+        storage_id TEXT NOT NULL CHECK(length(storage_id) > 0),
+        PRIMARY KEY (platform, room_id, live_id)
+    );
+    CREATE TABLE IF NOT EXISTS recording_storage_backends (
+        storage_id TEXT PRIMARY KEY NOT NULL,
+        kind TEXT NOT NULL,
+        location TEXT NOT NULL
+    );
+",
             kind: MigrationKind::Up,
         },
         Migration {
             version: 27,
             description: "add_recorder_storage_selection",
-            sql: database::recorder::STORAGE_BACKEND_MIGRATION_SQL,
+            sql: "ALTER TABLE recorders ADD COLUMN storage_backend_id TEXT;",
             kind: MigrationKind::Up,
         },
         Migration {
             version: 28,
             description: "persist_recording_storage_configuration",
-            sql: database::storage::CONFIG_SCHEMA_SQL,
+            sql: "
+    CREATE TABLE IF NOT EXISTS recording_storage_configuration (
+        singleton INTEGER PRIMARY KEY CHECK(singleton = 1),
+        default_backend TEXT NOT NULL,
+        legacy_backend TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS recording_storage_enabled (
+        storage_id TEXT PRIMARY KEY NOT NULL
+    );
+    CREATE VIEW IF NOT EXISTS recording_records AS
+        SELECT r.*,
+            COALESCE(binding.storage_id, config.legacy_backend, 'default') AS storage_backend_id,
+            (enabled.storage_id IS NOT NULL AND backend.kind = 'local') AS storage_available,
+            CASE WHEN enabled.storage_id IS NULL THEN 'Storage backend is removed or unconfigured'
+                 WHEN backend.kind != 'local' THEN 'Storage backend type is unavailable'
+                 ELSE NULL END AS storage_unavailable_reason
+        FROM records r
+        LEFT JOIN recording_storage_bindings binding
+          ON binding.platform = r.platform AND binding.room_id = r.room_id AND binding.live_id = r.live_id
+        LEFT JOIN recording_storage_configuration config ON config.singleton = 1
+        LEFT JOIN recording_storage_enabled enabled
+          ON enabled.storage_id = COALESCE(binding.storage_id, config.legacy_backend, 'default')
+        LEFT JOIN recording_storage_backends backend ON backend.storage_id = enabled.storage_id;
+",
             kind: MigrationKind::Up,
         },
         Migration {
             version: 29,
             description: "prevent_deleted_recording_resurrection",
-            sql: database::storage::DELETION_SCHEMA_SQL,
+            sql: "
+    CREATE TABLE IF NOT EXISTS recording_storage_deletions (
+        platform TEXT NOT NULL,
+        room_id TEXT NOT NULL,
+        live_id TEXT NOT NULL,
+        PRIMARY KEY (platform, room_id, live_id)
+    );
+",
             kind: MigrationKind::Up,
         },
         Migration {
             version: 30,
             description: "journal_recording_storage_transfers",
-            sql: database::storage_transfer::SCHEMA_SQL,
+            sql: "
+CREATE TABLE IF NOT EXISTS recording_storage_transfers (
+    platform TEXT NOT NULL, room_id TEXT NOT NULL, live_id TEXT NOT NULL,
+    source_id TEXT NOT NULL, target_id TEXT NOT NULL, token TEXT NOT NULL UNIQUE,
+    manifest TEXT NOT NULL, phase TEXT NOT NULL CHECK(phase IN ('copying', 'cleanup', 'finalizing')),
+    mode TEXT NOT NULL CHECK(mode IN ('copy', 'rename')),
+    PRIMARY KEY(platform, room_id, live_id)
+);",
             kind: MigrationKind::Up,
         },
         // Room numbers are not unique across platforms. A room_id-only primary
@@ -693,37 +720,157 @@ fn get_migrations() -> Vec<Migration> {
         Migration {
             version: 32,
             description: "enable_s3_recording_storage",
-            sql: database::storage::S3_SCHEMA_SQL,
+            sql: "
+    DROP VIEW IF EXISTS recording_records;
+    CREATE VIEW recording_records AS
+        SELECT r.*,
+            COALESCE(binding.storage_id, config.legacy_backend, 'default') AS storage_backend_id,
+            (enabled.storage_id IS NOT NULL AND backend.kind IN ('local', 's3')) AS storage_available,
+            CASE WHEN enabled.storage_id IS NULL THEN 'Storage backend is removed or unconfigured'
+                 WHEN backend.kind NOT IN ('local', 's3') THEN 'Storage backend type is unavailable'
+                 ELSE NULL END AS storage_unavailable_reason
+        FROM records r
+        LEFT JOIN recording_storage_bindings binding
+          ON binding.platform = r.platform AND binding.room_id = r.room_id AND binding.live_id = r.live_id
+        LEFT JOIN recording_storage_configuration config ON config.singleton = 1
+        LEFT JOIN recording_storage_enabled enabled
+          ON enabled.storage_id = COALESCE(binding.storage_id, config.legacy_backend, 'default')
+        LEFT JOIN recording_storage_backends backend ON backend.storage_id = enabled.storage_id;
+",
             kind: MigrationKind::Up,
         },
         Migration {
             version: 33,
             description: "persist_s3_storage_credentials",
-            sql: database::storage::CREDENTIALS_SCHEMA_SQL,
+            sql: "
+    CREATE TABLE IF NOT EXISTS recording_storage_credentials (
+        storage_id TEXT PRIMARY KEY NOT NULL,
+        credentials TEXT NOT NULL,
+        encrypted INTEGER NOT NULL,
+        revision TEXT NOT NULL
+    );
+    UPDATE recording_storage_backends
+       SET location = json_remove(location, '$.credentials_env')
+     WHERE kind = 's3' AND json_valid(location)
+       AND json_type(location, '$.credentials_env') IS NOT NULL;
+",
             kind: MigrationKind::Up,
         },
         Migration {
             version: 34,
             description: "support_object_storage_transfers",
-            sql: database::storage_transfer::OBJECT_SCHEMA_SQL,
+            sql: "
+CREATE TABLE recording_storage_transfers_objects (
+    platform TEXT NOT NULL, room_id TEXT NOT NULL, live_id TEXT NOT NULL,
+    source_id TEXT NOT NULL, target_id TEXT NOT NULL, token TEXT NOT NULL UNIQUE,
+    manifest TEXT NOT NULL, phase TEXT NOT NULL CHECK(phase IN ('copying', 'cleanup', 'finalizing')),
+    mode TEXT NOT NULL CHECK(mode IN ('copy', 'rename', 'object')),
+    PRIMARY KEY(platform, room_id, live_id)
+);
+INSERT INTO recording_storage_transfers_objects
+    SELECT platform, room_id, live_id, source_id, target_id, token, manifest, phase, mode
+    FROM recording_storage_transfers;
+DROP TABLE recording_storage_transfers;
+ALTER TABLE recording_storage_transfers_objects RENAME TO recording_storage_transfers;
+",
             kind: MigrationKind::Up,
         },
         Migration {
             version: 35,
             description: "stage_storage_owned_recording_catalogs",
-            sql: database::catalog::SCHEMA_SQL,
+            sql: "
+    CREATE TABLE IF NOT EXISTS catalog_legacy_imports (
+        source_id TEXT PRIMARY KEY NOT NULL,
+        import_id TEXT UNIQUE NOT NULL,
+        storage_uuid TEXT UNIQUE NOT NULL,
+        plan TEXT NOT NULL,
+        complete INTEGER NOT NULL DEFAULT 0 CHECK(complete IN (0, 1))
+    );
+    CREATE TABLE IF NOT EXISTS catalog_legacy_entries (
+        import_id TEXT NOT NULL,
+        ordinal INTEGER NOT NULL CHECK(ordinal >= 0),
+        record TEXT NOT NULL,
+        PRIMARY KEY(import_id, ordinal)
+    );
+    CREATE TABLE IF NOT EXISTS catalog_mounts (
+        alias TEXT PRIMARY KEY NOT NULL CHECK(length(alias) > 0),
+        storage_uuid TEXT UNIQUE NOT NULL,
+        epoch TEXT UNIQUE NOT NULL,
+        online INTEGER NOT NULL DEFAULT 0 CHECK(online IN (0, 1)),
+        error TEXT
+    );
+    CREATE TABLE IF NOT EXISTS catalog_projection_heads (
+        storage_uuid TEXT PRIMARY KEY NOT NULL,
+        generation TEXT,
+        revision INTEGER NOT NULL DEFAULT -1
+    );
+    CREATE TABLE IF NOT EXISTS catalog_projection_entries (
+        storage_uuid TEXT NOT NULL,
+        generation TEXT NOT NULL,
+        recording_uuid TEXT NOT NULL,
+        created_at_ms INTEGER NOT NULL,
+        length REAL NOT NULL CHECK(length >= 0),
+        size INTEGER NOT NULL CHECK(size >= 0),
+        entry TEXT NOT NULL,
+        PRIMARY KEY(storage_uuid, generation, recording_uuid)
+    );
+    CREATE INDEX IF NOT EXISTS catalog_projection_time
+        ON catalog_projection_entries(created_at_ms DESC, storage_uuid, recording_uuid);
+",
             kind: MigrationKind::Up,
         },
         Migration {
             version: 36,
             description: "activate_storage_owned_recording_catalogs",
-            sql: database::catalog::runtime::SCHEMA_SQL,
+            sql: "
+    CREATE TABLE catalog_original_records AS SELECT * FROM records;
+    CREATE TABLE catalog_original_summaries AS SELECT * FROM record_summaries;
+    CREATE TABLE catalog_runtime_backends (
+        alias TEXT PRIMARY KEY, storage_uuid TEXT UNIQUE,
+        ready INTEGER NOT NULL DEFAULT 0, writable INTEGER NOT NULL DEFAULT 0,
+        error TEXT
+    );
+    CREATE TABLE catalog_record_links (
+        live_id TEXT PRIMARY KEY, storage_uuid TEXT NOT NULL,
+        recording_uuid TEXT NOT NULL, revision INTEGER NOT NULL
+    );
+    CREATE TABLE catalog_record_keys (
+        live_id TEXT PRIMARY KEY, recording_uuid TEXT NOT NULL
+    );
+    CREATE TABLE catalog_active_recordings (
+        live_id TEXT PRIMARY KEY, storage_uuid TEXT NOT NULL
+    );
+    CREATE TABLE catalog_transfer_intents (
+        token TEXT PRIMARY KEY, source_uuid TEXT NOT NULL, target_uuid TEXT NOT NULL,
+        entry TEXT NOT NULL
+    );
+    CREATE TABLE catalog_room_preferences (
+        platform TEXT NOT NULL, room_id TEXT NOT NULL, storage_uuid TEXT NOT NULL,
+        PRIMARY KEY(platform, room_id)
+    );
+",
             kind: MigrationKind::Up,
         },
         Migration {
             version: 37,
             description: "enable_webdav_recording_storage",
-            sql: database::storage::WEBDAV_SCHEMA_SQL,
+            sql: "
+    DROP VIEW IF EXISTS recording_records;
+    CREATE VIEW recording_records AS
+        SELECT r.*,
+            COALESCE(binding.storage_id, config.legacy_backend, 'default') AS storage_backend_id,
+            (enabled.storage_id IS NOT NULL AND backend.kind IN ('local', 's3', 'webdav')) AS storage_available,
+            CASE WHEN enabled.storage_id IS NULL THEN 'Storage backend is removed or unconfigured'
+                 WHEN backend.kind NOT IN ('local', 's3', 'webdav') THEN 'Storage backend type is unavailable'
+                 ELSE NULL END AS storage_unavailable_reason
+        FROM records r
+        LEFT JOIN recording_storage_bindings binding
+          ON binding.platform = r.platform AND binding.room_id = r.room_id AND binding.live_id = r.live_id
+        LEFT JOIN recording_storage_configuration config ON config.singleton = 1
+        LEFT JOIN recording_storage_enabled enabled
+          ON enabled.storage_id = COALESCE(binding.storage_id, config.legacy_backend, 'default')
+        LEFT JOIN recording_storage_backends backend ON backend.storage_id = enabled.storage_id;
+",
             kind: MigrationKind::Up,
         },
         Migration {
@@ -735,13 +882,34 @@ fn get_migrations() -> Vec<Migration> {
         Migration {
             version: 39,
             description: "cache_complete_storage_catalog_documents",
-            sql: recording_catalog::CACHE_SCHEMA,
+            sql: "
+    CREATE TABLE catalog_document_cache (
+        storage_uuid TEXT NOT NULL, recording_uuid TEXT NOT NULL, document BLOB NOT NULL,
+        PRIMARY KEY(storage_uuid, recording_uuid)
+    );
+    CREATE TABLE catalog_cache_heads (
+        storage_uuid TEXT PRIMARY KEY NOT NULL, complete INTEGER NOT NULL, projected_epoch TEXT
+    );
+",
             kind: MigrationKind::Up,
         },
         Migration {
             version: 40,
             description: "preserve_legacy_catalog_adoptions",
-            sql: database::catalog::import::SCHEMA_SQL,
+            sql: "
+    CREATE TABLE catalog_legacy_matches (
+        import_id TEXT NOT NULL, live_id TEXT NOT NULL, recording_uuid TEXT NOT NULL,
+        record TEXT, frozen_ordinal INTEGER CHECK(frozen_ordinal>=0),
+        CHECK((record IS NULL) != (frozen_ordinal IS NULL)),
+        PRIMARY KEY(import_id,live_id), UNIQUE(import_id,frozen_ordinal),
+        FOREIGN KEY(import_id,frozen_ordinal) REFERENCES catalog_legacy_entries(import_id,ordinal)
+    );
+    CREATE INDEX catalog_legacy_matches_live ON catalog_legacy_matches(live_id);
+    CREATE INDEX catalog_legacy_matches_uuid ON catalog_legacy_matches(recording_uuid);
+    CREATE INDEX catalog_record_keys_uuid ON catalog_record_keys(recording_uuid);
+    CREATE INDEX catalog_record_links_uuid ON catalog_record_links(recording_uuid);
+    CREATE INDEX recording_storage_bindings_live ON recording_storage_bindings(live_id);
+",
             kind: MigrationKind::Up,
         },
         // Recorder progress and permanent catalog UUID reservations both address a
@@ -763,11 +931,11 @@ fn get_migrations() -> Vec<Migration> {
     ]
 }
 
-#[cfg(feature = "headless")]
+#[cfg(test)]
 #[derive(Debug)]
 struct MigrationList(Vec<Migration>);
 
-#[cfg(feature = "headless")]
+#[cfg(test)]
 impl MigrationSource<'static> for MigrationList {
     fn resolve(self) -> BoxFuture<'static, std::result::Result<Vec<SqlxMigration>, BoxDynError>> {
         Box::pin(async move {
@@ -777,7 +945,7 @@ impl MigrationSource<'static> for MigrationList {
                     migrations.push(SqlxMigration::new(
                         migration.version,
                         migration.description.into(),
-                        migration.kind.into(),
+                        sqlx::migrate::MigrationType::ReversibleUp,
                         migration.sql.into(),
                         false,
                     ));
@@ -788,7 +956,7 @@ impl MigrationSource<'static> for MigrationList {
     }
 }
 
-#[cfg(all(test, feature = "headless"))]
+#[cfg(test)]
 mod storage_migration_tests {
     use super::*;
 
@@ -925,125 +1093,10 @@ mod storage_migration_tests {
         .await
         .unwrap();
         assert_eq!(obsolete_table, 0);
-        let db = database::Database::new(
-            pool,
-            database::credentials::CredentialCipher::new(&[0; 32]).unwrap(),
-            events::EventBus::new(),
-        );
-        let storage = config::StorageConfig::local("/existing/cache".into());
-        db.initialize_storage_config(&storage).await.unwrap();
-        assert_eq!(db.storage_config().await.unwrap(), storage);
-        assert_eq!(
-            db.recording_storage_id("bilibili", "123", "existing")
-                .await
-                .unwrap()
-                .as_deref(),
-            Some("default"),
-        );
     }
 }
 
-#[cfg(feature = "headless")]
-async fn setup_server_state(args: &Args) -> Result<State, Box<dyn std::error::Error>> {
-    use std::path::PathBuf;
-
-    use crate::task::TaskManager;
-
-    setup_logging(Path::new("./")).await?;
-    log::info!("Setting up server state...");
-    let config_path = PathBuf::from(&args.config);
-    let cache_path = PathBuf::from("./cache");
-    let output_path = PathBuf::from("./output");
-    let resource_dir = if cfg!(debug_assertions) {
-        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-    } else {
-        std::env::current_exe()?
-            .parent()
-            .ok_or("Headless executable has no parent directory")?
-            .to_path_buf()
-    };
-    let config = match Config::load(&config_path, &cache_path, &output_path) {
-        Ok(config) => config,
-        Err(e) => {
-            log::error!("Failed to load config: {e}");
-            return Err(e.into());
-        }
-    };
-    let config = Arc::new(RwLock::new(config));
-    // connect to sqlite database
-
-    let conn_url = format!("sqlite:{}/data_v2.db", args.db);
-    // create db folder if not exists
-    if !Path::new(&args.db).exists() {
-        std::fs::create_dir_all(&args.db)?;
-    }
-    if !Sqlite::database_exists(&conn_url).await.unwrap_or(false) {
-        Sqlite::create_database(&conn_url).await?;
-    }
-    let db_pool: Pool<Sqlite> = Pool::connect(&conn_url).await?;
-    let migrations = get_migrations();
-
-    let migrator = Migrator::new(MigrationList(migrations)).await?;
-    migrator.run(&db_pool).await?;
-
-    let credentials = CredentialCipher::load(&db_pool).await?;
-    let events = EventBus::new();
-    let db = Arc::new(Database::new(db_pool, credentials, events.clone()));
-    db.recover_on_startup().await?;
-
-    archive_storage::ArchiveStorage::new(db.clone(), config.clone())
-        .initialize()
-        .await?;
-
-    let webhook_poster =
-        webhook::poster::create_webhook_poster(&config.read().await.webhook_url, None)
-            .map_err(|e| e.to_string())?;
-    let mut task_manager = TaskManager::new();
-    task_manager.start();
-    let task_manager = Arc::new(task_manager);
-    let recorder_manager = Arc::new(RecorderManager::new(
-        events.clone(),
-        db.clone(),
-        config.clone(),
-        task_manager.clone(),
-        resource_dir.clone(),
-        webhook_poster.clone(),
-    ));
-
-    if !args.readonly {
-        let _ = try_convert_clip_covers(&db, config.read().await.output.clone().into()).await;
-    }
-    recorder_manager
-        .archive_storage()
-        .start_catalogs(args.readonly)
-        .await?;
-    db.catalog_startup_blocked
-        .store(false, std::sync::atomic::Ordering::Release);
-    tokio::spawn(crate::handlers::project::create_legacy_projects(
-        db.clone(),
-        config.read().await.output.clone().into(),
-    ));
-
-    let state = State {
-        mcp_server: Arc::new(mcp::McpServer::default()),
-        agent: Default::default(),
-        temp_storage: temp_storage::TempStorage::new()?,
-        db,
-        config,
-        webhook_poster,
-        recorder_manager,
-        task_manager,
-        events,
-        resource_dir,
-        readonly: args.readonly,
-    };
-    state
-        .recorder_manager
-        .on_material_created(crate::handlers::video::material_hook(&state));
-    Ok(state)
-}
-
-#[cfg(feature = "gui")]
+#[cfg(not(test))]
 async fn setup_app_state(app: &tauri::App) -> Result<Option<State>, Box<dyn std::error::Error>> {
     use platform_dirs::AppDirs;
     use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
@@ -1054,10 +1107,28 @@ async fn setup_app_state(app: &tauri::App) -> Result<Option<State>, Box<dyn std:
     setup_logging(&log_dir).await?;
 
     log::info!("Setting up app state...");
+    #[cfg(not(feature = "e2e"))]
     let app_dirs =
         AppDirs::new(Some(&app.config().identifier), false).ok_or("系统未提供应用配置目录")?;
+    #[cfg(feature = "e2e")]
+    let app_dirs = {
+        let root = PathBuf::from(std::env::var_os("BSR_E2E_DIR").ok_or("missing test directory")?);
+        if !root.is_absolute() || !root.is_dir() {
+            return Err("invalid test directory".into());
+        }
+        AppDirs {
+            cache_dir: root.join("cache"),
+            config_dir: root.clone(),
+            data_dir: root.clone(),
+            state_dir: root,
+        }
+    };
     // Older versions kept the config, cache and output under another name.
-    let legacy = AppDirs::new(Some(legacy_dirs::LEGACY_IDENTIFIER), false);
+    let legacy = if cfg!(feature = "e2e") {
+        None
+    } else {
+        AppDirs::new(Some(legacy_dirs::LEGACY_IDENTIFIER), false)
+    };
     if let Some(legacy) = &legacy {
         legacy_dirs::migrate(legacy, &app_dirs);
     }
@@ -1065,15 +1136,9 @@ async fn setup_app_state(app: &tauri::App) -> Result<Option<State>, Box<dyn std:
         Some(legacy) => legacy_dirs::config_path(legacy, &app_dirs, "Conf.toml"),
         None => app_dirs.config_dir.join("Conf.toml"),
     };
-    let cache_path = app_dirs.cache_dir.join("cache");
     let output_path = app_dirs.data_dir.join("output");
-    let mut resource_dir = app.path().resource_dir()?;
-    #[cfg(debug_assertions)]
-    if !resource_dir.join("silero_vad.onnx").is_file() {
-        resource_dir = Path::new(env!("CARGO_MANIFEST_DIR")).to_path_buf();
-    }
     log::info!("Loading config from {config_path:?}");
-    let mut config = match Config::load(&config_path, &cache_path, &output_path) {
+    let mut config = match Config::load(&config_path, &output_path) {
         Ok(config) => config,
         Err(e) => {
             log::error!("Failed to load config, exiting: {e}");
@@ -1093,14 +1158,28 @@ async fn setup_app_state(app: &tauri::App) -> Result<Option<State>, Box<dyn std:
         .get("sqlite:data_v2.db")
         .ok_or("sqlite:data_v2.db is not registered")?;
     let tauri_plugin_sql::DbPool::Sqlite(sqlite_pool) = dbpool;
-    let credentials = match CredentialCipher::load(sqlite_pool).await {
+    let loaded = if cfg!(feature = "e2e") {
+        CredentialCipher::new(&rand::random::<[u8; 32]>())
+    } else {
+        CredentialCipher::load(sqlite_pool).await
+    };
+    let credentials = match loaded {
         Ok(credentials) => credentials,
+        Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
+            // Account deletion cannot unlock the keychain or replace a missing
+            // key shared with credentials saved by older versions.
+            let handle = app.handle().clone();
+            app.dialog()
+                .message(error.to_string())
+                .title("bili-shadowreplay")
+                .kind(MessageDialogKind::Error)
+                .show(move |_| handle.exit(1));
+            return Ok(None);
+        }
         Err(error)
             if matches!(
                 error.kind(),
-                io::ErrorKind::NotFound
-                    | io::ErrorKind::PermissionDenied
-                    | io::ErrorKind::InvalidData
+                io::ErrorKind::NotFound | io::ErrorKind::InvalidData
             ) =>
         {
             let pool = sqlite_pool.clone();
@@ -1141,91 +1220,37 @@ async fn setup_app_state(app: &tauri::App) -> Result<Option<State>, Box<dyn std:
     if let Some(legacy) = &legacy {
         legacy_dirs::relocate_uploads(&db, legacy, &app_dirs).await;
     }
-    archive_storage::ArchiveStorage::new(db.clone(), config.clone())
-        .initialize()
-        .await?;
-    let webhook_poster =
-        webhook::poster::create_webhook_poster(&config.read().await.webhook_url, None)
-            .map_err(|e| e.to_string())?;
     let mut task_manager = TaskManager::new();
     task_manager.start();
-
-    let task_manager = Arc::new(task_manager);
-
-    let recorder_manager = Arc::new(RecorderManager::new(
-        app.app_handle().clone(),
-        events.clone(),
-        db.clone(),
-        config.clone(),
-        task_manager.clone(),
-        resource_dir.clone(),
-        webhook_poster.clone(),
-    ));
-
     let temp_storage = temp_storage::TempStorage::new()?;
-    let static_server = Arc::new(
-        start_static_server(
-            config.clone(),
-            recorder_manager.clone(),
-            temp_storage.clone(),
-        )
-        .await?,
-    );
-
+    let static_server = Arc::new(start_static_server(config.clone(), temp_storage.clone()).await?);
     let state = State {
         mcp_server: Arc::new(mcp::McpServer::default()),
-        agent: Default::default(),
         temp_storage,
         events,
         db,
         config,
-        recorder_manager,
-        task_manager,
+        task_manager: Arc::new(task_manager),
         static_server,
         app_handle: app.handle().clone(),
-        resource_dir,
-        webhook_poster,
     };
-    state
-        .recorder_manager
-        .on_material_created(crate::handlers::video::material_hook(&state));
     Ok(Some(state))
 }
 
-/// Load catalogs after State is registered so the desktop can show read-only
-/// previews while other mounts are connecting. Legacy recording import is manual.
-#[cfg(feature = "gui")]
-async fn initialize_app_catalogs(state: State) {
-    let db = &state.db;
-    let manager = &state.recorder_manager;
-    let output_path = state.config.read().await.output.clone();
-    let _ = try_convert_clip_covers(db, output_path.clone().into()).await;
-    match manager.archive_storage().start_catalogs(false).await {
-        Ok(()) => {
-            db.catalog_startup_blocked
-                .store(false, std::sync::atomic::Ordering::Release);
-            tauri::async_runtime::spawn(crate::handlers::project::create_legacy_projects(
-                db.clone(),
-                output_path.into(),
-            ));
-        }
-        Err(error) => {
-            log::error!("Storage catalog initialization failed: {error}");
-            *db.catalog_startup_error
-                .write()
-                .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(error.to_string());
-        }
+#[cfg(not(test))]
+async fn migrate_legacy_materials(state: State) {
+    let output = PathBuf::from(&state.config.read().await.output);
+    if let Err(error) = try_convert_clip_covers(&state.db, output.clone()).await {
+        log::warn!("Failed to migrate legacy covers: {error}");
     }
-    // Also emit on failure or an empty catalog, so every loading view settles.
-    db.startup_preview.clear();
-    db.notify_change(events::DataChange::Records);
+    crate::handlers::project::create_legacy_projects(state.db, output).await;
 }
 
-#[cfg(feature = "gui")]
+#[cfg(not(test))]
 fn setup_plugins(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<tauri::Wry> {
     let migrations = get_migrations();
     let updater = tauri_plugin_updater::Builder::new();
-    // Keep CPU and CUDA installations on their respective Windows release tracks.
+    // Keep existing Windows installations on their current update channel.
     #[cfg(target_os = "windows")]
     let updater = updater.target(delta::target());
     let builder = builder
@@ -1242,7 +1267,6 @@ fn setup_plugins(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<tauri::W
                 .build(),
         )
         .plugin(tauri_plugin_http::init())
-        .plugin(tauri_plugin_fs::init())
         .plugin(tauri_plugin_shell::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_autostart::init(
@@ -1255,7 +1279,7 @@ fn setup_plugins(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<tauri::W
     builder
 }
 
-#[cfg(all(feature = "gui", target_os = "macos"))]
+#[cfg(all(not(test), target_os = "macos"))]
 fn remove_legacy_macos_launch_agent() {
     let Some(home) = std::env::var_os("HOME") else {
         return;
@@ -1273,12 +1297,9 @@ fn remove_legacy_macos_launch_agent() {
     }
 }
 
-#[cfg(feature = "gui")]
+#[cfg(not(test))]
 fn setup_event_handlers(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<tauri::Wry> {
     builder.on_window_event(|window, event| {
-        if let WindowEvent::Destroyed = event {
-            window.state::<State>().events.remove_window(window.label());
-        }
         if let WindowEvent::CloseRequested { api, .. } = event {
             // main window is not closable
             if window.label() == "main" {
@@ -1291,109 +1312,38 @@ fn setup_event_handlers(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<t
     })
 }
 
-#[cfg(feature = "gui")]
+#[cfg(not(test))]
 fn setup_invoke_handlers(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<tauri::Wry> {
     builder.invoke_handler(tauri::generate_handler![
         crate::delta::install_delta,
-        crate::handlers::events::set_event_rooms,
+        crate::feedback::submit_feedback,
         crate::handlers::account::get_accounts,
         crate::handlers::account::add_account,
         crate::handlers::account::remove_account,
-        crate::handlers::account::get_account_count,
         crate::handlers::account::get_qr_status,
         crate::handlers::account::get_qr,
         crate::handlers::config::get_config,
-        crate::handlers::config::get_storage_catalog_status,
-        crate::handlers::config::sync_storage_catalog,
-        crate::handlers::config::get_storage_initialization_status,
-        crate::handlers::config::request_settings,
         crate::handlers::config::get_mcp_server_status,
         crate::handlers::config::update_mcp_server,
         crate::handlers::config::get_llm_config,
         crate::handlers::config::list_llm_models,
         crate::handlers::config::get_static_port,
-        crate::handlers::config::set_storage_config,
-        crate::handlers::storage_transfer::preview_storage_transfer,
-        crate::handlers::storage_transfer::start_storage_transfer,
         crate::handlers::config::set_output_path,
         crate::handlers::config::update_notify,
-        crate::handlers::config::update_whisper_model,
-        crate::handlers::config::update_subtitle_setting,
-        crate::handlers::config::update_clip_name_format,
-        crate::handlers::config::update_whisper_prompt,
-        crate::handlers::config::update_subtitle_generator_type,
-        crate::handlers::config::update_transcribe_credentials,
-        crate::handlers::config::update_powerlive_hotwords,
-        crate::handlers::config::update_powerlive_sentence_max_length,
-        crate::handlers::config::update_openai_api_key,
-        crate::handlers::config::update_openai_api_endpoint,
-        crate::handlers::config::update_auto_generate,
-        crate::handlers::config::update_status_check_interval,
-        crate::handlers::config::update_stream_ipv4_only,
-        crate::handlers::config::update_whisper_language,
-        crate::handlers::config::update_webhook_url,
-        crate::handlers::config::update_danmu_ass_options,
-        crate::powerlive::get_powerlive_status,
-        crate::powerlive::get_powerlive_account,
-        crate::powerlive::begin_powerlive_login,
-        crate::powerlive::cancel_powerlive_login,
-        crate::powerlive::logout_powerlive,
-        crate::feedback::submit_feedback,
         crate::handlers::config::update_llm_config,
-        crate::handlers::message::get_messages,
-        crate::handlers::message::read_message,
-        crate::handlers::message::delete_message,
-        crate::handlers::recorder::get_recorder_list,
-        crate::handlers::recorder::get_rtmp_ingest,
-        crate::handlers::recorder::add_recorder,
-        crate::handlers::recorder::set_recorder_storage,
-        crate::handlers::recorder::set_recorder_audio_only,
-        crate::handlers::recorder::remove_recorder,
-        crate::handlers::recorder::get_room_info,
-        crate::handlers::recorder::get_recorder_status,
-        crate::handlers::recorder::get_archive_disk_usage,
-        crate::handlers::recorder::get_archives,
-        crate::handlers::recorder::get_archive,
-        crate::handlers::recorder::get_archives_by_parent_id,
-        crate::handlers::recorder::get_archive_subtitle,
-        crate::handlers::recorder::generate_archive_subtitle,
-        crate::handlers::recorder::delete_archive,
-        crate::handlers::recorder::delete_archives,
-        crate::handlers::recorder::get_danmu_record,
-        crate::handlers::recorder::export_danmu,
-        crate::handlers::recorder::send_danmaku,
-        crate::handlers::recorder::get_total_length,
-        crate::handlers::recorder::get_today_record_count,
-        crate::handlers::recorder::get_recent_record,
-        crate::handlers::recorder::set_enable,
-        crate::handlers::recorder::fetch_hls,
-        crate::handlers::recorder::generate_whole_clip,
-        crate::handlers::summary::get_archive_summary,
-        crate::handlers::summary::get_archive_summary_statuses,
-        crate::handlers::summary::generate_archive_summary,
-        crate::handlers::summary::delete_archive_summary,
-        crate::handlers::video::clip_range,
-        crate::handlers::video::upload_procedure,
         crate::handlers::video::cancel,
         crate::handlers::video::get_video,
-        crate::handlers::video::get_videos,
         crate::handlers::video::get_all_videos,
         crate::handlers::video::get_video_cover,
         crate::handlers::video::delete_video,
         crate::handlers::video::get_video_typelist,
         crate::handlers::video::update_video_cover,
-        crate::handlers::video::generate_video_subtitle,
-        crate::handlers::video::get_video_subtitle,
         crate::handlers::video::update_video_note,
-        crate::handlers::video::encode_video_subtitle,
-        crate::handlers::native_overlay_preview::render_generated_subtitle_preview,
-        crate::handlers::subtitle_fonts::get_subtitle_font_families,
         crate::handlers::video::import_external_video,
         crate::handlers::video::batch_import_external_videos,
         crate::handlers::video::get_file_size,
-        crate::handlers::video::get_import_progress,
+        crate::handlers::cover_fonts::get_cover_font_families,
         crate::handlers::project::get_projects,
-        crate::handlers::project::get_media_list_item,
         crate::handlers::project::get_project,
         crate::handlers::project::create_project,
         crate::handlers::project::create_project_from_material_range,
@@ -1407,15 +1357,7 @@ fn setup_invoke_handlers(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<
         crate::handlers::project::get_material_usage,
         crate::handlers::project::get_material_peaks,
         crate::handlers::project::get_project_frame_rate,
-        crate::handlers::project::get_material_danmu,
-        crate::handlers::project::generate_materials,
         crate::handlers::sticker::get_cover_stickers,
-        crate::handlers::audio::get_audio_files,
-        crate::handlers::audio::import_audio_file,
-        crate::handlers::audio::rename_audio_file,
-        crate::handlers::audio::delete_audio_file,
-        crate::handlers::audio::get_audio_usage,
-        crate::handlers::audio::get_audio_peaks,
         crate::handlers::sticker::add_cover_sticker,
         crate::handlers::sticker::delete_cover_sticker,
         crate::handlers::upload::get_uploads,
@@ -1429,44 +1371,25 @@ fn setup_invoke_handlers(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<
         crate::handlers::upload::update_upload_cover,
         crate::handlers::cover_ai::suggest_upload_cover,
         crate::handlers::cover_ai::design_upload_cover,
-        crate::handlers::upload::update_upload_danmu,
-        crate::handlers::upload::update_upload_render_settings,
         crate::handlers::upload::delete_upload,
         crate::handlers::upload::post_upload,
         crate::handlers::task::get_tasks,
         crate::handlers::task::delete_task,
         crate::handlers::utils::show_in_folder,
-        crate::handlers::utils::export_to_file,
-        crate::handlers::screenshot::save_recording_screenshot,
         crate::handlers::screenshot::list_recording_screenshots,
-        crate::handlers::screenshot::delete_recording_screenshot,
-        crate::handlers::utils::get_disk_info,
-        crate::handlers::utils::open_live,
         crate::handlers::utils::open_clip,
         crate::handlers::utils::open_project,
         crate::handlers::utils::set_window_title,
         crate::handlers::utils::open_log_folder,
         crate::handlers::utils::open_material_folder,
         crate::handlers::utils::console_log,
-        crate::handlers::utils::list_folder,
-        crate::handlers::video_editing::extract_video_frames,
-        crate::handlers::video_editing::get_video_metadata,
-        crate::handlers::video_editing::get_archive_metadata,
-        crate::handlers::video_editing::analyze_danmu_highlights,
-        crate::handlers::video_editing::search_danmu_keywords,
-        crate::handlers::video_editing::merge_videos,
-        crate::handlers::video_editing::extract_video_audio,
-        crate::agent::agent_chat,
-        crate::agent::agent_chat_stream,
-        crate::agent::interrupt_agent,
-        crate::agent::confirm_agent_tool,
-        crate::agent::get_agent_archive,
     ])
 }
 
 /// Initializes Sentry only when a DSN is provided at build time via the
 /// `SENTRY_ENDPOINT` env var. Returns `None` (Sentry disabled) when unset or
 /// empty. The returned guard must be kept alive for the lifetime of the app.
+#[cfg(not(test))]
 fn init_sentry_from_env() -> Option<sentry::ClientInitGuard> {
     option_env!("SENTRY_ENDPOINT")
         .filter(|s| !s.is_empty())
@@ -1485,16 +1408,24 @@ fn init_sentry_from_env() -> Option<sentry::ClientInitGuard> {
         })
 }
 
-#[cfg(feature = "gui")]
+#[cfg(not(test))]
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
 
-    danmu_stream::init_douyin_signing();
     let _guard = init_sentry_from_env();
 
     let _ = fix_path_env::fix();
 
     let context = tauri::generate_context!();
+    // The desktop integration fixture uses a fresh Tauri SQL database, never the
+    // user's data or single-instance lock. Its platform endpoint is local only.
+    #[cfg(feature = "e2e")]
+    let context = {
+        let mut context = context;
+        let port: u16 = std::env::var("BSR_E2E_PORT")?.parse()?;
+        context.config_mut().identifier = format!("cn.vjoi.bilishadowreplay.e2e.{port}");
+        context
+    };
     let database_access_error = match app_config_dir(&context.config().identifier) {
         Ok(config_dir) => ensure_database_access(&config_dir)
             .err()
@@ -1527,7 +1458,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Ok(());
     }
 
-    let builder = tauri::Builder::default().plugin(tauri_plugin_deep_link::init());
+    let builder = tauri::Builder::default();
     let builder = setup_plugins(builder);
     let builder = setup_event_handlers(builder);
     let builder = setup_invoke_handlers(builder);
@@ -1551,7 +1482,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 }
 
                 app.manage(state.clone());
-                tauri::async_runtime::spawn(initialize_app_catalogs(state.clone()));
+                tauri::async_runtime::spawn(migrate_legacy_materials(state.clone()));
                 state.mcp_server.restore(state.clone()).await;
                 Ok(())
             })
@@ -1568,106 +1499,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 let Some(state) = app_handle.try_state::<State>() else {
                     return;
                 };
-                // stop all recorders
-                let recorder_manager = state.recorder_manager.clone();
-                log::info!("Stopping all recorders...");
-                tauri::async_runtime::block_on(async move {
-                    state.mcp_server.stop().await;
-                    recorder_manager.stop_all().await;
-                });
-                log::info!("All recorders stopped successfully.");
+                tauri::async_runtime::block_on(state.mcp_server.stop());
             }
         });
 
-    Ok(())
-}
-
-#[cfg(feature = "headless")]
-#[derive(Parser, Debug)]
-#[command(version, about, long_about = None)]
-struct Args {
-    /// Path to the config file
-    #[arg(short, long, default_value_t = String::from("config.toml"))]
-    config: String,
-
-    /// Path to the database folder
-    #[arg(short, long, default_value_t = String::from("./data"))]
-    db: String,
-
-    /// ReadOnly mode
-    #[arg(short, long, default_value_t = false)]
-    readonly: bool,
-
-    #[command(flatten)]
-    api: http_server::access::ApiAccess,
-}
-
-#[cfg(feature = "headless")]
-async fn shutdown_signal() {
-    #[cfg(unix)]
-    {
-        use tokio::signal::unix::{signal, SignalKind};
-
-        match signal(SignalKind::terminate()) {
-            Ok(mut terminate) => {
-                tokio::select! {
-                    result = tokio::signal::ctrl_c() => {
-                        if let Err(error) = result {
-                            log::error!("Failed to listen for Ctrl+C: {error}");
-                        }
-                    }
-                    _ = terminate.recv() => {}
-                }
-            }
-            Err(error) => {
-                log::error!("Failed to install SIGTERM handler: {error}");
-                if let Err(error) = tokio::signal::ctrl_c().await {
-                    log::error!("Failed to listen for Ctrl+C: {error}");
-                }
-            }
-        }
-    }
-
-    #[cfg(not(unix))]
-    if let Err(error) = tokio::signal::ctrl_c().await {
-        log::error!("Failed to listen for Ctrl+C: {error}");
-    }
-}
-
-#[cfg(feature = "headless")]
-fn main() -> Result<(), Box<dyn std::error::Error>> {
-    danmu_stream::init_douyin_signing();
-    run_headless()
-}
-
-#[cfg(feature = "headless")]
-#[tokio::main]
-async fn run_headless() -> Result<(), Box<dyn std::error::Error>> {
-    let _guard = init_sentry_from_env();
-    // get params from command line
-    let args = Args::parse();
-    let state = setup_server_state(&args).await?;
-    state.mcp_server.restore(state.clone()).await;
-
-    // Identify the linked SDK; this does not launch a CLI process.
-    match ffmpeg::check_ffmpeg().await {
-        Err(e) => log::error!("Failed to check FFmpeg SDK version: {e}"),
-        Ok(v) => log::info!("Linked FFmpeg SDK version: {v}"),
-    }
-
-    let recorder_manager = state.recorder_manager.clone();
-    let mcp_server = state.mcp_server.clone();
-    tokio::select! {
-        _ = http_server::api_server::start_api_server(state, args.api) => {}
-        _ = shutdown_signal() => {
-            log::info!("Shutdown signal received");
-        }
-    }
-
-    log::info!("Stopping all recorders...");
-    mcp_server.stop().await;
-    recorder_manager.stop_all().await;
-    log::info!("All recorders stopped successfully.");
     Ok(())
 }
 
@@ -1690,7 +1525,7 @@ fn both_log_configs_drop_rig_but_keep_app_diagnostics() {
             ("rig::completions", Level::Info),
             ("rig_core::agent::runner", Level::Info),
             ("rig_core::providers::openai", Level::Error),
-            ("bili_shadowreplay::agent", Level::Info),
+            ("bili_shadowreplay::llm", Level::Info),
         ] {
             logger.log(
                 &Record::builder()
@@ -1702,6 +1537,6 @@ fn both_log_configs_drop_rig_but_keep_app_diagnostics() {
         }
         let text = std::fs::read_to_string(output.path()).unwrap();
         assert_eq!(text.lines().count(), 1);
-        assert!(text.contains("bili_shadowreplay::agent"));
+        assert!(text.contains("bili_shadowreplay::llm"));
     }
 }

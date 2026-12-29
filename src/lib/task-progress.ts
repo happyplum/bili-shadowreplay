@@ -77,10 +77,10 @@ export function mergeActiveTasks(
   ].sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at));
 }
 
+/** History includes completed tasks created by older versions. */
 export function taskTypeName(taskType: string) {
   switch (taskType.toLowerCase()) {
     case "clip_range":
-      return "素材生成";
     case "generate_materials":
       return "素材生成";
     case "export_project":
@@ -95,7 +95,7 @@ export function taskTypeName(taskType: string) {
       return "投稿";
     case "upload_project":
       return "切片投稿";
-    case "clip_video": // Kept for task history from older releases.
+    case "clip_video":
       return "切片裁剪";
     case "upload_procedure":
       return "切片投稿";
@@ -126,32 +126,6 @@ export function describeTask(task: Pick<TaskRow, "metadata">) {
   } catch {
     return "";
   }
-  if (typeof metadata?.source_backend_id === "string" && typeof metadata?.target_backend_id === "string") {
-    return `${metadata.source_backend_id} → ${metadata.target_backend_id}`;
-  }
-  const params = metadata?.params;
-  if (Array.isArray(params?.ranges)) {
-    const ranges = params.ranges.filter((range: any) => range.activated !== false);
-    const duration = ranges.reduce(
-      (total: number, range: any) => total + Math.max(0, range.end - range.start),
-      0,
-    );
-    const count = metadata.merge && ranges.length > 1
-      ? `${ranges.length} 个选区合并为一个`
-      : `${ranges.length} 个选区`;
-    const parts = [params.title, count, formatClock(duration)];
-    return parts.filter(Boolean).join(" · ");
-  }
-  if (typeof metadata?.clip_title === "string") {
-    const duration =
-      typeof metadata.start_time === "number" && typeof metadata.end_time === "number"
-        ? formatClock(metadata.end_time - metadata.start_time)
-        : "";
-    return [metadata.clip_title, duration].filter(Boolean).join(" · ");
-  }
-  if (typeof metadata?.profile?.title === "string" && metadata.profile.title) {
-    return metadata.profile.title;
-  }
   if (typeof metadata?.title === "string" && metadata.title) {
     return Number.isInteger(metadata.range_count) && metadata.range_count > 0
       ? `${metadata.title} · ${metadata.range_count} 个选区`
@@ -164,15 +138,9 @@ export function describeTask(task: Pick<TaskRow, "metadata">) {
 
 /** Task types the backend runs on its task queue; others cannot be cancelled. */
 const CANCELLABLE_TASK_TYPES = new Set([
-  "clip_range",
-  "generate_materials",
   "export_project",
   "export_project_materials",
   "export_project_quick_cut",
-  "render_material_danmu",
-  "encode_video_subtitle",
-  "generate_whole_clip",
-  "generate_archive_summary",
 ]);
 
 export function isCancellableTask(taskType: string) {

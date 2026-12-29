@@ -15,12 +15,7 @@ pub(crate) fn target() -> String {
     let arch = std::env::consts::ARCH;
     #[cfg(windows)]
     {
-        let variant = if cfg!(feature = "cuda") {
-            "cuda"
-        } else {
-            "cpu"
-        };
-        format!("windows-{arch}-{variant}")
+        format!("windows-{arch}-cpu")
     }
     #[cfg(target_os = "macos")]
     format!("darwin-{arch}")

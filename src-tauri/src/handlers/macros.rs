@@ -1,4 +1,4 @@
-#[cfg(feature = "gui")]
+#[cfg(not(test))]
 #[macro_export]
 macro_rules! state_type {
     () => {
@@ -6,7 +6,7 @@ macro_rules! state_type {
     };
 }
 
-#[cfg(feature = "headless")]
+#[cfg(test)]
 #[macro_export]
 macro_rules! state_type {
     () => {

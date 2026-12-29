@@ -5,25 +5,19 @@ use super::response::PostVideoMetaResponse;
 use super::response::PreuploadResponse;
 use super::response::VideoSubmitData;
 use crate::account::Account;
-use crate::core::Codec;
-use crate::core::Format;
 use crate::errors::RecorderError;
 use crate::utils::user_agent_generator;
 use crate::UserInfo as RecorderUserInfo;
 use async_trait::async_trait;
-use chrono::TimeZone;
-use danmu_stream::bilibili_origin;
 use pct_str::PctString;
 use pct_str::URIReserved;
-use rand::seq::IndexedRandom;
 use regex::Regex;
 use reqwest::{header, redirect, Client, Url};
 use serde::Deserialize;
 use serde::Serialize;
 use serde_json::json;
 use serde_json::Value;
-use std::collections::{HashMap, HashSet};
-use std::fmt;
+use std::collections::HashMap;
 use std::path::Path;
 use std::time::Duration;
 use std::time::SystemTime;
@@ -32,6 +26,26 @@ use tokio::io::AsyncReadExt;
 use tokio::time::Instant;
 
 pub mod creator;
+
+// A test build must never submit a fixture video to the real platform.
+#[cfg(feature = "e2e")]
+fn bilibili_origin(_production: &str) -> &str {
+    use std::sync::LazyLock;
+
+    static ORIGIN: LazyLock<String> = LazyLock::new(|| {
+        let port: u16 = std::env::var("BSR_E2E_PORT")
+            .expect("missing E2E platform port")
+            .parse()
+            .expect("invalid E2E platform port");
+        format!("http://127.0.0.1:{port}")
+    });
+    &ORIGIN
+}
+
+#[cfg(not(feature = "e2e"))]
+fn bilibili_origin(production: &str) -> &str {
+    production
+}
 
 const QR_LOGIN_MAX_REDIRECTS: usize = 5;
 
@@ -52,17 +66,6 @@ impl UploadParams<'_> {
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
-pub struct RoomInfo {
-    pub live_status: u8,
-    pub room_cover_url: String,
-    pub room_id: String,
-    pub room_keyframe_url: String,
-    pub room_title: String,
-    pub user_id: String,
-    pub live_start_time: i64,
-}
-
-#[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct UserInfo {
     pub user_id: String,
     pub user_name: String,
@@ -70,10 +73,7 @@ pub struct UserInfo {
     pub user_avatar_url: String,
 }
 
-/// Persistent cache for Bilibili broadcaster profiles.
-///
-/// This is intentionally Bilibili-specific because the other supported
-/// platforms include the broadcaster profile in their room response.
+/// Saved Bilibili account profiles.
 #[async_trait]
 pub trait UserInfoCache: Send + Sync {
     async fn get_user_info(&self, user_id: &str) -> Result<Option<RecorderUserInfo>, String>;
@@ -94,146 +94,17 @@ pub struct QrStatus {
     pub cookies: String,
 }
 
-#[derive(Clone, Debug)]
-pub struct BiliStream {
-    pub format: Format,
-    pub codec: Codec,
-    pub base_url: String,
-    pub url_info: Vec<UrlInfo>,
-    pub drm: bool,
-    pub master_url: Option<String>,
-}
-
-#[derive(Clone, Debug)]
-pub struct UrlInfo {
-    pub host: String,
-    pub extra: String,
-}
-
-impl UrlInfo {
-    fn playlist_url(&self, base_url: &str) -> String {
-        format!("{}{}{}", self.host, base_url, self.extra)
-    }
-
-    pub fn get_expire(&self) -> i64 {
-        // try to match expire from extra with regex
-        let expire_regex =
-            regex::Regex::new(r"expires=(\d+)").expect("expires regex is a valid literal");
-        if let Some(captures) = expire_regex.captures(&self.extra) {
-            captures[1].parse::<i64>().unwrap_or(0)
-        } else {
-            0
-        }
-    }
-}
-
-#[derive(Clone, Debug)]
-#[allow(dead_code)]
-pub enum Protocol {
-    HttpStream,
-    HttpHls,
-}
-
-impl fmt::Display for Protocol {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{:?}", self)
-    }
-}
-
-// Bilibili display labels can vary while sharing the same qn bucket.
-//
-// qn=30000 -> 杜比
-// qn=25000 -> 原画真彩 / 2K 原画 / 2K 原画 高帧率
-// qn=20000 -> 4K
-// qn=15000 -> 2K
-// qn=10000 -> 原画 / 1080P 高码率 / 1080P 高码率 高帧率
-// qn=400   -> 蓝光 / 1080P 蓝光
-// qn=250   -> 超清 / 720P 超清
-// qn=150   -> 高清
-// qn=80    -> 流畅
-
-#[derive(Clone, Debug)]
-#[allow(dead_code)]
-pub enum Qn {
-    Q30000 = 30000,
-    Q25000 = 25000,
-    Q20000 = 20000,
-    Q15000 = 15000,
-    Q10000 = 10000,
-    Q400 = 400,
-    Q250 = 250,
-    Q150 = 150,
-    Q80 = 80,
-}
-
-impl fmt::Display for Qn {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{:?}", self)
-    }
-}
-
-impl fmt::Display for BiliStream {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(
-            f,
-            "type: {:?}, codec: {:?}, base_url: {}, url_info: {:?}, drm: {}, master_url: {:?}",
-            self.format, self.codec, self.base_url, self.url_info, self.drm, self.master_url
-        )
-    }
-}
-
-impl BiliStream {
-    pub fn new(
-        format: Format,
-        codec: Codec,
-        base_url: &str,
-        mut url_info: Vec<UrlInfo>,
-        drm: bool,
-        master_url: Option<String>,
-    ) -> BiliStream {
-        // Keep the first signed URL for each CDN, before either HEAD ranking or GET.
-        let mut hosts = HashSet::new();
-        url_info.retain(|info| {
-            Url::parse(&info.host).is_ok_and(|url| {
-                matches!(url.scheme(), "http" | "https") && hosts.insert(url.origin())
-            })
-        });
-        BiliStream {
-            format,
-            codec,
-            base_url: base_url.into(),
-            url_info,
-            drm,
-            master_url,
-        }
-    }
-
-    pub fn index(&self) -> String {
-        let Some(url_info) = self.url_info.choose(&mut rand::rng()) else {
-            log::error!("No URL info available for Bilibili stream, using base URL");
-            return self.base_url.clone();
-        };
-        format!("{}{}{}", url_info.host, self.base_url, url_info.extra)
-    }
-
-    pub fn ts_url(&self, seg_name: &str) -> String {
-        let m3u8_filename = self.base_url.rsplit('/').next().unwrap_or(&self.base_url);
-        let base_url = self.base_url.replace(m3u8_filename, seg_name);
-        let Some(url_info) = self.url_info.choose(&mut rand::rng()) else {
-            log::error!("No URL info available for Bilibili stream, using base URL");
-            return base_url;
-        };
-        format!("{}{}?{}", url_info.host, base_url, url_info.extra)
-    }
-}
-
 fn generate_user_agent_header() -> reqwest::header::HeaderMap {
-    user_agent_generator::random_user_agent_headers(false)
+    user_agent_generator::random_user_agent_headers()
 }
 
 fn account_headers(cookies: &str) -> Result<header::HeaderMap, RecorderError> {
-    crate::platforms::account_request_headers(cookies, false)
-        .map_err(|_| RecorderError::InvalidCookies)
+    let mut headers = generate_user_agent_header();
+    headers.insert(
+        header::COOKIE,
+        cookies.parse().map_err(|_| RecorderError::InvalidCookies)?,
+    );
+    Ok(headers)
 }
 
 #[cfg(test)]
@@ -257,7 +128,10 @@ mod account_header_tests {
 pub async fn get_qr(client: &Client) -> Result<QrInfo, RecorderError> {
     let headers = generate_user_agent_header();
     let res: serde_json::Value = client
-        .get("https://passport.bilibili.com/x/passport-login/web/qrcode/generate")
+        .get(format!(
+            "{}/x/passport-login/web/qrcode/generate",
+            bilibili_origin("https://passport.bilibili.com")
+        ))
         .headers(headers)
         .send()
         .await?
@@ -278,14 +152,15 @@ pub async fn get_qr(client: &Client) -> Result<QrInfo, RecorderError> {
 pub async fn get_qr_status(client: &Client, qrcode_key: &str) -> Result<QrStatus, RecorderError> {
     let headers = generate_user_agent_header();
     let res: serde_json::Value = client
-            .get(format!(
-                "https://passport.bilibili.com/x/passport-login/web/qrcode/poll?qrcode_key={qrcode_key}"
-            ))
-            .headers(headers)
-            .send()
-            .await?
-            .json()
-            .await?;
+        .get(format!(
+            "{}/x/passport-login/web/qrcode/poll?qrcode_key={qrcode_key}",
+            bilibili_origin("https://passport.bilibili.com")
+        ))
+        .headers(headers)
+        .send()
+        .await?
+        .json()
+        .await?;
     let code: u8 = res["data"]["code"].as_u64().unwrap_or(400) as u8;
     let mut cookies: String = String::new();
     if code == 0 {
@@ -430,7 +305,10 @@ mod qr_login_tests {
 
 pub async fn logout(client: &Client, account: &Account) -> Result<(), RecorderError> {
     let headers = account_headers(&account.cookies)?;
-    let url = "https://passport.bilibili.com/login/exit/v2";
+    let url = format!(
+        "{}/login/exit/v2",
+        bilibili_origin("https://passport.bilibili.com")
+    );
     let params = [("csrf", account.csrf.clone())];
     let _ = client
         .post(url)
@@ -511,8 +389,7 @@ pub async fn get_user_info_cached(
         Ok(Some(user_info)) => return Ok(user_info),
         Ok(None) => {}
         Err(error) => {
-            // Cache availability must not prevent the recorder from fetching
-            // the profile from Bilibili.
+            // Continue with the account lookup even when the cache is unavailable.
             log::warn!("Failed to read cached Bilibili user info: {error}");
         }
     }
@@ -566,41 +443,6 @@ mod user_info_cache_tests {
     }
 }
 
-pub async fn get_room_info(
-    client: &Client,
-    account: &Account,
-    room_id: &str,
-) -> Result<RoomInfo, RecorderError> {
-    get_room_info_with_base(
-        client,
-        account,
-        room_id,
-        bilibili_origin("https://api.live.bilibili.com"),
-    )
-    .await
-}
-
-/// Same as [`get_room_info`], but targets `api_base` (used by wiremock integration tests).
-pub async fn get_room_info_with_base(
-    client: &Client,
-    account: &Account,
-    room_id: &str,
-    api_base: &str,
-) -> Result<RoomInfo, RecorderError> {
-    let headers = account_headers(&account.cookies)?;
-    let response = client
-        .get(format!(
-            "{api_base}/room/v1/Room/get_info?room_id={room_id}"
-        ))
-        .headers(headers)
-        .timeout(Duration::from_secs(10))
-        .send()
-        .await?;
-
-    let res = read_info_json(response).await?;
-    parse_room_info_response(&res)
-}
-
 #[cfg(test)]
 mod info_response_tests {
     use super::*;
@@ -614,9 +456,8 @@ mod info_response_tests {
             .mount(&server)
             .await;
         let client = Client::builder().no_proxy().build().unwrap();
-        get_room_info_with_base(&client, &Account::default(), "1", &server.uri())
-            .await
-            .unwrap_err()
+        let response = client.get(server.uri()).send().await.unwrap();
+        read_info_json(response).await.unwrap_err()
     }
 
     #[tokio::test]
@@ -640,396 +481,6 @@ mod info_response_tests {
             RecorderError::ClientError(error) if error.is_decode()
         ));
     }
-}
-
-/// Parse a Bilibili `room/v1/Room/get_info` JSON body into [`RoomInfo`].
-pub fn parse_room_info_response(res: &serde_json::Value) -> Result<RoomInfo, RecorderError> {
-    let code = res["code"]
-        .as_u64()
-        .ok_or_else(|| RecorderError::InvalidResponseJson { resp: res.clone() })?;
-    if code != 0 {
-        return Err(RecorderError::InvalidResponseJson { resp: res.clone() });
-    }
-
-    let room_id = res["data"]["room_id"]
-        .as_i64()
-        .ok_or(RecorderError::InvalidValue)?
-        .to_string();
-    let room_title = res["data"]["title"]
-        .as_str()
-        .ok_or(RecorderError::InvalidValue)?
-        .to_string();
-    let room_cover_url = res["data"]["user_cover"]
-        .as_str()
-        .ok_or(RecorderError::InvalidValue)?
-        .to_string();
-    let room_keyframe_url = res["data"]["keyframe"]
-        .as_str()
-        .ok_or(RecorderError::InvalidValue)?
-        .to_string();
-    let user_id = res["data"]["uid"]
-        .as_i64()
-        .ok_or(RecorderError::InvalidValue)?
-        .to_string();
-    let live_status = res["data"]["live_status"]
-        .as_u64()
-        .ok_or(RecorderError::InvalidValue)? as u8;
-    // "live_time": "2025-08-09 18:33:35",
-    let live_start_time_str = res["data"]["live_time"]
-        .as_str()
-        .ok_or(RecorderError::InvalidValue)?;
-    let live_start_time = if live_start_time_str == "0000-00-00 00:00:00" {
-        0
-    } else {
-        // this is a fixed Asia/Shanghai datetime str
-        let naive = chrono::NaiveDateTime::parse_from_str(live_start_time_str, "%Y-%m-%d %H:%M:%S")
-            .map_err(|_| RecorderError::InvalidValue)?;
-        // parse as UTC datetime and convert to timestamp
-        chrono::Utc
-            .from_local_datetime(&naive)
-            .earliest()
-            .ok_or(RecorderError::InvalidValue)?
-            .timestamp()
-            - 8 * 3600
-    };
-    Ok(RoomInfo {
-        live_status,
-        room_cover_url,
-        room_id,
-        room_keyframe_url,
-        room_title,
-        user_id,
-        live_start_time,
-    })
-}
-
-/// Get stream info from room id
-///
-/// https://socialsisteryi.github.io/bilibili-API-collect/docs/live/info.html#%E8%8E%B7%E5%8F%96%E7%9B%B4%E6%92%AD%E9%97%B4%E4%BF%A1%E6%81%AF-1
-/// https://api.live.bilibili.com/xlive/web-room/v2/index/getRoomPlayInfo?room_id=31368705&protocol=1&format=1&codec=0&qn=10000&platform=h5
-pub async fn get_stream_info(
-    client: &Client,
-    account: &Account,
-    room_id: &str,
-    protocol: Protocol,
-    format: Format,
-    codec: &[Codec],
-    qn: Qn,
-) -> Result<BiliStream, RecorderError> {
-    get_stream_info_with_clients(
-        client, client, account, room_id, protocol, format, codec, qn,
-    )
-    .await
-}
-
-#[allow(clippy::too_many_arguments)]
-pub(super) async fn get_stream_info_with_clients(
-    client: &Client,
-    stream_client: &Client,
-    account: &Account,
-    room_id: &str,
-    protocol: Protocol,
-    format: Format,
-    codec: &[Codec],
-    qn: Qn,
-) -> Result<BiliStream, RecorderError> {
-    let mut stream = get_stream_info_with_base(
-        client,
-        account,
-        room_id,
-        protocol,
-        format,
-        codec,
-        qn,
-        bilibili_origin("https://api.live.bilibili.com"),
-    )
-    .await?;
-    // The wiremock adapter test calls `get_stream_info_with_base` directly so
-    // it can parse a fixture without probing production CDN hosts.
-    stream.url_info = rank_url_info_by_head(stream_client, &stream.base_url, stream.url_info).await;
-    Ok(stream)
-}
-
-/// Same as [`get_stream_info`], but targets `api_base` (used by wiremock integration tests).
-#[allow(clippy::too_many_arguments)]
-pub async fn get_stream_info_with_base(
-    client: &Client,
-    account: &Account,
-    room_id: &str,
-    protocol: Protocol,
-    format: Format,
-    codec: &[Codec],
-    qn: Qn,
-    api_base: &str,
-) -> Result<BiliStream, RecorderError> {
-    let url = format!(
-            "{api_base}/xlive/web-room/v2/index/getRoomPlayInfo?room_id={}&protocol={}&format={}&codec={}&qn={}&platform=h5",
-            room_id,
-            protocol.clone() as u8,
-            format.clone() as u8,
-            codec.iter().map(|c| (c.clone() as u8).to_string()).collect::<Vec<String>>().join(","),
-            qn as i64,
-        );
-    let headers = account_headers(&account.cookies)?;
-    let response = client.get(url).headers(headers).send().await?;
-    let res: serde_json::Value = response.json().await?;
-    log::debug!("Get stream info response: {res}");
-    parse_stream_info_response(&res, protocol, format, codec)
-}
-
-/// Bound for one CDN HEAD. A hung node must not stall opening the recording.
-const CDN_HEAD_TIMEOUT: Duration = Duration::from_secs(3);
-
-/// After a HEAD-only response, wait this long for a playlist (`2xx`) before
-/// giving up on the slower probes.
-const CDN_HEAD_PLAYLIST_GRACE: Duration = Duration::from_millis(500);
-
-#[derive(Clone, Copy)]
-enum HeadProbe {
-    /// HEAD returned the playlist. This is the same request shape as the
-    /// recorder's later GET, so it outranks a mere connection.
-    Playlist(Duration),
-    /// `405`/`501`: this CDN rejects HEAD, but GET may still succeed.
-    HeadOnly(Duration),
-}
-
-async fn probe_playlist_head(client: &Client, host: &str, url: &str) -> Option<HeadProbe> {
-    let started = Instant::now();
-    let response = match client
-        .head(url)
-        .headers(generate_user_agent_header())
-        .timeout(CDN_HEAD_TIMEOUT)
-        .send()
-        .await
-    {
-        Ok(response) => response,
-        Err(error) => {
-            log::debug!("Bilibili CDN HEAD failed for {host}: {error}");
-            return None;
-        }
-    };
-    let elapsed = started.elapsed();
-    if response.status().is_success() {
-        Some(HeadProbe::Playlist(elapsed))
-    } else if matches!(response.status().as_u16(), 405 | 501) {
-        Some(HeadProbe::HeadOnly(elapsed))
-    } else {
-        log::debug!("Bilibili CDN HEAD rejected {host}: {}", response.status());
-        None
-    }
-}
-
-fn prefer_faster(
-    current: Option<(usize, Duration)>,
-    candidate: (usize, Duration),
-) -> Option<(usize, Duration)> {
-    match current {
-        Some((index, latency)) if latency <= candidate.1 => Some((index, latency)),
-        _ => Some(candidate),
-    }
-}
-
-/// Put the best same-quality host first. A playlist response (`2xx`) wins over
-/// a HEAD rejection (`405`/`501`). The first playlist response is the lowest
-/// latency, so the remaining probes are cancelled. Other hosts keep API order
-/// as fallback. When every probe fails, the API order is unchanged.
-async fn rank_url_info_by_head(
-    client: &Client,
-    base_url: &str,
-    url_info: Vec<UrlInfo>,
-) -> Vec<UrlInfo> {
-    if url_info.len() <= 1 {
-        return url_info;
-    }
-
-    let mut probes = tokio::task::JoinSet::new();
-    for (index, info) in url_info.iter().enumerate() {
-        let client = client.clone();
-        let url = info.playlist_url(base_url);
-        let host = info.host.clone();
-        probes.spawn(async move {
-            let probe = probe_playlist_head(&client, &host, &url).await;
-            (index, probe)
-        });
-    }
-
-    let mut best_playlist: Option<(usize, Duration)> = None;
-    let mut best_head_only: Option<(usize, Duration)> = None;
-    let mut head_only_since: Option<Instant> = None;
-
-    loop {
-        if best_playlist.is_some() {
-            probes.abort_all();
-            break;
-        }
-        let grace_left =
-            head_only_since.and_then(|since| CDN_HEAD_PLAYLIST_GRACE.checked_sub(since.elapsed()));
-        if head_only_since.is_some() && grace_left.is_none() {
-            probes.abort_all();
-            break;
-        }
-
-        let joined = if let Some(left) = grace_left {
-            tokio::select! {
-                joined = probes.join_next() => joined,
-                _ = tokio::time::sleep(left) => {
-                    probes.abort_all();
-                    break;
-                }
-            }
-        } else {
-            probes.join_next().await
-        };
-
-        let Some(joined) = joined else {
-            break;
-        };
-        let Ok((index, probe)) = joined else {
-            continue;
-        };
-        match probe {
-            Some(HeadProbe::Playlist(latency)) => {
-                best_playlist = prefer_faster(best_playlist, (index, latency));
-            }
-            Some(HeadProbe::HeadOnly(latency)) => {
-                best_head_only = prefer_faster(best_head_only, (index, latency));
-                if head_only_since.is_none() {
-                    head_only_since = Some(Instant::now());
-                }
-            }
-            None => {}
-        }
-    }
-
-    let Some((winner, latency, via)) = best_playlist
-        .map(|(index, latency)| (index, latency, "playlist"))
-        .or_else(|| best_head_only.map(|(index, latency)| (index, latency, "HEAD-only")))
-    else {
-        log::warn!(
-            "Bilibili CDN HEAD found no usable host among {}; keeping API order",
-            url_info.len()
-        );
-        return url_info;
-    };
-    log::info!(
-        "Bilibili CDN selected {} in {:.0} ms via {via}",
-        url_info[winner].host,
-        latency.as_secs_f64() * 1000.0
-    );
-
-    let mut ranked = Vec::with_capacity(url_info.len());
-    ranked.push(url_info[winner].clone());
-    for (index, info) in url_info.into_iter().enumerate() {
-        if index != winner {
-            ranked.push(info);
-        }
-    }
-    ranked
-}
-
-/// Parse a Bilibili `getRoomPlayInfo` JSON body into [`BiliStream`].
-pub fn parse_stream_info_response(
-    res: &serde_json::Value,
-    protocol: Protocol,
-    format: Format,
-    codec: &[Codec],
-) -> Result<BiliStream, RecorderError> {
-    let code = res["code"].as_u64().unwrap_or(0);
-    let message = res["message"].as_str().unwrap_or("");
-    if code != 0 {
-        return Err(RecorderError::ApiError {
-            error: format!("Code {code} not found, message: {message}"),
-        });
-    }
-
-    // Parse the new API response structure
-    let playurl_info = &res["data"]["playurl_info"]["playurl"];
-    let empty_vec = vec![];
-    let streams = playurl_info["stream"].as_array().unwrap_or(&empty_vec);
-
-    if streams.is_empty() {
-        return Err(RecorderError::ApiError {
-            error: "No streams available".to_string(),
-        });
-    }
-
-    // Find the matching protocol
-    let target_protocol = match protocol {
-        Protocol::HttpStream => "http_stream",
-        Protocol::HttpHls => "http_hls",
-    };
-
-    let stream = streams
-        .iter()
-        .find(|s| s["protocol_name"].as_str() == Some(target_protocol))
-        .ok_or_else(|| RecorderError::ApiError {
-            error: format!("Protocol {target_protocol} not found"),
-        })?;
-
-    // Find the matching format
-    let target_format = match format {
-        Format::Flv => "flv",
-        Format::TS => "ts",
-        Format::FMP4 => "fmp4",
-    };
-
-    let empty_vec = vec![];
-    let format_info = stream["format"]
-        .as_array()
-        .unwrap_or(&empty_vec)
-        .iter()
-        .find(|f| f["format_name"].as_str() == Some(target_format))
-        .ok_or_else(|| RecorderError::FormatNotFound {
-            format: target_format.to_owned(),
-        })?;
-
-    // Find the matching codec
-    let target_codecs = codec
-        .iter()
-        .map(|c| match c {
-            Codec::Avc => "avc",
-            Codec::Hevc => "hevc",
-        })
-        .collect::<Vec<&str>>();
-
-    let codec_info = format_info["codec"]
-        .as_array()
-        .unwrap_or(&empty_vec)
-        .iter()
-        .find(|c| target_codecs.contains(&c["codec_name"].as_str().unwrap_or("")))
-        .ok_or_else(|| RecorderError::CodecNotFound {
-            codecs: target_codecs.join(","),
-        })?;
-
-    let url_info = codec_info["url_info"].as_array().unwrap_or(&empty_vec);
-
-    let url_info = url_info
-        .iter()
-        .map(|u| UrlInfo {
-            host: u["host"].as_str().unwrap_or("").to_string(),
-            extra: u["extra"].as_str().unwrap_or("").to_string(),
-        })
-        .collect::<Vec<UrlInfo>>();
-
-    let drm = codec_info["drm"].as_bool().unwrap_or(false);
-    let base_url = codec_info["base_url"].as_str().unwrap_or("");
-    let master_url = format_info["master_url"].as_str().map(|s| s.to_string());
-    let codec = codec_info["codec_name"].as_str().unwrap_or("");
-    let codec = match codec {
-        "avc" => Codec::Avc,
-        "hevc" => Codec::Hevc,
-        _ => {
-            return Err(RecorderError::CodecNotFound {
-                codecs: codec.to_string(),
-            })
-        }
-    };
-
-    let stream = BiliStream::new(format, codec, base_url, url_info, drm, master_url);
-    if stream.url_info.is_empty() {
-        return Err(RecorderError::NoStreamAvailable);
-    }
-    Ok(stream)
 }
 
 // Method from js code
@@ -1448,36 +899,6 @@ pub async fn upload_cover(
         .ok_or(RecorderError::InvalidResponse)
 }
 
-pub async fn send_danmaku(
-    client: &Client,
-    account: &Account,
-    room_id: &str,
-    message: &str,
-) -> Result<(), RecorderError> {
-    let url = "https://api.live.bilibili.com/msg/send".to_string();
-    let headers = account_headers(&account.cookies)?;
-    let params = [
-        ("bubble", "0"),
-        ("msg", message),
-        ("color", "16777215"),
-        ("mode", "1"),
-        ("fontsize", "25"),
-        ("room_type", "0"),
-        ("rnd", &format!("{}", chrono::Local::now().timestamp())),
-        ("roomid", room_id),
-        ("csrf", &account.csrf),
-        ("csrf_token", &account.csrf),
-    ];
-    let _ = client
-        .post(&url)
-        .headers(headers)
-        .header("Content-Type", "application/x-www-form-urlencoded")
-        .form(&params)
-        .send()
-        .await?;
-    Ok(())
-}
-
 pub async fn get_video_typelist(
     client: &Client,
     account: &Account,
@@ -1634,180 +1055,5 @@ mod upload_tests {
                 expected
             );
         }
-    }
-}
-
-#[cfg(test)]
-mod cdn_head_tests {
-    use super::*;
-    use wiremock::matchers::{method, path, query_param};
-    use wiremock::{Mock, MockServer, ResponseTemplate};
-
-    fn info(host: &str, node: &str) -> UrlInfo {
-        UrlInfo {
-            host: host.to_string(),
-            extra: format!("node={node}"),
-        }
-    }
-
-    fn nodes(ranked: &[UrlInfo]) -> Vec<&str> {
-        ranked
-            .iter()
-            .map(|info| info.extra.trim_start_matches("node="))
-            .collect()
-    }
-
-    #[test]
-    fn format_with_no_usable_cdn_is_unavailable_for_discovery() {
-        let response = json!({"data": {"playurl_info": {"playurl": {"stream": [{
-            "protocol_name": "http_hls",
-            "format": [{"format_name": "ts", "codec": [{
-                "codec_name": "avc", "base_url": "/live.m3u8",
-                "url_info": [{"host": "", "extra": ""}]
-            }]}]
-        }]}}}});
-        assert!(matches!(
-            parse_stream_info_response(&response, Protocol::HttpHls, Format::TS, &[Codec::Avc]),
-            Err(RecorderError::NoStreamAvailable)
-        ));
-    }
-
-    #[test]
-    fn keeps_first_signed_url_per_cdn_origin_before_ranking() {
-        let stream = BiliStream::new(
-            Format::TS,
-            Codec::Avc,
-            "/live.m3u8?",
-            vec![
-                info("https://a.example:443", "a"),
-                info("https://b.example", "b"),
-                info("https://A.example/", "duplicate"),
-                info("https://a.example:8443", "other-port"),
-            ],
-            false,
-            None,
-        );
-        assert_eq!(nodes(&stream.url_info), ["a", "b", "other-port"]);
-    }
-
-    #[tokio::test]
-    async fn picks_fastest_playlist_without_waiting_for_hung_hosts() {
-        let fast = MockServer::start().await;
-        let hung = MockServer::start().await;
-
-        Mock::given(method("HEAD"))
-            .and(path("/live/index.m3u8"))
-            .respond_with(ResponseTemplate::new(200))
-            .mount(&fast)
-            .await;
-        Mock::given(method("HEAD"))
-            .and(path("/live/index.m3u8"))
-            .respond_with(ResponseTemplate::new(200).set_delay(Duration::from_secs(5)))
-            .mount(&hung)
-            .await;
-
-        let started = Instant::now();
-        let ranked = rank_url_info_by_head(
-            &Client::new(),
-            "/live/index.m3u8?",
-            vec![info(&hung.uri(), "hung"), info(&fast.uri(), "fast")],
-        )
-        .await;
-
-        let elapsed = started.elapsed();
-        assert!(
-            elapsed < Duration::from_secs(1),
-            "ranking waited {elapsed:?} for a host that delays 5s"
-        );
-        assert_eq!(nodes(&ranked), ["fast", "hung"]);
-    }
-
-    #[tokio::test]
-    async fn prefers_playlist_over_a_faster_head_rejection() {
-        let server = MockServer::start().await;
-        let host = server.uri();
-
-        Mock::given(method("HEAD"))
-            .and(path("/live/index.m3u8"))
-            .and(query_param("node", "headless"))
-            .respond_with(ResponseTemplate::new(405))
-            .mount(&server)
-            .await;
-        Mock::given(method("HEAD"))
-            .and(path("/live/index.m3u8"))
-            .and(query_param("node", "playlist"))
-            .respond_with(ResponseTemplate::new(200).set_delay(Duration::from_millis(80)))
-            .mount(&server)
-            .await;
-
-        let ranked = rank_url_info_by_head(
-            &Client::new(),
-            "/live/index.m3u8?",
-            vec![info(&host, "headless"), info(&host, "playlist")],
-        )
-        .await;
-
-        assert_eq!(nodes(&ranked), ["playlist", "headless"]);
-    }
-
-    #[tokio::test]
-    async fn uses_head_rejection_when_no_playlist_responds() {
-        let server = MockServer::start().await;
-        let host = server.uri();
-
-        Mock::given(method("HEAD"))
-            .and(path("/live/index.m3u8"))
-            .and(query_param("node", "dead"))
-            .respond_with(ResponseTemplate::new(404))
-            .mount(&server)
-            .await;
-        Mock::given(method("HEAD"))
-            .and(path("/live/index.m3u8"))
-            .and(query_param("node", "headless"))
-            .respond_with(ResponseTemplate::new(405))
-            .mount(&server)
-            .await;
-
-        let ranked = rank_url_info_by_head(
-            &Client::new(),
-            "/live/index.m3u8?",
-            vec![info(&host, "dead"), info(&host, "headless")],
-        )
-        .await;
-
-        assert_eq!(nodes(&ranked), ["headless", "dead"]);
-    }
-
-    #[tokio::test]
-    async fn keeps_api_order_when_every_head_fails() {
-        let server = MockServer::start().await;
-        let host = server.uri();
-
-        Mock::given(method("HEAD"))
-            .and(path("/live/index.m3u8"))
-            .respond_with(ResponseTemplate::new(404))
-            .mount(&server)
-            .await;
-
-        let ranked = rank_url_info_by_head(
-            &Client::new(),
-            "/live/index.m3u8?",
-            vec![info(&host, "a"), info(&host, "b")],
-        )
-        .await;
-
-        assert_eq!(nodes(&ranked), ["a", "b"]);
-    }
-
-    #[tokio::test]
-    async fn skips_probe_when_only_one_host() {
-        let ranked = rank_url_info_by_head(
-            &Client::new(),
-            "/live/index.m3u8?",
-            vec![info("http://127.0.0.1:1", "only")],
-        )
-        .await;
-
-        assert_eq!(nodes(&ranked), ["only"]);
     }
 }

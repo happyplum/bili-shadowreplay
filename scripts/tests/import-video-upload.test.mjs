@@ -7,7 +7,6 @@ import { loadLibModule } from "./ts-module-fixture.mjs";
 
 const videoFiles = await loadLibModule("video-files");
 const { generateEventId } = await loadLibModule("interface", [], { "../lib/invoker": { invoke: assert.fail } });
-const webUpload = await loadLibModule("web-upload", [], { "./web-endpoint": { ENDPOINT: "" } });
 const source = await readFile(new URL("../../src/lib/components/ImportVideoDialog.svelte", import.meta.url), "utf8");
 const script = source.match(/<script lang="ts">([\s\S]*?)<\/script>/)[1];
 const ast = ts.createSourceFile("dialog.ts", script, ts.ScriptTarget.Latest, true);
@@ -18,47 +17,26 @@ const code = ts.transpileModule(ast.statements.filter(node => !ts.isImportDeclar
 
 function dialog({ listen, invoke, open } = {}) {
   const alerts = [];
-  let request;
   let destroy;
   let imports = 0;
   const context = vm.createContext({
-    listen, invoke, open, TAURI_ENV: !!open, AbortController, generateEventId,
+    listen, invoke, open, AbortController, generateEventId,
     $props: () => ({ showDialog: true, onImported: () => imports++ }),
     $state: value => value, $derived: value => value, onDestroy(fn) { destroy = fn; },
-    ...webUpload, Error, alert: message => alerts.push(message),
-    XMLHttpRequest: class {
-      upload = { addEventListener: (_, listener) => { this.progress = listener; } };
-      open(_, url) { this.url = url; }
-      send(data) { this.data = data; request = this; }
-      abort() { this.aborted = true; this.onabort(); }
-      finish(status, response) { Object.assign(this, { status, response }); this.onload(); }
-    },
+    Error, alert: message => alerts.push(message),
     ...videoFiles,
   });
   vm.runInContext(code, context);
   const run = expression => vm.runInContext(expression, context);
   return {
     run, alerts, destroy, get imports() { return imports; },
-    select(...files) {
-      const target = { files, value: files[0].name };
-      const done = context.handleFileInputChange({ target });
-      assert.equal(target.value, "", "can retry the same file");
-      return { xhr: request, done };
-    },
   };
 }
 
-test("native and web video filters agree with the importer and its format hint", () => {
-  const { VIDEO_EXTENSIONS, VIDEO_ACCEPT, VIDEO_FORMAT_LABELS, isVideoFile } = videoFiles;
+test("the video file picker and the format hint list the same native imports", () => {
+  const { VIDEO_EXTENSIONS, VIDEO_FORMAT_LABELS } = videoFiles;
   assert.deepEqual(VIDEO_EXTENSIONS, ["mp4", "mkv", "avi", "mov", "wmv", "flv", "m4v", "webm"]);
-  assert.equal(VIDEO_ACCEPT, ".mp4,.mkv,.avi,.mov,.wmv,.flv,.m4v,.webm,video/*");
   assert.equal(VIDEO_FORMAT_LABELS, "MP4, MKV, AVI, MOV, WMV, FLV, M4V, WebM");
-  for (const ext of VIDEO_EXTENSIONS) {
-    assert.ok(isVideoFile({ name: `clip.${ext.toUpperCase()}`, type: "" }));
-  }
-  assert.ok(isVideoFile({ name: "no-extension", type: "video/quicktime" }));
-  assert.equal(isVideoFile({ name: "clip.mp4.txt", type: "video/unknown" }), false);
-  assert.equal(isVideoFile({ name: "mp4", type: "" }), false);
 });
 
 for (const [kind, result] of [
@@ -130,130 +108,15 @@ test("a stale native size response cannot change a reselected file or restore cl
   assert.equal(d.run("selectedFilePath"), null);
 });
 
-test("an API rejection at 64% clears progress and the same video can be retried", async () => {
-  const d = dialog();
-  const video = new File(["video"], "video.mp4");
-  const { xhr, done } = d.select(video);
-  assert.equal(xhr.url, "/api/upload_file");
-  assert.equal(xhr.responseType, "json");
-  assert.equal(xhr.data.get("roomId"), "bsr:import");
-  assert.equal(xhr.data.get("file").name, video.name);
-  xhr.progress({ lengthComputable: true, loaded: 0, total: 0 });
-  assert.equal(d.run("uploadProgress"), 0);
-  xhr.progress({ lengthComputable: true, loaded: 10 * 2 ** 30, total: 15.625 * 2 ** 30 });
-  assert.equal(d.run("uploadProgress"), 64);
-  xhr.finish(200, { code: 1, message: "写入文件失败" });
-  await done;
-  assert.match(d.alerts[0], /写入文件失败/);
-  assert.equal(d.run("uploading || uploadProgress !== 0 || !!selectedFilePath"), false);
-
-  const retry = d.select(video);
-  retry.xhr.finish(200, { code: 0, data: { filePath: "/uploads/video.mp4" } });
-  await retry.done;
-  assert.equal(d.run("selectedFilePath"), "/uploads/video.mp4");
-  assert.equal(d.run("uploading"), false);
-});
-
-test("single-file staging rejects missing paths, invalid responses and timeouts", async () => {
-  const d = dialog();
-  const video = new File(["video"], "video.mp4");
-  for (const path of [undefined, "", 42]) {
-    const { xhr, done } = d.select(video);
-    xhr.finish(200, { code: 0, data: { filePath: path } });
-    await done;
-    assert.match(d.alerts.pop(), /未返回文件路径/);
-    assert.equal(d.run("selectedFilePath"), null);
-  }
-  const invalid = d.select(video);
-  invalid.xhr.finish(200, null);
-  await invalid.done;
-  assert.match(d.alerts.pop(), /响应无效/);
-  const timeout = d.select(video);
-  timeout.xhr.ontimeout();
-  await timeout.done;
-  assert.match(d.alerts.pop(), /上传超时/);
-  assert.equal(d.run("uploading"), false);
-});
-
-test("batch import checks every extension before uploading, even for video MIME types", async () => {
-  for (const name of ["no-extension", ".mp4", "clip.mp4.txt"]) {
-    const d = dialog();
-    const valid = new File(["video"], "first.MP4");
-    const invalid = new File(["video"], name, { type: "video/mp4" });
-    const { xhr, done } = d.select(valid, invalid);
-    assert.equal(xhr, undefined, `must not send a batch containing ${name}`);
-    await done;
-    assert.ok(d.alerts[0].includes(name));
-    assert.equal(d.run("batchImporting || importing || uploading"), false);
-    const retry = d.select(valid, new File(["video"], "show.part.WebM"));
-    retry.xhr.finish(200, { code: 0, data: {} });
-    await retry.done;
-    assert.equal(d.imports, 1);
-  }
-});
-
-test("a single extensionless video can still be staged for media probing", async () => {
-  const d = dialog();
-  const { xhr, done } = d.select(new File(["video"], "recording", { type: "video/quicktime" }));
-  assert.equal(xhr.url, "/api/upload_file");
-  xhr.finish(200, { code: 0, data: { filePath: "/uploads/recording" } });
-  await done;
-  assert.equal(d.run("selectedFilePath"), "/uploads/recording");
-});
-
-test("batch errors leave the dialog ready to retry, and only success starts an import", async () => {
-  const d = dialog();
-  const files = ["a.mp4", "b.mp4"].map(name => new File(["video"], name));
-  for (const [status, body, message] of [[413, null, /大小限制/], [200, null, /响应无效/]]) {
-    const { xhr, done } = d.select(...files);
-    assert.equal(xhr.url, "/api/upload_and_import_files");
-    assert.equal(xhr.data.get("room_id"), "bsr:import");
-    assert.equal(xhr.data.getAll("files").length, 2);
-    xhr.progress({ lengthComputable: true, loaded: 499, total: 1000 });
-    assert.equal(d.run("uploadProgress"), 50);
-    assert.equal(d.run("currentFileIndex"), 1, "file index uses the unrounded fraction");
-    xhr.finish(status, body);
-    await done;
-    assert.match(d.alerts.pop(), message);
-    assert.equal(d.run("batchImporting || importing || !showDialog"), false);
-    assert.equal(d.imports, 0);
-  }
-  const { xhr, done } = d.select(...files);
-  xhr.finish(200, { code: 0, data: {} });
-  await done;
-  assert.equal(d.imports, 1);
-  assert.equal(d.run("showDialog"), false);
-});
-
-test("cancel aborts the transfer without disturbing the next upload", async () => {
-  const d = dialog();
-  const video = new File(["video"], "video.mp4");
-  const first = d.select(video);
-  d.run("closeDialog(); showDialog = true");
-  const second = d.select(video);
-  await first.done;
-  assert.equal(first.xhr.aborted, true);
-  assert.deepEqual(d.alerts, []);
-  assert.equal(d.run("uploading"), true);
-  second.xhr.onerror();
-  await second.done;
-  assert.match(d.alerts[0], /网络错误/);
-  assert.equal(d.run("uploading"), false);
-});
-
 async function importDialog(invoke, beforeListen = () => {}) {
   const listeners = new Map();
-  const { createEventClient } = await loadLibModule("events", [], {
+  const { listen } = await loadLibModule("events", [], {
     "@tauri-apps/api/event": { async listen(name, callback) {
       await beforeListen(name);
       listeners.set(name, callback);
       return () => listeners.delete(name);
     } },
-    "@tauri-apps/api/core": { invoke: async () => {} },
-    "@tauri-apps/api/webviewWindow": { getCurrentWebviewWindow: assert.fail },
-    "socket.io-client": { io: assert.fail },
   });
-  const { listen } = createEventClient({ tauri: true, endpoint: "" });
   const d = dialog({ listen, invoke });
   d.listeners = listeners;
   return d;
@@ -331,6 +194,17 @@ test("imports started in the same millisecond listen on different progress chann
     assert.ok(d.listeners.has(`progress-finished:${ids[1]}`));
     d.destroy();
   }
+});
+
+test("a partial batch refreshes the library and shows the failure while keeping the dialog open", async () => {
+  const d = await importDialog(async (_, { eventId }) => {
+    d.listeners.get(`progress-finished:${eventId}`)({ payload: { success: false, message: "成功1个，失败1个" } });
+  });
+  await d.run(batch);
+  assert.equal(d.imports, 1);
+  assert.equal(d.run("showDialog && !importing && !batchImporting"), true);
+  assert.deepEqual(d.alerts, ["成功1个，失败1个"]);
+  assert.equal(d.listeners.size, 0);
 });
 
 test("a finish event wins over a later RPC error", async () => {

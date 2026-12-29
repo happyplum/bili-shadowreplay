@@ -11,7 +11,7 @@ use base64::Engine;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::path::Path;
-#[cfg(feature = "gui")]
+#[cfg(not(test))]
 use tauri::State as TauriState;
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -49,7 +49,7 @@ async fn default_file_cover(file: &Path) -> Option<String> {
     ))
 }
 
-#[cfg_attr(feature = "gui", tauri::command)]
+#[cfg_attr(not(test), tauri::command)]
 pub async fn preview_upload(
     state: state_type!(),
     source: DraftSource,
@@ -97,16 +97,15 @@ pub struct DraftEdit {
     profile: Value,
     covers: Option<Covers>,
     cover_project: Option<native_overlay::cover::Project>,
-    danmu: Option<Change<bool>>,
     render_settings: Option<Change<RenderSettings>>,
 }
 
-#[cfg_attr(feature = "gui", tauri::command)]
+#[cfg_attr(not(test), tauri::command)]
 pub async fn save_upload_draft(
     state: state_type!(),
     edit: DraftEdit,
 ) -> Result<UploadView, String> {
-    #[cfg(feature = "gui")]
+    #[cfg(not(test))]
     let state = (*state).clone();
     // Keep the source/cover guards alive through the commit acknowledgement
     // even when the caller disconnects.
@@ -145,44 +144,24 @@ async fn save(state: &State, edit: DraftEdit) -> Result<UploadView, String> {
             .await?
     } else {
         let row = state.db.get_upload(edit.id).await?;
-        ensure_editable(&row)?;
+        ensure_editable(state, &row).await?;
         row
     };
     row.uid = edit.uid;
     row.profile = edit.profile.to_string();
     row.updated_at = chrono::Local::now().to_rfc3339();
-    let mut project = None;
-    if edit.danmu.is_some() || edit.render_settings.is_some() {
-        if let Some(change) = &edit.render_settings {
-            change.value.validate()?;
+    let project = if let Some(change) = edit.render_settings {
+        if row.source != "project" {
+            return Err("仅切片投稿可设置渲染参数".into());
         }
-        match row.source.as_str() {
-            "project" => {
-                let original = state.db.get_project(row.source_id).await?.timeline;
-                let mut timeline = Timeline::parse(&original)?;
-                if let Some(change) = edit.danmu {
-                    change.apply(&mut timeline.danmu)?;
-                }
-                if let Some(change) = edit.render_settings {
-                    change.apply(&mut timeline.render_settings)?;
-                }
-                project = Some((original, timeline.to_json()));
-            }
-            "material" => {
-                if let Some(change) = edit.danmu {
-                    change.apply(&mut row.danmu)?;
-                }
-                if let Some(change) = edit.render_settings {
-                    let mut settings =
-                        serde_json::from_str(&row.render_settings_json).unwrap_or_default();
-                    change.apply(&mut settings)?;
-                    row.render_settings_json =
-                        serde_json::to_string(&settings).map_err(|e| e.to_string())?;
-                }
-            }
-            _ => return Err("视频文件直接投稿，无需压制设置".into()),
-        }
-    }
+        change.value.validate()?;
+        let original = state.db.get_project(row.source_id).await?.timeline;
+        let mut timeline = Timeline::parse(&original)?;
+        change.apply(&mut timeline.render_settings)?;
+        Some((original, timeline.to_json()))
+    } else {
+        None
+    };
     let staged = if row.id == 0 {
         source::stage_source(&mut row, state.temp_storage.clone(), &output).await?
     } else {

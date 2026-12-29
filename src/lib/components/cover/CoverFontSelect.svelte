@@ -2,7 +2,7 @@
   import { Check, ChevronDown } from "lucide-svelte";
   import { fontFamily } from "../../cover-elements";
   import { FontPicker } from "../../font-picker.svelte";
-  import { chineseFontsFirst, filterFontFamilies, loadSubtitleFontFamilies, type SubtitleFontFamily } from "../../subtitle-fonts";
+  import { chineseFontsFirst, filterFontFamilies, loadCoverFontFamilies, type CoverFontFamily } from "../../cover-fonts";
   import { fontAvailable } from "./render";
 
   interface Props {
@@ -13,11 +13,11 @@
 
   let { value, onSelect }: Props = $props();
   const listId = $props.id();
-  const DEFAULT: SubtitleFontFamily = { family: "", localized: "默认黑体", chinese: true };
+  const DEFAULT: CoverFontFamily = { family: "", localized: "默认黑体", chinese: true };
 
   const picker = new FontPicker(show, choose);
   let input: HTMLInputElement = $state();
-  let families: SubtitleFontFamily[] | null = $state(null);
+  let families: CoverFontFamily[] | null = $state(null);
   let loadError = $state("");
   let loading: Promise<void> | null = null;
 
@@ -26,8 +26,8 @@
     loading ??= (async () => {
       loadError = "";
       try {
-        const all = await loadSubtitleFontFamilies();
-        const usable: SubtitleFontFamily[] = [];
+        const all = await loadCoverFontFamilies();
+        const usable: CoverFontFamily[] = [];
         for (let index = 0; index < all.length; index++) {
           if (fontAvailable(all[index].family)) usable.push(all[index]);
           // Checking draws text; let the list open meanwhile.
@@ -52,7 +52,7 @@
     picker.openAt(families?.findIndex((font) => font.family === value) ?? 0);
   }
 
-  function choose(font: SubtitleFontFamily) {
+  function choose(font: CoverFontFamily) {
     picker.close();
     input.blur();
     if (font.family !== value) onSelect(font.family);

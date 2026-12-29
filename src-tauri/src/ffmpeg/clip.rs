@@ -3,7 +3,7 @@ use std::{num::NonZeroU32, path::Path};
 use crate::progress::progress_reporter::ProgressReporterTrait;
 use ffmpeg_utils::{
     AudioEncodeOptions, InputSeek, MediaInput, MediaOutput, MediaPlan, NegativeTs, StreamMode,
-    StreamRoute, StreamSelector, SubtitleEncodeOptions,
+    StreamRoute, StreamSelector,
 };
 
 use super::{
@@ -39,20 +39,12 @@ pub(super) fn single_input_plan(
                 required: false,
                 mode: audio,
             },
-            StreamRoute {
-                source: ffmpeg_utils::StreamSource::Input {
-                    input: 0,
-                    selector: StreamSelector::AutoSubtitle,
-                },
-                output: 0,
-                required: false,
-                mode: StreamMode::Subtitle(SubtitleEncodeOptions::default()),
-            },
         ],
         ..Default::default()
     }
 }
 
+#[cfg(test)]
 /// Re-encode or remux a video into `output_path`. A re-encode targets
 /// `bitrate` (kbps) when given, otherwise the encoder's default quality.
 pub async fn transcode<R: ProgressReporterTrait>(
@@ -393,18 +385,6 @@ pub(super) async fn trim_video_with_timing<R: ProgressReporterTrait>(
     });
     plan.outputs[0].duration = Some(duration);
     plan.outputs[0].negative_ts = negative_ts;
-    // Preserve automatic subtitles when the target muxer accepts their type.
-    for route in &mut plan.routes {
-        if matches!(
-            &route.source,
-            ffmpeg_utils::StreamSource::Input {
-                selector: StreamSelector::AutoSubtitle,
-                ..
-            }
-        ) {
-            route.mode = StreamMode::Copy;
-        }
-    }
     run_native_media(
         plan,
         ProgressMode::stage("裁剪", ProgressTotal::Known(duration)),

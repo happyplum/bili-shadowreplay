@@ -1,37 +1,28 @@
 import type { ProjectItem, ProjectTimeline } from "../../interface";
 import { invoke, log, set_title } from "../../invoker";
 import {
+  emptyTimeline,
   mergeRemoteTimeline,
   mergeSavedEdits,
   parseTimeline,
-  settleTracks,
   snapClips,
-  withOverlayFrom,
 } from "../../project-timeline";
 import { createStateRefresh } from "../../state-refresh";
 
 export const HISTORY_LIMIT = 100;
 export const SAVE_DELAY_MS = 800;
-/** A run of overlay changes, like dragging a color, closer than this is one undo step. */
-export const OVERLAY_EDIT_DELAY_MS = 400;
 
 export type SaveState = "saved" | "pending" | "saving" | "error";
 
 export interface ProjectDocumentOptions {
   getProjectId: () => number;
-  /** Embedded playback has no drafts to save or window to guard. */
-  isPreview: () => boolean;
   confirm: (message: string) => boolean | Promise<boolean>;
   alert: (message: string) => void;
   getFrameRate: () => number;
   requestFrameRate: () => void;
   loadMaterialData: (timeline: ProjectTimeline) => void;
-  /** Whether the overlay text being edited differs from its saved value. */
-  hasTextDraft: () => boolean;
-  /** The backend's timeline replaced the local one; drop UI selection and editing. */
+  /** Clear stale selections when another window replaces the saved cut. */
   onRemoteReplaced: () => void;
-  /** Apply or discard the overlay text field being edited, as one undo step. */
-  finishOverlayEditing: () => void;
   /** An output resolution write still running; closing awaits it. */
   getResolutionSaving: () => Promise<boolean> | null;
 }
@@ -43,11 +34,11 @@ export function sameTimeline(next: ProjectTimeline, before: ProjectTimeline) {
 /**
  * The project document open in the editor: the timeline and its undo history,
  * the serialized autosave queue and base it writes against, pointer-gesture
- * holds and grouped edit runs, and the title saved alongside them.
+ * holds and the title saved alongside them.
  */
 export class ProjectDocument {
   project = $state<ProjectItem | null>(null);
-  timeline = $state.raw<ProjectTimeline>(parseTimeline(""));
+  timeline = $state.raw<ProjectTimeline>(emptyTimeline());
   undoStack = $state.raw<ProjectTimeline[]>([]);
   redoStack = $state.raw<ProjectTimeline[]>([]);
   title = $state("");
@@ -62,15 +53,9 @@ export class ProjectDocument {
   private titleWrites = 0;
   private saveTimer: ReturnType<typeof setTimeout> | null = null;
   private saving: Promise<void> | null = null;
-  // A clip lift may still be probing its video when the next drag starts.
   private activeGestures = 0;
   gestureFinished: Promise<void> | null = null;
   private releaseGesture = () => {};
-  /** The timeline before a run of overlay changes still open as one undo step. */
-  overlayEditBefore: ProjectTimeline | null = null;
-  private overlayEditTimer: ReturnType<typeof setTimeout> | null = null;
-  /** The timeline before a multi-update edit, such as typing a subtitle. */
-  private editBefore: ProjectTimeline | null = null;
   destroyed = false;
   readonly projectRefresh = createStateRefresh(() => this.refreshProject());
 
@@ -100,8 +85,7 @@ export class ProjectDocument {
   }
 
   hasTimelineDraft() {
-    return this.saveState !== "saved" || this.saving !== null || this.gestureFinished !== null ||
-      this.options.hasTextDraft();
+    return this.saveState !== "saved" || this.saving !== null || this.gestureFinished !== null;
   }
 
   /** Take a refresh or write acknowledgement. Return whether settling the
@@ -121,17 +105,11 @@ export class ProjectDocument {
       // History holds complete timelines. Undo must not resurrect an old cut.
       this.undoStack = [];
       this.redoStack = [];
-      this.editBefore = null;
-      this.overlayEditBefore = null;
-      if (this.overlayEditTimer) clearTimeout(this.overlayEditTimer);
-      this.overlayEditTimer = null;
       this.options.onRemoteReplaced();
       this.options.loadMaterialData(remote);
     }
-    // Settle overlaps left by deletions, but never re-trim another editor's
-    // cut to our (possibly still stale) frame rate.
-    const tracks = settleTracks(merged);
-    const settled = merged === remote ? tracks : snapClips(tracks, this.options.getFrameRate());
+    // Never re-trim another editor's cut to our possibly stale frame rate.
+    const settled = merged === remote ? merged : snapClips(merged, this.options.getFrameRate());
     if (settled !== this.timeline) this.timeline = settled;
     return settled !== merged;
   }
@@ -168,7 +146,6 @@ export class ProjectDocument {
   }
 
   scheduleSave() {
-    if (this.options.isPreview()) return;
     this.saveState = "pending";
     this.cancelScheduledSave();
     this.saveTimer = setTimeout(() => this.autosaveTimeline(), SAVE_DELAY_MS);
@@ -197,14 +174,13 @@ export class ProjectDocument {
       const view = await invoke<ProjectItem>("update_project_timeline", {
         id: this.options.getProjectId(),
         timeline: snapshot,
-        // Preserve the stored structure, including legacy mixed overlay tracks
-        // that parseTimeline splits for editing.
+        // Compare against the exact persisted timeline, including optional fields.
         base: this.baseSnapshot,
       });
       // Don't mistake an uncommitted preview for another edit to save.
       while (this.gestureFinished) await this.gestureFinished;
       const editedMeanwhile = !sameTimeline(this.timeline, snapshot);
-      // The backend keeps its danmaku setting and drops clips of deleted materials.
+      // The backend preserves output settings and drops clips of deleted materials.
       const unsaved = this.applyProjectView(view, snapshot);
       this.saveState = editedMeanwhile || unsaved ? "pending" : "saved";
     } catch (error) {
@@ -226,11 +202,7 @@ export class ProjectDocument {
 
   /** Apply an edit as one undo step. */
   commit(next: ProjectTimeline, before: ProjectTimeline = this.timeline) {
-    // A run of overlay changes still open is a step of its own before this.
-    if (this.overlayEditBefore) this.settleOverlayEdit();
-    // Moving or trimming clips can bring overlays or sounds on a track
-    // together. Clips edited before the frame rate was known go on its frames.
-    next = snapClips(settleTracks(next), this.options.getFrameRate());
+    next = snapClips(next, this.options.getFrameRate());
     if (next === before) {
       this.timeline = before;
       return;
@@ -250,15 +222,12 @@ export class ProjectDocument {
     // step from before the clips were put on frames goes on them again.
     this.timeline = snapClips({
       ...target,
-      danmu: this.timeline.danmu,
       render_settings: this.timeline.render_settings,
     }, this.options.getFrameRate());
     this.scheduleSave();
   }
 
   undo() {
-    this.options.finishOverlayEditing();
-    this.settleOverlayEdit();
     const previous = this.undoStack[this.undoStack.length - 1];
     if (!previous) return;
     this.redoStack = [...this.redoStack, this.timeline];
@@ -267,8 +236,6 @@ export class ProjectDocument {
   }
 
   redo() {
-    this.options.finishOverlayEditing();
-    this.settleOverlayEdit();
     const next = this.redoStack[this.redoStack.length - 1];
     if (!next) return;
     this.undoStack = [...this.undoStack, this.timeline];
@@ -279,16 +246,6 @@ export class ProjectDocument {
   /** Save the timeline and title before exporting or posting. */
   async saveAll() {
     await Promise.all([this.flushSave(), this.saveInfo()]);
-  }
-
-  /** Begin an edit made of several updates, such as typing a subtitle. */
-  beginEdit() {
-    this.editBefore ??= this.timeline;
-  }
-
-  endEdit() {
-    if (this.editBefore) this.commit(this.timeline, this.editBefore);
-    this.editBefore = null;
   }
 
   private async receiveTitle(remote: string) {
@@ -332,68 +289,6 @@ export class ProjectDocument {
     if (this.titleBase !== this.latestTitle) await this.receiveTitle(this.latestTitle);
   }
 
-  /** Close a run of overlay changes as one undo step. */
-  settleOverlayEdit() {
-    if (this.overlayEditTimer) clearTimeout(this.overlayEditTimer);
-    this.overlayEditTimer = null;
-    const before = this.overlayEditBefore;
-    this.overlayEditBefore = null;
-    if (before) this.commit(this.timeline, before);
-  }
-
-  /** Apply an edit made in quick succession with others, as with a slider: together they make one undo step. */
-  editInRun(next: ProjectTimeline) {
-    this.overlayEditBefore ??= this.timeline;
-    this.timeline = next;
-    this.scheduleSave();
-    if (this.overlayEditTimer) clearTimeout(this.overlayEditTimer);
-    this.overlayEditTimer = setTimeout(() => this.settleOverlayEdit(), OVERLAY_EDIT_DELAY_MS);
-  }
-
-  /** Start a drag of an overlay; its changes until the end are one undo step. */
-  beginOverlayDrag() {
-    if (this.overlayEditTimer) this.settleOverlayEdit();
-    this.overlayEditBefore = this.timeline;
-    this.timelineGesture(true);
-  }
-
-  /** End an overlay drag, restoring the item when cancelled or committing the change. */
-  endOverlayDrag(id: string, cancelled: boolean) {
-    const before = this.overlayEditBefore;
-    this.overlayEditBefore = null;
-    try {
-      if (!before || this.timeline === before) return;
-      const restored = withOverlayFrom(this.timeline, before, id);
-      if (cancelled) this.timeline = restored;
-      else this.commitGesture(this.timeline, restored);
-    } finally {
-      this.timelineGesture(false);
-    }
-  }
-
-  /** Start a run for a newly added item, replacing the current timeline preview. */
-  replaceOverlayRun(next: ProjectTimeline) {
-    if (this.overlayEditTimer) this.settleOverlayEdit();
-    this.overlayEditBefore = this.timeline;
-    this.timeline = next;
-    this.scheduleSave();
-  }
-
-  /** Open or continue a run of overlay text editing. */
-  startOverlayTextEdit() {
-    if (this.overlayEditTimer) this.settleOverlayEdit();
-    this.overlayEditBefore ??= this.timeline;
-  }
-
-  /** Close the open overlay run and return the timeline it began from. */
-  takeOverlayRun(): ProjectTimeline {
-    if (this.overlayEditTimer) clearTimeout(this.overlayEditTimer);
-    this.overlayEditTimer = null;
-    const before = this.overlayEditBefore ?? this.timeline;
-    this.overlayEditBefore = null;
-    return before;
-  }
-
   private cancelScheduledSave() {
     if (this.saveTimer) clearTimeout(this.saveTimer);
     this.saveTimer = null;
@@ -408,20 +303,10 @@ export class ProjectDocument {
     await set_title(view.title || "切片");
   }
 
-  handleBeforeUnload(event: BeforeUnloadEvent) {
-    // Browsers cannot wait for saveAll() before destroying the page.
-    if (!this.hasTimelineDraft() && this.title === this.titleBase && !this.titleSaving && !this.options.getResolutionSaving()) return;
-    event.preventDefault();
-    event.returnValue = "切片还有未保存的修改";
-  }
-
   async handleCloseRequested(event: { preventDefault(): void }) {
     try {
       // Closing does not blur the current edit. Tauri destroys the window after
       // this handler returns unless we explicitly keep it open for a retry.
-      this.endEdit();
-      this.options.finishOverlayEditing();
-      this.settleOverlayEdit();
       if (await this.options.getResolutionSaving() === false) {
         event.preventDefault(); // The resolution action already reported its error.
         return;
@@ -446,8 +331,6 @@ export class ProjectDocument {
 
   dispose() {
     this.destroyed = true;
-    if (this.overlayEditTimer) clearTimeout(this.overlayEditTimer);
-    this.overlayEditTimer = null;
     if (this.saveTimer) this.autosaveTimeline();
   }
 }

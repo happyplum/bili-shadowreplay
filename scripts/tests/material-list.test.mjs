@@ -17,11 +17,11 @@ before(async () => {
       resolveId(id, importer) {
         if (id === entry) return `\0${id}`;
         if (id === "./events" && importer?.endsWith("/invoker.ts")) return "\0events";
-        if (id === "lucide-svelte" || id === "flowbite-svelte-icons") return "\0icons";
-        if (/\/(ImportVideoDialog|ScreenshotGallery|UploadEditor|UploadSourceDialog)\.svelte$/.test(id)) return "\0dialog";
+        if (id === "lucide-svelte") return "\0icons";
+        if (/\/(ImportVideoDialog|UploadEditor|UploadSourceDialog)\.svelte$/.test(id)) return "\0dialog";
       },
       load(id) {
-        if (id === "\0events") return "export const createEventClient = () => ({ listen: async () => () => {} });";
+        if (id === "\0events") return "export async function listen() { return () => {}; }";
         if (id === "\0dialog") return `
           export default function Dialog(_, props) {
             if (props.onImported) window.finishImport = props.onImported;
@@ -60,16 +60,18 @@ async function materialPage(t, snapshot = videos => videos, page = "material") {
   window.page = page;
   window.ResizeObserver = class { observe() {} unobserve() {} disconnect() {} };
   const videos = ["", "shared #1.jpg", "shared #1.jpg"].map((cover, id) => Object.freeze({
-    id, cover, room_id: id === 1 ? "1" : "2", file: `${id}.mp4`, title: `clip ${id}`,
-    platform: "imported", length: 5, size: 100, created_at: `2026-01-0${id + 1}`,
+    id, cover, file: `${id}.mp4`, title: `clip ${id}`,
+    note: "", length: 5, size: 100, created_at: `2026-01-0${id + 1}`,
   }));
   const list = { material: "get_all_videos", project: "get_projects", upload: "get_uploads" }[page];
-  const response = data => ({ ok: true, json: async () => ({ code: 0, data }) });
-  window.fetch = async url => {
-    if (page === "upload" && url === "/api/get_tasks") return response([]);
-    if (page === "upload" && url === "/api/get_accounts") return response({ accounts: [] });
-    assert.equal(url, `/api/${list}`);
-    return response(snapshot(videos));
+  window.__TAURI_INTERNALS__ = {
+    async invoke(command) {
+      if (command === "get_static_port") return 7777;
+      if (page === "upload" && command === "get_tasks") return [];
+      if (page === "upload" && command === "get_accounts") return { accounts: [] };
+      assert.equal(command, list);
+      return snapshot(videos);
+    },
   };
   window.eval(code);
   await settle();
@@ -82,13 +84,12 @@ for (const projects of [false, true]) {
       ...v, note: "", updated_at: v.created_at, display_cover: "", duration: 5, clip_count: 1,
     })), projects ? "project" : "material");
     const { document } = window;
-    const load = window.fetch;
+    const load = window.__TAURI_INTERNALS__.invoke;
     const saves = [];
-    window.fetch = (url, options) => {
-      if (!url.startsWith("/api/update_")) return load(url);
+    window.__TAURI_INTERNALS__.invoke = (command, args) => {
+      if (!command.startsWith("update_")) return load(command);
       return new Promise(resolve => saves.push({
-        url, args: JSON.parse(options.body),
-        finish: () => resolve({ ok: true, json: async () => ({ code: 0, data: null }) }),
+        command, args: { ...args }, finish: () => resolve(null),
       }));
     };
     const edit = index => document.querySelectorAll('button[title="编辑备注"]')[index].click();
@@ -112,7 +113,7 @@ for (const projects of [false, true]) {
     saves[0].finish();
     await settle();
     assert.equal(field()?.value, "new draft");
-    assert.equal(saves[0].url, projects ? "/api/update_project_info" : "/api/update_video_note");
+    assert.equal(saves[0].command, projects ? "update_project_info" : "update_video_note");
     assert.deepEqual(saves[0].args, { id: 2, note: projects ? "old" : " old " });
 
     button("保存").click();
@@ -150,11 +151,11 @@ for (const projects of [false, true]) {
 test("import completion stays loading through a queued refresh without hiding rows on background sync", async t => {
   const window = await materialPage(t);
   const requests = [];
-  window.fetch = url => new Promise(resolve => {
-    assert.equal(url, "/api/get_all_videos");
-    requests.push(data => resolve({ ok: true, json: async () => ({ code: 0, data }) }));
+  window.__TAURI_INTERNALS__.invoke = command => new Promise(resolve => {
+    assert.equal(command, "get_all_videos");
+    requests.push(resolve);
   });
-  window.dispatchEvent(new window.Event("online"));
+  window.document.dispatchEvent(new window.Event("visibilitychange"));
   await settle();
   assert.equal(window.document.querySelectorAll("tbody tr").length, 3);
   window.finishImport();
@@ -166,7 +167,7 @@ test("import completion stays loading through a queued refresh without hiding ro
   await settle();
   assert.equal(requests.length, 2);
   assert.match(window.document.body.textContent, /加载中/);
-  requests[1]([{ id: 4, file: "imported.mp4", cover: "", room_id: "1", length: 5, size: 100 }]);
+  requests[1]([{ id: 4, file: "imported.mp4", cover: "", length: 5, size: 100 }]);
   await settle();
   assert.doesNotMatch(window.document.body.textContent, /加载中/);
   assert.match(window.document.body.textContent, /imported\.mp4/);
@@ -176,15 +177,14 @@ test("material covers skip empty paths and recover on the next list refresh", as
   const window = await materialPage(t);
   const covers = () => [...window.document.querySelectorAll("tbody tr")].map(row =>
     row.querySelector('img[alt="封面"]')?.getAttribute("src") ?? "");
-  const shared = "/output/shared%20%231.jpg";
+  const shared = "http://127.0.0.1:7777/output/shared%20%231.jpg";
   assert.deepEqual(covers(), [shared, shared, ""]);
-  assert.deepEqual([...window.document.querySelectorAll("select option")].map(o => o.textContent),
-    ["所有直播间", "1", "2"]);
+  assert.doesNotMatch(window.document.body.textContent, /直播间|录播/);
 
   window.document.querySelector('img[alt="封面"]').dispatchEvent(new window.Event("error"));
   await settle();
   assert.deepEqual(covers(), ["", shared, ""]);
-  window.dispatchEvent(new window.Event("online"));
+  window.document.dispatchEvent(new window.Event("visibilitychange"));
   await settle();
   assert.deepEqual(covers(), [shared, shared, ""]);
 });
@@ -197,7 +197,7 @@ test("upload covers share encoded paths but keep each draft's own version", asyn
   })), "upload");
   const covers = () => [...window.document.querySelectorAll("tbody tr")].map(row =>
     row.querySelector('img[alt="封面"]')?.getAttribute("src") ?? "");
-  const url = (day, version) => `/output/shared%20%231.jpg?t=2026-01-0${day}T00%3A00%3A0${version}%2B08%3A00`;
+  const url = (day, version) => `http://127.0.0.1:7777/output/shared%20%231.jpg?t=2026-01-0${day}T00%3A00%3A0${version}%2B08%3A00`;
   assert.deepEqual(covers(), ["", url(2, 0), url(3, 0)]);
 
   let encodings = 0;
@@ -206,7 +206,7 @@ test("upload covers share encoded paths but keep each draft's own version", asyn
     return encodeURIComponent(value);
   };
   revision++;
-  window.dispatchEvent(new window.Event("online"));
+  window.document.dispatchEvent(new window.Event("visibilitychange"));
   await settle();
   assert.deepEqual(covers(), ["", url(2, 1), url(3, 1)]);
   assert.equal(encodings, 1);
@@ -218,15 +218,15 @@ test("failed upload refreshes keep rows visible but cannot authorize stale draft
     id, source: "material", source_id: 3, status: "draft", source_state: "material",
     display_cover: "", profile: JSON.stringify({ title: `draft ${id}` }),
   }], "upload");
-  const load = window.fetch;
+  const load = window.__TAURI_INTERNALS__.invoke;
   const alerts = [];
   const calls = [];
   window.alert = message => alerts.push(message);
   window.console.error = () => {};
-  window.fetch = async url => {
-    calls.push(url);
-    if (url === "/api/get_uploads") throw new Error("offline");
-    return load(url);
+  window.__TAURI_INTERNALS__.invoke = async command => {
+    calls.push(command);
+    if (command === "get_uploads") throw new Error("offline");
+    return load(command);
   };
   window.requestUpload("material", 3);
   await settle();
@@ -238,10 +238,10 @@ test("failed upload refreshes keep rows visible but cannot authorize stale draft
   await settle();
   await window.pickUpload({ source: "project", item: { id: 7, title: "project" } });
   assert.equal(alerts.length, 2);
-  assert.deepEqual(calls, ["/api/get_uploads", "/api/get_uploads"]);
+  assert.deepEqual(calls, ["get_uploads", "get_uploads"]);
 
   id = 6;
-  window.fetch = load;
+  window.__TAURI_INTERNALS__.invoke = load;
   await window.pickUpload({ source: "material", item: { id: 3 } });
   await settle();
   assert.equal(window.openedDraft, 6);
@@ -249,23 +249,23 @@ test("failed upload refreshes keep rows visible but cannot authorize stale draft
 
 test("file previews do not need a successful upload list refresh", async t => {
   const window = await materialPage(t, () => [], "upload");
-  const load = window.fetch;
+  const load = window.__TAURI_INTERNALS__.invoke;
   const calls = [];
   window.console.error = () => {};
-  window.fetch = async url => {
-    if (url === "/api/get_tasks") return load(url);
-    calls.push(url);
-    if (url === "/api/get_uploads") throw new Error("offline");
-    return { ok: true, json: async () => ({ code: 0, data: { id: 0 } }) };
+  window.__TAURI_INTERNALS__.invoke = async command => {
+    if (command === "get_tasks") return load(command);
+    calls.push(command);
+    if (command === "get_uploads") throw new Error("offline");
+    return { id: 0 };
   };
-  window.dispatchEvent(new window.Event("online"));
+  window.document.dispatchEvent(new window.Event("visibilitychange"));
   await settle();
   window.newUpload();
   await settle();
   await window.pickUpload({ source: "file", file: "recording.mp4" });
   await settle();
   assert.equal(window.openedDraft, 0);
-  assert.deepEqual(calls, ["/api/get_uploads", "/api/preview_upload"]);
+  assert.deepEqual(calls, ["get_uploads", "preview_upload"]);
 });
 
 test("cancelled upload previews cannot reopen the editor or report stale failures", async t => {
@@ -273,9 +273,9 @@ test("cancelled upload previews cannot reopen the editor or report stale failure
   const alerts = [];
   const requests = [];
   window.alert = message => alerts.push(message);
-  window.fetch = url => new Promise((resolve, reject) => {
-    assert.equal(url, "/api/preview_upload");
-    requests.push({ finish: () => resolve({ ok: true, json: async () => ({ code: 0, data: { id: 0 } }) }), reject });
+  window.__TAURI_INTERNALS__.invoke = command => new Promise((resolve, reject) => {
+    assert.equal(command, "preview_upload");
+    requests.push({ finish: () => resolve({ id: 0 }), reject });
   });
   async function openPicker() {
     window.newUpload();
@@ -311,11 +311,11 @@ test("opening a saved upload supersedes a pending cross-page draft request", asy
     id, source: "material", source_id: id, status: "draft", source_state: "material",
     display_cover: "", profile: JSON.stringify({ title: `draft ${id}` }),
   })), "upload");
-  const load = window.fetch;
+  const load = window.__TAURI_INTERNALS__.invoke;
   let finish;
-  window.fetch = url => url === "/api/get_uploads"
-    ? new Promise(resolve => { finish = () => resolve(load(url)); })
-    : load(url);
+  window.__TAURI_INTERNALS__.invoke = command => command === "get_uploads"
+    ? new Promise(resolve => { finish = () => resolve(load(command)); })
+    : load(command);
   window.requestUpload("material", 1);
   await settle();
   window.document.querySelectorAll('button[title="编辑投稿"]')[1].click();
@@ -349,24 +349,25 @@ test("material sorting keeps snapshot order for equal keys in both directions", 
   assert.deepEqual(await sort("时长"), last);
   assert.deepEqual(await sort("大小"), ["0.mp4", "1.mp4", "2.mp4"]);
   assert.deepEqual(await sort("备注"), ["0.mp4", "1.mp4", "2.mp4"]);
-  assert.deepEqual(await sort("直播间号"), last);
 });
 
-test("material select-all reflects and toggles only rows in the current room filter", async t => {
-  const window = await materialPage(t);
-  const room = window.document.querySelector("select");
+test("material select-all reflects and toggles only rows in the current search", async t => {
+  const window = await materialPage(t, videos => videos.map(video => ({
+    ...video, note: video.id === 1 ? "solo" : "paired",
+  })));
+  const search = window.document.querySelector('input[type="search"]');
   const header = () => window.document.querySelector("thead input[type=checkbox]");
   const rows = () => [...window.document.querySelectorAll("tbody input[type=checkbox]")];
-  async function filter(index) {
-    room.selectedIndex = index;
-    room.dispatchEvent(new window.Event("change", { bubbles: true }));
+  async function filter(keyword) {
+    search.value = keyword;
+    search.dispatchEvent(new window.Event("input", { bubbles: true }));
     await settle();
   }
 
-  rows()[0].click(); // One selection in room 2, as many as there are rows in room 1.
+  rows()[0].click();
   await settle();
   assert.equal(header().indeterminate, true);
-  await filter(1);
+  await filter("1.mp4");
   assert.equal(header().checked, false);
   assert.equal(header().indeterminate, false);
   header().click();
@@ -374,7 +375,7 @@ test("material select-all reflects and toggles only rows in the current room fil
   assert.equal(header().checked, true);
   assert.equal(rows()[0].checked, true);
 
-  await filter(2);
+  await filter("Paired");
   assert.equal(header().indeterminate, true);
   header().click();
   await settle();
@@ -383,35 +384,89 @@ test("material select-all reflects and toggles only rows in the current room fil
   header().click();
   await settle();
   assert.deepEqual(rows().map(row => row.checked), [false, false]);
-  await filter(0);
+  await filter("");
   assert.deepEqual(rows().map(row => row.checked), [false, true, false]);
   assert.equal(header().indeterminate, true);
 });
 
-test("a library refresh drops deleted selections without losing other rooms", async t => {
+test("a library refresh drops deleted selections without losing hidden results", async t => {
   let removed = null;
   const window = await materialPage(t, videos =>
     videos.map(row => row.id === removed ? { ...row, id: row.id + 10 } : row));
   const { document } = window;
   const rows = () => [...document.querySelectorAll("tbody input[type=checkbox]")];
   const bar = () => document.querySelector('[aria-label="素材批量操作"]');
-  rows()[0].click(); // ID 2, room 2
-  rows()[1].click(); // ID 1, room 1
-  const room = document.querySelector("select");
-  room.selectedIndex = 1;
-  room.dispatchEvent(new window.Event("change", { bubbles: true }));
+  rows()[0].click(); // ID 2
+  rows()[1].click(); // ID 1
+  const search = document.querySelector('input[type="search"]');
+  search.value = "CLIP 1";
+  search.dispatchEvent(new window.Event("input", { bubbles: true }));
   await settle();
   assert.match(bar().textContent, /已选择 2 个素材/);
+  assert.match(bar().textContent, /搜索结果外的 1 个素材/);
 
   removed = 1;
-  window.dispatchEvent(new window.Event("online"));
+  window.document.dispatchEvent(new window.Event("visibilitychange"));
   await settle();
   assert.deepEqual(rows().map(row => row.checked), [false]);
   assert.match(bar().textContent, /已选择 1 个素材/);
 
   removed = 2;
-  window.dispatchEvent(new window.Event("online"));
+  window.document.dispatchEvent(new window.Event("visibilitychange"));
   await settle();
   assert.equal(bar(), null);
   assert.equal(rows()[0].checked, false, "a returning ID must not restore a stale selection");
+});
+
+test("protected older projects show the reason and are excluded from all edit and delete actions", async t => {
+  const window = await materialPage(t, videos => videos.map(video => ({
+    ...video, updated_at: video.created_at, display_cover: "", duration: 0, clip_count: 0,
+    unavailable_reason: video.id === 2 ? "旧工程包含独立音轨" : null,
+  })), "project");
+  const { document } = window;
+  const protectedRow = document.querySelector("tbody tr");
+  assert.match(protectedRow.textContent, /旧工程包含独立音轨/);
+  assert.doesNotMatch(protectedRow.textContent, /0 段/);
+  for (const control of protectedRow.querySelectorAll("input, button")) assert.equal(control.disabled, true);
+  document.querySelector("thead input[type=checkbox]").click();
+  await settle();
+  assert.deepEqual([...document.querySelectorAll("tbody input[type=checkbox]")].map(row => row.checked),
+    [false, true, true]);
+  assert.equal(document.querySelector("thead input[type=checkbox]").checked, true);
+  const bar = document.querySelector('[aria-label="切片批量操作"]');
+  assert.match(bar.textContent, /已选择 2 个切片/);
+  [...bar.querySelectorAll("button")].find(button => button.textContent.includes("删除选中")).click();
+  await settle();
+  const dialog = document.querySelector('[role="dialog"]');
+  assert.match(dialog.textContent, /clip 1/);
+  assert.doesNotMatch(dialog.textContent, /clip 2/);
+});
+
+test("a protected or unreadable project prevents deletion of its material before any batch item is removed", async t => {
+  const window = await materialPage(t);
+  const { document } = window;
+  const alerts = [];
+  window.alert = message => alerts.push(message);
+  const commands = [];
+  let unreadable = false;
+  window.__TAURI_INTERNALS__.invoke = async (command, { id }) => {
+    commands.push(command);
+    if (id !== 1) return [];
+    if (unreadable) throw new Error("无法读取工程");
+    return [{ id: 42, title: "存档", unavailable_reason: "旧工程包含独立音轨" }];
+  };
+  document.querySelector("thead input[type=checkbox]").click();
+  await settle();
+  const remove = [...document.querySelectorAll("button")].find(button => button.textContent.includes("删除选中"));
+  remove.click();
+  await settle();
+  assert.match(alerts[0], /存档/);
+  assert.match(alerts[0], /旧工程包含独立音轨/);
+  assert.equal(document.querySelector('[role="dialog"]'), null);
+  unreadable = true;
+  remove.click();
+  await settle();
+  assert.match(alerts[1], /无法读取工程/);
+  assert.equal(document.querySelector('[role="dialog"]'), null);
+  assert.ok(commands.every(command => command === "get_material_usage"));
 });

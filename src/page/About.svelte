@@ -1,8 +1,8 @@
 <script lang="ts">
   import { onMount } from "svelte";
-  import { open, TAURI_ENV } from "../lib/invoker";
+  import { open } from "../lib/invoker";
   import { BookOpen, MessageCircle, MessageSquareWarning, Download, LoaderCircle, Heart, RefreshCw } from "lucide-svelte";
-  import { hasNewVersion, latestVersion, updateStatus, checkForUpdates, installUpdate, isNewerVersion } from "../lib/stores/version";
+  import { hasNewVersion, latestVersion, updateStatus, checkForUpdates, installUpdate } from "../lib/stores/version";
   import { registerCommands } from "../lib/stores/commands";
   import FeedbackModal from "../lib/components/FeedbackModal.svelte";
 
@@ -26,11 +26,6 @@
       if (!response.ok) throw new Error(`HTTP ${response.status}`);
       const data = await response.json();
       const stableReleases = data.filter((release) => !release.prerelease && !release.draft);
-      const latest = stableReleases[0]?.tag_name;
-      if (!TAURI_ENV) {
-        latestVersion.set(latest || "");
-        hasNewVersion.set(isNewerVersion(latest || "", version));
-      }
       releases = stableReleases.slice(0, 3).map((release) => ({
         version: release.tag_name,
         date: new Date(release.published_at).toLocaleDateString(),
@@ -52,7 +47,6 @@
         icon: RefreshCw,
         keywords: ["check update", "upgrade", "version"],
         page: "关于",
-        available: () => TAURI_ENV,
         run: checkForUpdates,
       },
       {
@@ -145,41 +139,37 @@
         <p class="text-[12px] text-fg-muted tabular-nums">Version {version}</p>
       </div>
       <div class="space-y-2" aria-live="polite" aria-busy={updateBusy}>
-        {#if TAURI_ENV}
-          {#if $hasNewVersion || ["downloading", "installing", "restarting", "restart-required"].includes($updateStatus.phase)}
-            <button
-              class="ui-btn ui-btn-primary disabled:cursor-wait disabled:opacity-60"
-              disabled={updateBusy}
-              onclick={installUpdate}
-            >
-              {#if updateBusy}<LoaderCircle class="w-3.5 h-3.5 animate-spin" />{:else}<Download class="w-3.5 h-3.5" />{/if}
-              {#if $updateStatus.phase === "downloading"}
-                正在下载{downloadPercent === undefined ? "…" : ` ${downloadPercent}%`}
-              {:else if $updateStatus.phase === "installing"}正在安装…
-              {:else if $updateStatus.phase === "restarting"}正在重启…
-              {:else if $updateStatus.phase === "restart-required"}重启应用
-              {:else}更新至 {$latestVersion}{/if}
-            </button>
-            <p class="ui-hint">更新完成后将自动重启应用，请先结束录制和正在执行的任务。</p>
-            {#if $updateStatus.phase === "downloading" && downloadPercent !== undefined}
-              <progress class="h-1.5 w-48 accent-accent" value={downloadPercent} max="100" aria-label="更新下载进度"></progress>
-            {/if}
+        {#if $hasNewVersion || ["downloading", "installing", "restarting", "restart-required"].includes($updateStatus.phase)}
+          <button
+            class="ui-btn ui-btn-primary disabled:cursor-wait disabled:opacity-60"
+            disabled={updateBusy}
+            onclick={installUpdate}
+          >
+            {#if updateBusy}<LoaderCircle class="w-3.5 h-3.5 animate-spin" />{:else}<Download class="w-3.5 h-3.5" />{/if}
+            {#if $updateStatus.phase === "downloading"}
+              正在下载{downloadPercent === undefined ? "…" : ` ${downloadPercent}%`}
+            {:else if $updateStatus.phase === "installing"}正在安装…
+            {:else if $updateStatus.phase === "restarting"}正在重启…
+            {:else if $updateStatus.phase === "restart-required"}重启应用
+            {:else}更新至 {$latestVersion}{/if}
+          </button>
+          <p class="ui-hint">更新完成后将自动重启应用，请先等待正在执行的任务结束。</p>
+          {#if $updateStatus.phase === "downloading" && downloadPercent !== undefined}
+            <progress class="h-1.5 w-48 accent-accent" value={downloadPercent} max="100" aria-label="更新下载进度"></progress>
           {/if}
-          {#if !["downloading", "installing", "restarting", "restart-required"].includes($updateStatus.phase)}
-            <button class="mx-auto block text-[12px] text-accent-fg hover:underline disabled:opacity-50" disabled={updateBusy} onclick={checkForUpdates}>
-              {$updateStatus.phase === "checking" ? "正在检查更新…" : "检查更新"}
-            </button>
-            {#if $updateStatus.phase === "idle"}<p class="text-[11px] text-fg-muted">当前已是最新版本</p>{/if}
-          {/if}
-          {#if $updateStatus.error}
-            <p class="text-[12px]" class:text-fg-muted={$updateStatus.phase === "check-error"} class:text-danger-fg={$updateStatus.phase !== "check-error"} role={$updateStatus.phase === "check-error" ? "status" : "alert"}>
-              {$updateStatus.phase === "check-error" ? "暂时无法检查更新，请稍后重试。" : $updateStatus.phase === "restart-required" ? "更新已安装，请重试重启或手动重启应用。" : "更新失败，请重试或前往发布页下载安装。"}
-            </p>
-            <p class="break-words text-[11px] text-fg-faint">{$updateStatus.error}</p>
-            <button class="text-[12px] text-accent-fg hover:underline" onclick={() => open("https://github.com/powerlive-io/bili-shadowreplay/releases/latest")}>前往发布页</button>
-          {/if}
-        {:else if $hasNewVersion}
-          <p class="text-[12px] text-accent-fg">发现新版本 {$latestVersion}，请更新服务端部署。</p>
+        {/if}
+        {#if !["downloading", "installing", "restarting", "restart-required"].includes($updateStatus.phase)}
+          <button class="mx-auto block text-[12px] text-accent-fg hover:underline disabled:opacity-50" disabled={updateBusy} onclick={checkForUpdates}>
+            {$updateStatus.phase === "checking" ? "正在检查更新…" : "检查更新"}
+          </button>
+          {#if $updateStatus.phase === "idle"}<p class="text-[11px] text-fg-muted">当前已是最新版本</p>{/if}
+        {/if}
+        {#if $updateStatus.error}
+          <p class="text-[12px]" class:text-fg-muted={$updateStatus.phase === "check-error"} class:text-danger-fg={$updateStatus.phase !== "check-error"} role={$updateStatus.phase === "check-error" ? "status" : "alert"}>
+            {$updateStatus.phase === "check-error" ? "暂时无法检查更新，请稍后重试。" : $updateStatus.phase === "restart-required" ? "更新已安装，请重试重启或手动重启应用。" : "更新失败，请重试或前往发布页下载安装。"}
+          </p>
+          <p class="break-words text-[11px] text-fg-faint">{$updateStatus.error}</p>
+          <button class="text-[12px] text-accent-fg hover:underline" onclick={() => open("https://github.com/powerlive-io/bili-shadowreplay/releases/latest")}>前往发布页</button>
         {/if}
       </div>
     </div>

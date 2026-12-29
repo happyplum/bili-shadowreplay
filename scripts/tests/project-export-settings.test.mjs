@@ -4,50 +4,42 @@ import { loadProjectEditorExport } from "./svelte-module-fixture.mjs";
 import { loadLibModule } from "./ts-module-fixture.mjs";
 
 const timelineApi = await loadLibModule("project-timeline");
-const subtitleApi = await loadLibModule("subtitle-ass");
 const plain = (value) => JSON.parse(JSON.stringify(value));
 const defaults = () => ({ codec: "hevc", priority: "speed", bitrate_kbps: 10000, resolution: "original" });
 
 // Load the real export controller module. Static services and I/O come through
 // the module's own imports, replaced by the fixture's synthetic bindings.
-async function fixture({ desktop = true, pick = async () => "/export.mp4", danmu = false, subtitles = false } = {}) {
-  const calls = [], patches = [], exports = [], alerts = [], downloads = [], batches = [];
+async function fixture({ pick = async () => "/export.mp4" } = {}) {
+  const calls = [], patches = [], exports = [], alerts = [], confirmations = [], batches = [];
   const saved = {
     ...timelineApi.emptyTimeline(),
     clips: [{ id: "clip", material_id: 1, start: 0, end: 10 }],
-    subtitles: subtitles ? [{ id: "sub", clip_id: "clip", start: 0.5, end: 2.5, text: "fixture cue" }] : [],
-    danmu,
     render_settings: defaults(),
   };
   const f = {
-    calls, patches, exports, alerts, downloads, batches, saved,
-    desktop, pick,
+    calls, patches, exports, alerts, confirmations, batches, saved, pick,
     invoke: async (command, args) => defaultInvoke(command, args),
   };
   async function defaultInvoke(command, args) {
     calls.push(command);
     if (command === "update_project_output_settings") {
       patches.push(plain(args));
-      if (args.danmu != null) saved.danmu = args.danmu;
       if (args.renderSettings != null) saved.render_settings = plain(args.renderSettings);
-    } else if (command === "get_project_frame_rate") {
-      return 30;
     } else if (command === "export_project_materials") {
       batches.push(plain(args));
       return { id: args.eventId };
     } else if (command === "export_project") {
       exports.push(plain(args));
-      return { path: args.target ?? "/export.mp4", download: desktop ? null : "clip-1.mp4" };
+      return { path: args.target };
     } else {
       throw new Error(`Unexpected command: ${command}`);
     }
   }
   const api = await loadProjectEditorExport({
-    desktop,
     generateEventId: () => "export-1",
-    save: async () => {
+    save: async ({ defaultPath }) => {
       calls.push("pick");
-      return f.pick();
+      return f.pick(defaultPath);
     },
     invoke: (command, args) => f.invoke(command, args),
   });
@@ -70,23 +62,16 @@ async function fixture({ desktop = true, pick = async () => "/export.mp4", danmu
   const state = new api.ProjectExport({
     doc,
     alert: (message) => alerts.push(message),
-    confirm: async () => false,
+    confirm: async (message) => { confirmations.push(message); return false; },
     pausePlayer() {},
-    settleEdits: () => { calls.push("settleEdits"); },
-    renderOverlays: async () => [],
-    getSubtitleStyle: () => subtitleApi.DEFAULT_SUBTITLE_STYLE,
-    getFrameRate: () => f.frameRate ?? 30,
-    getFrameRateKey: () => f.frameRateKey ?? "",
-    adoptFrameRate: (fps, key) => { f.frameRate = fps; f.frameRateKey = key; },
-    download: (url, fileName) => downloads.push({ url, fileName }),
   });
   return Object.assign(f, { state, api, doc, control: api.control });
 }
 
 for (const status of ["cancelled", "success", "failed"]) {
   test(`persisted ${status} releases the export without a progress completion event`, async () => {
-    const f = await fixture({ desktop: false });
-    const { state, alerts, downloads } = f;
+    const f = await fixture();
+    const { state, alerts, confirmations } = f;
     const task = { id: "export-1", status: "processing", message: "render failed" };
     const invoke = f.invoke;
     f.invoke = (name, args) => name === "get_tasks"
@@ -102,7 +87,8 @@ for (const status of ["cancelled", "success", "failed"]) {
     assert.equal(state.exporting, null);
     assert.equal(f.control.readTasks, null);
     assert.equal(f.control.stopped, true);
-    assert.deepEqual(downloads.map((entry) => entry.fileName), status === "success" ? ["Test clip.mp4"] : []);
+    assert.equal(confirmations.length, status === "success" ? 1 : 0);
+    if (status === "success") assert.match(confirmations[0], /export\.mp4/);
     assert.deepEqual(alerts, status === "failed" ? [task.message] : []);
   });
 }
@@ -110,7 +96,6 @@ for (const status of ["cancelled", "success", "failed"]) {
 test("an untouched export dialog uses settings saved by another window", async () => {
   const f = await fixture();
   await f.state.openSettings();
-  f.saved.danmu = true;
   f.saved.render_settings = { ...defaults(), bitrate_kbps: 16000 };
   // A background refresh must not redefine which options the user edited.
   await f.refreshProject();
@@ -121,7 +106,7 @@ test("an untouched export dialog uses settings saved by another window", async (
   assert.deepEqual(f.alerts, []);
 });
 
-test("editing only danmaku preserves encoding changed while the file picker is open", async () => {
+test("an untouched dialog preserves interpolation changes made while picking a file", async () => {
   const f = await fixture({ pick: async () => {
     assert.deepEqual(f.patches, []);
     f.saved.render_settings = {
@@ -131,24 +116,20 @@ test("editing only danmaku preserves encoding changed while the file picker is o
     return "/export.mp4";
   } });
   await f.state.openSettings();
-  f.state.danmu = true;
   await f.state.confirm();
-  assert.deepEqual(f.patches, [{ id: 1, danmu: true, renderSettings: null }]);
+  assert.deepEqual(f.patches, []);
   assert.deepEqual(f.exports[0].timeline.render_settings, f.saved.render_settings);
-  assert.equal(f.exports[0].timeline.danmu, true);
-  assert.ok(f.calls.indexOf("pick") < f.calls.indexOf("update_project_output_settings"));
   assert.deepEqual(f.alerts, []);
 });
 
-test("editing encoding preserves remote danmaku and writes the complete encoding mode", async () => {
+test("editing encoding writes the complete mode after the file picker succeeds", async () => {
   const f = await fixture();
   f.saved.render_settings = { ...defaults(), bitrate_kbps: 8000 };
   await f.state.openSettings();
-  f.saved.danmu = true;
   f.state.settings = { ...defaults(), codec: "h264", priority: "quality", bitrate_kbps: 10000 };
   await f.state.confirm();
-  assert.deepEqual(f.patches, [{ id: 1, danmu: null, renderSettings: f.state.settings }]);
-  assert.equal(f.exports[0].timeline.danmu, true);
+  assert.deepEqual(f.patches, [{ id: 1, renderSettings: f.state.settings }]);
+  assert.ok(f.calls.indexOf("pick") < f.calls.indexOf("update_project_output_settings"));
   assert.deepEqual(f.exports[0].timeline.render_settings, f.state.settings);
   assert.deepEqual(f.alerts, []);
 });
@@ -164,22 +145,20 @@ for (const [field, value] of [
     assert.deepEqual(plain(f.state.settings), defaults());
     f.state.settings[field] = value;
     await f.state.confirm();
-    assert.deepEqual(f.patches, [{ id: 1, danmu: null, renderSettings: { ...defaults(), [field]: value } }]);
+    assert.deepEqual(f.patches, [{ id: 1, renderSettings: { ...defaults(), [field]: value } }]);
     assert.deepEqual(f.exports[0].timeline.render_settings, f.patches[0].renderSettings);
     assert.deepEqual(f.alerts, []);
   });
 }
 
-test("changing only interpolation persists all settings and exports cues at 60 fps", async () => {
+test("changing only interpolation persists all settings", async () => {
   const f = await fixture();
   await f.state.openSettings();
   assert.deepEqual(plain(f.state.settings), defaults());
   f.state.settings.frame_interpolation = true;
   await f.state.confirm();
-  assert.deepEqual(f.patches, [{ id: 1, danmu: null, renderSettings: { ...defaults(), frame_interpolation: true } }]);
+  assert.deepEqual(f.patches, [{ id: 1, renderSettings: { ...defaults(), frame_interpolation: true } }]);
   assert.deepEqual(f.exports[0].timeline.render_settings, f.patches[0].renderSettings);
-  assert.deepEqual(f.control.subtitleFps, [60]);
-  assert.equal(f.frameRate ?? 30, 30);
   assert.deepEqual(f.alerts, []);
 });
 
@@ -195,7 +174,7 @@ test("changing only the backend saves the complete settings; returning to CPU om
       delete f.state.settings.frame_interpolation_engine;
     }
     await f.state.confirm();
-    assert.deepEqual(f.patches.at(-1), { id: 1, danmu: null, renderSettings: expected });
+    assert.deepEqual(f.patches.at(-1), { id: 1, renderSettings: expected });
     assert.deepEqual(f.exports.at(-1).timeline.render_settings, expected);
     // The export fixture doesn't receive the asynchronous task-completion event.
     f.state.exporting = null;
@@ -204,16 +183,15 @@ test("changing only the backend saves the complete settings; returning to CPU om
   assert.deepEqual(f.alerts, []);
 });
 
-test("turning interpolation off preserves the selected backend and uses the base subtitle fps", async () => {
+test("turning interpolation off preserves the selected backend", async () => {
   const f = await fixture();
   f.saved.render_settings = { ...defaults(), frame_interpolation: true, frame_interpolation_engine: "rife_vulkan" };
   await f.state.openSettings();
   f.state.settings.frame_interpolation = false;
   await f.state.confirm();
   const expected = { ...defaults(), frame_interpolation: false, frame_interpolation_engine: "rife_vulkan" };
-  assert.deepEqual(f.patches, [{ id: 1, danmu: null, renderSettings: expected }]);
+  assert.deepEqual(f.patches, [{ id: 1, renderSettings: expected }]);
   assert.deepEqual(f.exports[0].timeline.render_settings, expected);
-  assert.deepEqual(f.control.subtitleFps, [30]);
   assert.deepEqual(f.alerts, []);
 });
 
@@ -221,7 +199,6 @@ test("cancelling the file picker persists nothing and keeps the export dialog ed
   const f = await fixture({ pick: async () => null });
   await f.state.openSettings();
   const before = plain(f.saved);
-  f.state.danmu = true;
   f.state.settings = { ...defaults(), frame_interpolation: true, frame_interpolation_engine: "amd_frc" };
   await f.state.confirm();
   assert.deepEqual(f.patches, []);
@@ -237,73 +214,37 @@ test("options restored to their opening values do not overwrite remote updates",
   const f = await fixture();
   f.saved.render_settings = { ...defaults(), frame_interpolation: false };
   await f.state.openSettings();
-  f.state.danmu = true;
   f.state.settings = { ...defaults(), priority: "quality" };
-  f.state.danmu = false;
   f.state.settings = defaults();
   // Explicit false and an absent key are the same untouched off state.
-  f.saved.danmu = true;
   f.saved.render_settings = { ...defaults(), codec: "h264", bitrate_kbps: 4000 };
   await f.state.confirm();
   assert.deepEqual(f.patches, []);
   assert.deepEqual(f.exports[0].timeline, f.saved);
 });
 
-test("web export saves explicit false and new settings without opening a file picker", async () => {
-  const f = await fixture({ desktop: false, danmu: true });
-  await f.state.openSettings();
-  f.state.danmu = false;
-  f.state.settings = { ...defaults(), bitrate_kbps: 12000 };
-  await f.state.confirm();
-  assert.deepEqual(f.patches, [{ id: 1, danmu: false, renderSettings: { ...defaults(), bitrate_kbps: 12000 } }]);
-  assert.equal(f.calls.includes("pick"), false);
-  assert.equal(f.exports[0].target, null);
-  assert.equal(f.exports[0].timeline.danmu, false);
-  assert.deepEqual(f.alerts, []);
-});
-
-test("in/out export submits exactly the one marked window and the original-time ASS without saving the project", async () => {
-  const f = await fixture({ subtitles: true });
+test("in/out export submits precisely the marked window and the unsaved timeline", async () => {
+  const f = await fixture();
+  f.timeline = plain(f.saved);
+  f.timeline.clips[0].start = 0.5;
+  f.timeline.render_settings = { ...defaults(), frame_interpolation: true, frame_interpolation_engine: "amd_frc" };
   const range = { start: 1.5, end: 3 };
   const snapshot = plain(f.doc.timeline);
   const task = await f.state.exportRangesAsMaterials("cut-1", [range]);
   assert.equal(task.id, "cut-1");
-  assert.deepEqual(f.calls, ["get_project_frame_rate", "export_project_materials"]);
-  // One in point and one out point: the payload is that window and nothing else.
-  assert.deepEqual(f.batches[0].ranges, [range]);
-  assert.deepEqual(f.batches[0].timeline, snapshot);
-  // 30 fps ASS boundaries use the previous frame's midpoint, in centiseconds.
-  const cue = f.batches[0].subtitleAss.split("\n").find((line) => line.startsWith("Dialogue: "));
-  assert.deepEqual(cue.split(",").slice(1, 3), ["0:00:00.48", "0:00:02.48"]);
-  assert.ok(cue.endsWith(",fixture cue"));
+  assert.deepEqual(f.calls, ["export_project_materials"]);
+  assert.deepEqual(f.batches, [{ id: 1, eventId: "cut-1", timeline: snapshot, ranges: [range] }]);
   assert.deepEqual(f.doc.timeline, snapshot);
-
-  // The file export must still send the same native subtitle document.
-  await f.state.openSettings();
-  await f.state.confirm();
-  assert.equal(f.exports[0].subtitleAss, f.batches[0].subtitleAss);
 });
-
-test("both export destinations omit the ASS document when there are no visible cues", async () => {
-  const f = await fixture({ subtitles: false });
-  await f.state.exportRangesAsMaterials("batch-1", [{ start: 1.5, end: 3 }]);
-  await f.state.openSettings();
-  await f.state.confirm();
-  assert.equal(f.batches[0].subtitleAss, null);
-  assert.equal(f.exports[0].subtitleAss, null);
-  assert.equal(f.calls.includes("get_project_frame_rate"), false);
-});
-
 
 test("editor resolution previews immediately and persists through the output settings endpoint", async () => {
-  const f = await fixture({ danmu: true });
+  const f = await fixture();
   for (const resolution of ["1080p", "portrait", "square", "original"]) {
     const changing = f.state.changeOutputResolution(resolution);
     assert.equal(f.state.pendingResolution, resolution);
     await changing;
     assert.deepEqual(f.patches.at(-1), { id: 1, renderSettings: { ...defaults(), resolution } });
     assert.equal(f.doc.timeline.render_settings.resolution, resolution);
-    assert.equal(f.saved.danmu, true);
     assert.equal(f.state.pendingResolution, null);
   }
   assert.ok(f.calls.indexOf("saveTimeline") < f.calls.indexOf("update_project_output_settings"));
@@ -320,7 +261,7 @@ test("failed editor resolution save releases its optimistic preview", async () =
 });
 
 test("export failures release the task state and allow retry", async () => {
-  const f = await fixture({ desktop: false });
+  const f = await fixture();
   await f.state.openSettings();
   const original = f.invoke;
   let attempts = 0;
@@ -337,7 +278,7 @@ test("export failures release the task state and allow retry", async () => {
 });
 
 test("exporting refuses a second run while active and ignores stale task refreshes", async () => {
-  const f = await fixture({ desktop: false });
+  const f = await fixture();
   await f.state.openSettings();
   await f.state.confirm();
   assert.equal(f.state.exporting, "export-1");
@@ -348,24 +289,13 @@ test("exporting refuses a second run while active and ignores stale task refresh
 });
 
 test("the chosen file name keeps the title at picker time while task metadata sees the latest title", async () => {
-  const f = await fixture({ pick: async () => "/picked.mp4" });
-  f.title = "Before";
-  f.invoke = async (command, args) => {
-    if (command === "export_project") {
-      f.exports.push(plain(args));
-      return { path: "/picked.mp4", download: null };
-    }
-    throw new Error(`Unexpected command: ${command}`);
-  };
-  await f.state.openSettings();
-  f.state.settings = defaults();
-  // The title changes after the picker returns and before the task starts.
-  const pick = f.pick;
-  f.pick = async () => {
-    const target = await pick();
+  const f = await fixture({ pick: async (filename) => {
+    assert.equal(filename, "Before.mp4");
     f.title = "Renamed while saving";
-    return target;
-  };
+    return "/picked.mp4";
+  } });
+  f.title = "Before";
+  await f.state.openSettings();
   await f.state.confirm();
   assert.equal(f.exports[0].target, "/picked.mp4");
   // fileName is computed before awaiting saveAll; the task metadata reads the title when starting.

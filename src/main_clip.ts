@@ -1,4 +1,5 @@
 import "./styles.css";
-import { mountPage } from "./lib/mount-page";
+import { mount } from "svelte";
+import AppClip from "./AppClip.svelte";
 
-void mountPage(() => import("./AppClip.svelte"));
+mount(AppClip, { target: document.getElementById("app")! });

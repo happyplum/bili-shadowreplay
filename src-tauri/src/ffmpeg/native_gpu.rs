@@ -16,25 +16,25 @@ use ffmpeg_utils::{
 };
 use native_overlay::{ExternalVulkanImage, NativeVulkanDevice, VulkanProcAddress, VulkanRenderer};
 
-use super::{
-    native_overlay::OverlaySpec,
-    runner::{run_native_media_with_sources, ProgressMode},
-};
+use super::runner::{run_native_media_with_sources, ProgressMode};
 use crate::progress::progress_reporter::ProgressReporterTrait;
 
-pub(super) fn uses_vulkan(plan: &MediaPlan) -> bool {
-    plan.routes
-        .iter()
-        .any(|route| matches!(&route.mode, StreamMode::Video(options) if options.frame_processor))
+// Hardware export keeps the existing Vulkan frame handoff. Project frames
+// have no extra layers; the capability probe uses an image to detect GPUs
+// that incorrectly convert or drop frames before the encoder.
+struct GpuScene {
+    input: Option<native_overlay::ProbeImage>,
+    width: u32,
+    height: u32,
 }
 
-fn bind_overlay(plan: &mut MediaPlan, spec: OverlaySpec) -> Result<MediaBindings, String> {
+fn bind_overlay(plan: &mut MediaPlan, spec: GpuScene) -> Result<MediaBindings, String> {
     bind_overlay_with_mode(plan, spec, VulkanSubmissionMode::Asynchronous)
 }
 
 fn bind_overlay_with_mode(
     plan: &mut MediaPlan,
-    spec: OverlaySpec,
+    spec: GpuScene,
     mode: VulkanSubmissionMode,
 ) -> Result<MediaBindings, String> {
     bind_overlay_with_handoff(plan, spec, mode, EncoderFrameHandoff::default())
@@ -42,7 +42,7 @@ fn bind_overlay_with_mode(
 
 fn bind_overlay_with_handoff(
     plan: &mut MediaPlan,
-    spec: OverlaySpec,
+    spec: GpuScene,
     mode: VulkanSubmissionMode,
     handoff: EncoderFrameHandoff,
 ) -> Result<MediaBindings, String> {
@@ -79,24 +79,37 @@ fn bind_overlay_with_handoff(
     })
 }
 
-pub(super) async fn run_overlay_plan<R: ProgressReporterTrait>(
-    mut plan: MediaPlan,
-    spec: OverlaySpec,
-    raw_video: Vec<(usize, ffmpeg_utils::RawVideoInput)>,
+pub(super) async fn run_video_plan<R: ProgressReporterTrait>(
+    plan: MediaPlan,
+    (width, height): (u32, u32),
     progress: ProgressMode,
     context: impl Into<String>,
     reporter: Option<&R>,
 ) -> Result<ffmpeg_utils::MediaJobResult, String> {
-    let mut bindings = bind_overlay(&mut plan, spec)?;
-    bindings.raw_video = raw_video;
+    let scene = GpuScene {
+        input: None,
+        width,
+        height,
+    };
+    run_overlay_plan(plan, scene, progress, context, reporter).await
+}
+
+async fn run_overlay_plan<R: ProgressReporterTrait>(
+    mut plan: MediaPlan,
+    spec: GpuScene,
+    progress: ProgressMode,
+    context: impl Into<String>,
+    reporter: Option<&R>,
+) -> Result<ffmpeg_utils::MediaJobResult, String> {
+    let bindings = bind_overlay(&mut plan, spec)?;
     run_native_media_with_sources(plan, bindings, progress, context, reporter).await
 }
 
 /// Same production binding, with an explicit collector isolated from capability probes.
 #[cfg(test)]
-pub(crate) async fn run_overlay_plan_measured<R: ProgressReporterTrait>(
+async fn run_overlay_plan_measured<R: ProgressReporterTrait>(
     mut plan: MediaPlan,
-    spec: OverlaySpec,
+    spec: GpuScene,
     profiler: perf::MediaProfiler,
     reporter: Option<&R>,
 ) -> Result<ffmpeg_utils::MediaJobResult, String> {
@@ -115,9 +128,9 @@ pub(crate) async fn run_overlay_plan_measured<R: ProgressReporterTrait>(
 /// Per-job handoff baseline for controlled validation; production uses the
 /// asynchronous default. Skia/Vulkan submission remains asynchronous in both.
 #[cfg(test)]
-pub(crate) async fn run_overlay_plan_with_handoff<R: ProgressReporterTrait>(
+async fn run_overlay_plan_with_handoff<R: ProgressReporterTrait>(
     mut plan: MediaPlan,
-    spec: OverlaySpec,
+    spec: GpuScene,
     handoff: EncoderFrameHandoff,
     profiler: Option<perf::MediaProfiler>,
     reporter: Option<&R>,
@@ -141,7 +154,6 @@ struct VulkanOverlayProcessor {
     renderer: VulkanRenderer,
     encoder_frames: HardwareEncoderFrames,
     compositor: VulkanCompositor,
-    timeline_start: f64,
     seconds_per_tick: f64,
     _resources: Vec<MediaResourceLease>,
 }
@@ -149,7 +161,7 @@ struct VulkanOverlayProcessor {
 impl VulkanOverlayProcessor {
     fn new(
         info: VideoFrameInfo,
-        spec: OverlaySpec,
+        spec: GpuScene,
         options: VideoEncodeOptions,
         resources: Vec<MediaResourceLease>,
         cancelled: Arc<AtomicBool>,
@@ -157,17 +169,15 @@ impl VulkanOverlayProcessor {
         handoff: EncoderFrameHandoff,
     ) -> Result<Self, String> {
         if info.width != spec.width || info.height != spec.height {
-            return Err("GPU video and overlay dimensions differ".into());
+            return Err("Unexpected GPU video dimensions".into());
         }
         if info.frame_rate.numerator() <= 0
             || info.frame_rate.denominator() <= 0
             || info.time_base.numerator() <= 0
             || info.time_base.denominator() <= 0
             || info.time_base != info.frame_rate.invert()
-            || !spec.start.is_finite()
-            || spec.start < 0.0
         {
-            return Err("Invalid GPU video or overlay timeline".into());
+            return Err("Invalid GPU video timeline".into());
         }
         let mut compositor = VulkanCompositor::for_video_encoder(
             VulkanRenderOptions {
@@ -196,21 +206,16 @@ impl VulkanOverlayProcessor {
             max_api_version: handles.max_api_version,
         };
         let mut renderer = unsafe {
-            VulkanRenderer::new(
-                info.width,
-                info.height,
-                spec.input,
-                Vec::new(),
-                &native,
-                |request| match request {
+            VulkanRenderer::new(info.width, info.height, spec.input, &native, |request| {
+                match request {
                     VulkanProcAddress::Instance { handle, name } => {
                         device.get_proc_addr_for(false, handle, name)
                     }
                     VulkanProcAddress::Device { handle, name } => {
                         device.get_proc_addr_for(true, handle, name)
                     }
-                },
-            )
+                }
+            })
         }?;
         renderer.set_async_submission(mode == VulkanSubmissionMode::Asynchronous);
         renderer.set_profiling(perf::enabled() || log::log_enabled!(log::Level::Debug));
@@ -218,7 +223,6 @@ impl VulkanOverlayProcessor {
             renderer,
             encoder_frames,
             compositor,
-            timeline_start: spec.start,
             seconds_per_tick: info.time_base.numerator() as f64
                 / info.time_base.denominator() as f64,
             _resources: resources,
@@ -233,7 +237,7 @@ impl VideoFrameProcessor for VulkanOverlayProcessor {
 
     fn process(&mut self, frame: VideoFrame) -> Result<Vec<VideoFrame>, String> {
         let pts = frame.pts().ok_or("GPU video frame has no timestamp")?;
-        let time = self.timeline_start + pts as f64 * self.seconds_per_tick;
+        let time = pts as f64 * self.seconds_per_tick;
         let _frame = perf::span("process_frame");
         let lease = perf::measure("acquire_frame", || self.compositor.acquire_frame(pts))?;
         let image = lease.image();
@@ -259,14 +263,6 @@ impl VideoFrameProcessor for VulkanOverlayProcessor {
                 (
                     "skia_flush_submit_cpu",
                     after.submit_and_wait - before.submit_and_wait,
-                ),
-                (
-                    "skia_text_layout_cpu",
-                    after.scene.text_layout - before.scene.text_layout,
-                ),
-                (
-                    "skia_text_sprite_cpu",
-                    after.scene.text_raster - before.scene.text_raster,
                 ),
                 (
                     "skia_image_prepare_cpu",
@@ -384,13 +380,10 @@ async fn probe_with_mode(encoder: &str, mode: VulkanSubmissionMode) -> Result<()
         .push(MediaResourceLease::new(directory.clone()));
     let bindings = bind_overlay_with_mode(
         &mut plan,
-        OverlaySpec {
-            input: scene,
+        GpuScene {
+            input: Some(scene),
             width: 320,
             height: 240,
-            fps: 30.0,
-            start: 0.0,
-            duration: 0.1,
         },
         mode,
     )?;
@@ -467,7 +460,7 @@ fn probe_plan(encoder: &str, output: &std::path::Path) -> Result<MediaPlan, Stri
 }
 
 #[cfg(any(target_os = "windows", target_os = "macos"))]
-fn probe_scene(directory: &std::path::Path) -> Result<native_overlay::RenderInput, String> {
+fn probe_scene(directory: &std::path::Path) -> Result<native_overlay::ProbeImage, String> {
     // Generated 1x1 opaque-red RGBA PNG: IHDR, zlib-compressed scanline, IEND.
     const RED_PNG: &[u8] = &[
         137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 1, 0, 0, 0, 1, 8, 6,
@@ -476,20 +469,16 @@ fn probe_scene(directory: &std::path::Path) -> Result<native_overlay::RenderInpu
     ];
     let path = directory.join("probe-red.png");
     std::fs::write(&path, RED_PNG).map_err(|error| error.to_string())?;
-    Ok(native_overlay::RenderInput {
-        documents: vec![],
-        images: vec![native_overlay::ImageEvent {
-            path,
-            start: 0.0,
-            end: 1.0,
-            // Image events use 1920x1080 reference coordinates. This gives an
-            // 80x80 patch at (120,80) in the 320x240 probe video.
-            from: (720.0, 360.0),
-            to: (720.0, 360.0),
-            width: 480.0,
-            height: 360.0,
-            opacity: 0.5,
-        }],
+    Ok(native_overlay::ProbeImage {
+        path,
+        start: 0.0,
+        end: 1.0,
+        // The probe uses 1920x1080 reference coordinates. This gives an
+        // 80x80 patch at (120,80) in the 320x240 probe video.
+        position: (720.0, 360.0),
+        width: 480.0,
+        height: 360.0,
+        opacity: 0.5,
     })
 }
 
@@ -504,20 +493,15 @@ async fn validate_probe_output(
         let pixels = native_overlay::Renderer::new(
             64,
             48,
-            native_overlay::RenderInput {
-                documents: vec![],
-                images: vec![native_overlay::ImageEvent {
-                    path,
-                    start: 0.0,
-                    end: 1.0,
-                    from: (0.0, 0.0),
-                    to: (0.0, 0.0),
-                    width: 1920.0,
-                    height: 1080.0,
-                    opacity: 1.0,
-                }],
-            },
-            Vec::new(),
+            Some(native_overlay::ProbeImage {
+                path,
+                start: 0.0,
+                end: 1.0,
+                position: (0.0, 0.0),
+                width: 1920.0,
+                height: 1080.0,
+                opacity: 1.0,
+            }),
         )?
         .frame(0.0)?;
         validate_probe_pixels(&pixels)?;
@@ -609,30 +593,10 @@ mod tests {
             options.frame_processor = false;
         }
         let graph = plan.filter_graph.as_mut().unwrap();
-        graph.spec = "[0:v]format=bgra[base];[base][1:v]overlay=shortest=1:format=rgb:alpha=premultiplied,scale=out_color_matrix=bt709:out_range=tv,format=nv12[outv]".into();
-        graph.inputs.push(ffmpeg_utils::GraphInput {
-            input: 1,
-            selector: StreamSelector::FirstVideo,
-            label: "1:v".into(),
-            required: true,
-        });
-        let result = super::super::native_overlay::run_overlay_plan(
-            plan,
-            super::OverlaySpec {
-                input: super::probe_scene(directory.path()).unwrap(),
-                width: 320,
-                height: 240,
-                fps: 30.0,
-                start: 0.0,
-                duration: 0.1,
-            },
-            1,
-            super::ProgressMode::None,
-            "CPU reference for GPU capability probe",
-            None::<&Silent>,
-        )
-        .await
-        .unwrap();
+        // Render the expected half-red-over-blue patch as an opaque CPU
+        // reference. The decoder and tolerance checks are shared with the probe.
+        graph.spec = "[0:v]format=bgra,drawbox=x=120:y=80:w=80:h=80:color=0x800080:t=fill,scale=out_color_matrix=bt709:out_range=tv,format=nv12[outv]".into();
+        let result = ffmpeg_utils::execute_media_plan(plan, None).await.unwrap();
         assert_eq!(result.video_frames, 3);
         super::validate_probe_output(&output, directory.path())
             .await
@@ -697,18 +661,14 @@ mod tests {
             let duration = 8.0 / 30.0;
             plan.inputs[0].duration = Some(duration);
             plan.filter_graph.as_mut().unwrap().spec = "[0:v]format=yuv420p,geq=lum=40+20*N:cb=72+12*N:cr=180-12*N,format=nv12,setparams=colorspace=bt709:range=limited:color_primaries=bt709:color_trc=bt709[outv]".into();
-            let spec = super::OverlaySpec {
-                input: super::probe_scene(directory.path()).unwrap(),
+            let spec = super::GpuScene {
+                input: Some(super::probe_scene(directory.path()).unwrap()),
                 width: 320,
                 height: 240,
-                fps: 30.0,
-                start: 0.0,
-                duration,
             };
             let job = super::run_overlay_plan(
                 plan,
                 spec,
-                Vec::new(),
                 super::ProgressMode::None,
                 encoder,
                 None::<&Silent>,
@@ -781,10 +741,6 @@ mod tests {
             super::super::hwaccel::RenderPipeline::gpu(ENCODERS[1]),
             "the default export must select the probed GPU backend"
         );
-        assert_eq!(
-            super::super::hwaccel::material_overlay_pipeline(Some(&settings)).await,
-            super::super::hwaccel::RenderPipeline::gpu(ENCODERS[1])
-        );
         settings.codec = crate::project::VideoCodec::H264;
         assert_eq!(
             super::super::hwaccel::get_render_pipeline(&settings).await,
@@ -813,13 +769,10 @@ mod tests {
                     let profiler = ffmpeg_utils::profiling::MediaProfiler::default();
                     let result = super::run_overlay_plan_with_handoff(
                         plan,
-                        super::OverlaySpec {
-                            input: super::probe_scene(directory.path()).unwrap(),
+                        super::GpuScene {
+                            input: Some(super::probe_scene(directory.path()).unwrap()),
                             width: 320,
                             height: 240,
-                            fps: 30.0,
-                            start: 0.0,
-                            duration,
                         },
                         handoff,
                         Some(profiler.clone()),
@@ -922,7 +875,7 @@ mod tests {
                     Box::new(move |info: VideoFrameInfo, cancelled: Arc<AtomicBool>| {
                         let inner = super::VulkanOverlayProcessor::new(
                             info,
-                            moving_spec(6.0),
+                            moving_spec(),
                             options,
                             resources,
                             cancelled.clone(),
@@ -1021,17 +974,14 @@ mod tests {
                     required: true,
                 });
                 let mut scene = super::probe_scene(directory.path()).unwrap();
-                scene.images[0].opacity = opacity;
+                scene.opacity = opacity;
                 let profiler = ffmpeg_utils::profiling::MediaProfiler::default();
                 let result = super::run_overlay_plan_measured(
                     plan,
-                    super::OverlaySpec {
-                        input: scene,
+                    super::GpuScene {
+                        input: Some(scene),
                         width: 1920,
                         height: 1080,
-                        fps: 60.0,
-                        start: 0.0,
-                        duration: 1.0,
                     },
                     profiler.clone(),
                     None::<&Silent>,
@@ -1112,25 +1062,11 @@ mod tests {
         }
     }
 
-    fn moving_spec(duration: f64) -> super::OverlaySpec {
-        let ass = super::super::subtitle_native::srt_to_ass(
-            "1\n00:00:00,000 --> 00:00:00,800\nGPU\n",
-            "FontName=Arial,FontSize=36,PrimaryColour=&H800000FF",
-        )
-        .unwrap();
-        super::OverlaySpec {
-            input: native_overlay::RenderInput {
-                documents: vec![native_overlay::AssSource {
-                    text: ass,
-                    kind: native_overlay::SourceKind::Subtitle,
-                }],
-                images: vec![],
-            },
+    fn moving_spec() -> super::GpuScene {
+        super::GpuScene {
+            input: None,
             width: 1920,
             height: 1080,
-            fps: 60.0,
-            start: 0.0,
-            duration,
         }
     }
 
@@ -1141,9 +1077,6 @@ mod tests {
         let source = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("crates/ffmpeg_utils/src/hls/fixtures/live.flv");
         assert!(ffmpeg_utils::video_supports_gpu_sdr(&source).await.unwrap());
-        let duration = super::super::danmu::probe_overlay_duration(&source, 6.0)
-            .await
-            .unwrap();
         let reference = directory.path().join("reference.mp4");
         let reference_result =
             ffmpeg_utils::execute_media_plan(reference_plan(&source, &reference), None)
@@ -1174,28 +1107,9 @@ mod tests {
         assert!(moving_pair.2 > 2.0, "source samples must show real motion");
         for encoder in ENCODERS {
             let output = directory.path().join(format!("{encoder}.mp4"));
-            let ass = super::super::subtitle_native::srt_to_ass(
-                "1\n00:00:00,000 --> 00:00:00,800\nGPU\n",
-                "FontName=Arial,FontSize=36,PrimaryColour=&H800000FF",
-            )
-            .unwrap();
             let result: MediaJobResult = super::run_overlay_plan(
                 moving_plan(&source, &output, encoder),
-                super::OverlaySpec {
-                    input: native_overlay::RenderInput {
-                        documents: vec![native_overlay::AssSource {
-                            text: ass,
-                            kind: native_overlay::SourceKind::Subtitle,
-                        }],
-                        images: vec![],
-                    },
-                    width: 1920,
-                    height: 1080,
-                    fps: 60.0,
-                    start: 0.0,
-                    duration,
-                },
-                Vec::new(),
+                moving_spec(),
                 super::ProgressMode::None,
                 "Moving GPU video regression",
                 None::<&Silent>,
@@ -1262,24 +1176,22 @@ mod tests {
                 .unwrap();
         options.frame_processor = true;
         options.frame_rate = FrameRatePolicy::Constant { num: 60, den: 1 };
-        let mut plan = super::super::danmu::overlay_media_plan(
-            source.to_path_buf(),
-            output.to_path_buf(),
-            (1920, 1080),
-            super::super::danmu::overlay_graph(
-                60.0,
-                super::super::hwaccel::RenderPipeline::gpu(encoder),
-            ),
-            "outv",
-            options,
-        );
-        // The fixture is SDR with unspecified tags. Its base graph explicitly
-        // converts the matrix/range; tag that common reference consistently.
-        let graph = plan.filter_graph.as_mut().unwrap();
-        graph.spec = graph.spec.replace(
-            "[outv]",
-            ",setparams=colorspace=bt709:range=limited:color_primaries=bt709:color_trc=bt709[outv]",
-        );
+        let mut plan = super::probe_plan(encoder, output).unwrap();
+        plan.inputs =
+            vec![ffmpeg_utils::MediaInput::file(source).with_overlay_canvas(1920, 1080, true)];
+        plan.normalize_graph_inputs = true;
+        plan.routes[0].mode = StreamMode::Video(options);
+        plan.routes.push(StreamRoute {
+            source: StreamSource::Input {
+                input: 0,
+                selector: StreamSelector::AllAudio,
+            },
+            output: 0,
+            required: false,
+            mode: StreamMode::Copy,
+        });
+        plan.filter_graph.as_mut().unwrap().spec =
+            "[0:v]fps=60,setparams=colorspace=bt709:range=limited:color_primaries=bt709:color_trc=bt709[outv]".into();
         plan
     }
 
@@ -1345,20 +1257,15 @@ mod tests {
         native_overlay::Renderer::new(
             64,
             36,
-            native_overlay::RenderInput {
-                documents: vec![],
-                images: vec![native_overlay::ImageEvent {
-                    path,
-                    start: 0.0,
-                    end: 1.0,
-                    from: (0.0, 0.0),
-                    to: (0.0, 0.0),
-                    width: 1920.0,
-                    height: 1080.0,
-                    opacity: 1.0,
-                }],
-            },
-            Vec::new(),
+            Some(native_overlay::ProbeImage {
+                path,
+                start: 0.0,
+                end: 1.0,
+                position: (0.0, 0.0),
+                width: 1920.0,
+                height: 1080.0,
+                opacity: 1.0,
+            }),
         )
         .unwrap()
         .frame(0.0)

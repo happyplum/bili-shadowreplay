@@ -10,10 +10,9 @@ impl CredentialCipher {
     }
 
     pub async fn load(pool: &sqlx::SqlitePool) -> io::Result<Self> {
-        if !super::storage::encrypted_storage_credentials(pool)
+        if super::has_legacy_storage_credentials(pool)
             .await
             .map_err(io::Error::other)?
-            .is_empty()
         {
             return Err(io::Error::new(io::ErrorKind::PermissionDenied,
                 "Database contains encrypted storage credentials; enable the credential-encryption feature"));

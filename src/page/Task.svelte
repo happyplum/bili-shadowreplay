@@ -13,7 +13,8 @@
     X,
   } from "lucide-svelte";
   import type { TaskRow } from "../lib/db";
-  import { isActiveTaskStatus, taskStatusGroup, taskTypeName } from "../lib/task-progress";
+  import { isActiveTaskStatus, isCancellableTask, taskStatusGroup, taskTypeName } from "../lib/task-progress";
+  import { cancelTask } from "../lib/stores/tasks";
   import PageTitlebar from "../lib/components/PageTitlebar.svelte";
   import { onMount } from "svelte";
   import { registerCommands } from "../lib/stores/commands";
@@ -62,7 +63,7 @@
   async function cancel_task(id: string) {
     try {
       actionTaskId = id;
-      await invoke("cancel", { eventId: id });
+      await cancelTask(id);
       await update_tasks();
     } catch (error) {
       console.error("取消任务失败:", error);
@@ -180,18 +181,14 @@
 
   function get_task_type_color(task_type: string) {
     switch (task_type.toLowerCase()) {
-      case "clip_range":
-        return "bg-purple-500";
+      case "export_project":
+      case "export_project_quick_cut":
+      case "export_project_materials":
+        return "bg-accent";
       case "upload":
+      case "upload_project":
       case "upload_procedure":
         return "bg-success";
-      case "generate_video_subtitle":
-      case "transcribe_project_materials":
-        return "bg-accent";
-      case "encode_video_subtitle":
-        return "bg-warning";
-      case "generate_archive_summary":
-        return "bg-violet-500";
       default:
         return "bg-fg-faint";
     }
@@ -307,6 +304,7 @@
           <div class="min-w-[820px] divide-y divide-line">
             {#each tasks as task (task.id)}
               {@const badge = statusBadges[taskStatusGroup(task.status)]}
+              {@const active = isActiveTaskStatus(task.status)}
               <div
                 class="group transition-colors hover:bg-control-hover/50"
                 in:fade={{ duration: 120 }}
@@ -368,7 +366,7 @@
                       class="ui-badge text-[11px] {badge.classes}"
                       title={task.status}
                     >
-                      {#if isActiveTaskStatus(task.status)}
+                      {#if active}
                         <Loader2 class="w-3 h-3 animate-spin" />
                       {:else}
                         <badge.icon class="w-3 h-3" />
@@ -385,30 +383,27 @@
                   </time>
 
                   <div class="flex justify-end">
-                    <button
-                      class={`flex h-7 min-w-[28px] items-center justify-center gap-1 rounded-[7px] px-1.5 transition-colors ${
-                        isActiveTaskStatus(task.status)
-                          ? "text-warning-fg hover:bg-warning-soft"
-                          : "text-fg-faint hover:bg-danger-soft hover:text-danger-fg"
-                      } ${actionTaskId === task.id ? "cursor-wait" : ""}`}
-                      onclick={() =>
-                        isActiveTaskStatus(task.status)
-                          ? cancel_task(task.id)
-                          : delete_task(task.id)}
-                      disabled={actionTaskId === task.id}
-                      title={isActiveTaskStatus(task.status)
-                        ? "取消任务"
-                        : "删除任务"}
-                    >
-                      {#if actionTaskId === task.id}
-                        <Loader2 class="w-3.5 h-3.5 animate-spin" />
-                      {:else if isActiveTaskStatus(task.status)}
-                        <XCircle class="w-3.5 h-3.5" />
-                        <span class="text-[11px] font-medium">取消</span>
-                      {:else}
-                        <X class="w-3.5 h-3.5" />
-                      {/if}
-                    </button>
+                    {#if !active || isCancellableTask(task.task_type)}
+                      <button
+                        class={`flex h-7 min-w-[28px] items-center justify-center gap-1 rounded-[7px] px-1.5 transition-colors ${
+                          active
+                            ? "text-warning-fg hover:bg-warning-soft"
+                            : "text-fg-faint hover:bg-danger-soft hover:text-danger-fg"
+                        } ${actionTaskId === task.id ? "cursor-wait" : ""}`}
+                        onclick={() => active ? cancel_task(task.id) : delete_task(task.id)}
+                        disabled={actionTaskId === task.id}
+                        title={active ? "取消任务" : "删除任务"}
+                      >
+                        {#if actionTaskId === task.id}
+                          <Loader2 class="w-3.5 h-3.5 animate-spin" />
+                        {:else if active}
+                          <XCircle class="w-3.5 h-3.5" />
+                          <span class="text-[11px] font-medium">取消</span>
+                        {:else}
+                          <X class="w-3.5 h-3.5" />
+                        {/if}
+                      </button>
+                    {/if}
                   </div>
                 </div>
 

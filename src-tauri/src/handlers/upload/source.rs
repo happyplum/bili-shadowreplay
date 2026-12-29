@@ -1,4 +1,5 @@
-//! A saved web draft owns a durable copy, not a path into the HTTP session.
+//! User-selected files are referenced in place. Drafts made from a temporary
+//! export or another draft's private copy must survive both sources' cleanup.
 use std::{path::Path, path::PathBuf, sync::Arc};
 use tokio::sync::OwnedRwLockReadGuard;
 
@@ -44,7 +45,7 @@ fn copy_source(file: &Path, root: &Path) -> std::io::Result<(tempfile::TempDir, 
 
 /// Copy before inserting the row, without holding a SQLite transaction over
 /// large file I/O. Each draft gets its own directory, including repeated picks.
-/// The task owns the session and staged copy through the DB acknowledgement.
+/// Keep the export directory and staged copy alive until SQLite acknowledges the insert.
 pub(super) async fn save_draft(
     db: Arc<Database>,
     session: TempStorage,
@@ -301,62 +302,26 @@ mod tests {
     }
 
     fn uploaded(session: &TempStorage) -> PathBuf {
-        let path = session.root().join("uploads").join("视频.mp4");
+        let path = session.root().join("exports").join("视频.mp4");
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(&path, b"uploaded video").unwrap();
         path
     }
 
-    #[cfg(feature = "headless")]
     async fn test_app() -> (tempfile::TempDir, crate::state::State, sqlx::SqlitePool) {
-        use crate::{
-            config::Config,
-            recorder_manager::RecorderManager,
-            state::State,
-            task::TaskManager,
-            webhook::poster::{WebhookConfig, WebhookPoster},
-        };
-        use tokio::sync::RwLock;
-
-        let (db, pool) = database().await;
         let root = tempfile::tempdir().unwrap();
-        let output = root.path().join("output");
-        let config = Arc::new(RwLock::new(
-            Config::load(
-                &root.path().join("config.toml"),
-                &root.path().join("cache"),
-                &output,
-            )
-            .unwrap(),
+        let mut state = crate::state::test_state(root.path()).await;
+        // Keep a connection to the same temporary database for the failure
+        // injection and output relocation checks below.
+        let pool = crate::database::memory_pool().await;
+        state.db = Arc::new(Database::new(
+            pool.clone(),
+            CredentialCipher::new(&[0; 32]).unwrap(),
+            state.events.clone(),
         ));
-        let events = EventBus::new();
-        let task_manager = Arc::new(TaskManager::new());
-        let webhook_poster = WebhookPoster::new(WebhookConfig::default()).unwrap();
-        let manager = Arc::new(RecorderManager::new(
-            events.clone(),
-            db.clone(),
-            config.clone(),
-            task_manager.clone(),
-            root.path().into(),
-            webhook_poster.clone(),
-        ));
-        let state = State {
-            mcp_server: Arc::new(crate::mcp::McpServer::default()),
-            agent: Default::default(),
-            temp_storage: TempStorage::new().unwrap(),
-            db,
-            config,
-            webhook_poster,
-            recorder_manager: manager,
-            task_manager,
-            events,
-            resource_dir: root.path().into(),
-            readonly: false,
-        };
         (root, state, pool)
     }
 
-    #[cfg(feature = "headless")]
     #[tokio::test]
     async fn output_changes_block_material_and_project_mutations_before_row_lookup() {
         use crate::handlers::{project, video};
@@ -384,14 +349,7 @@ mod tests {
         );
         assert!(tokio::time::timeout(
             deadline,
-            video::upload_procedure(
-                state.clone(),
-                "legacy".into(),
-                "user".into(),
-                "room".into(),
-                1,
-                Default::default(),
-            )
+            super::super::post_upload(state.clone(), "not-submitted".into(), 1)
         )
         .await
         .is_err());
@@ -399,7 +357,205 @@ mod tests {
         assert!(project::delete_project(state, 1).await.is_err());
     }
 
-    #[cfg(feature = "headless")]
+    #[tokio::test]
+    async fn project_draft_keeps_interpolation_in_sync_without_overwriting_another_editor() {
+        use super::super::draft::save_upload_draft;
+        use crate::project::{FrameInterpolationEngine, RenderSettings, Timeline};
+        use serde_json::json;
+
+        let (_root, state, pool) = test_app().await;
+        let project = sqlx::query(
+            "INSERT INTO projects (room_id, platform, title, note, cover, timeline, profile, status, bvid, created_at, updated_at)
+             VALUES ('', '', '工程', '', '', '{}', '{}', 0, '', '', '')",
+        )
+        .execute(&pool)
+        .await
+        .unwrap()
+        .last_insert_rowid();
+        let base = RenderSettings::default();
+        let changed = RenderSettings {
+            frame_interpolation: true,
+            frame_interpolation_engine: FrameInterpolationEngine::RifeVulkan,
+            ..base.clone()
+        };
+        let mut edit = json!({
+            "id":0, "source":{"source":"project","sourceId":project},
+            "uid":"", "profile":{"title":"原稿件"},
+            "renderSettings":{"base":base,"value":changed}
+        });
+        let saved = save_upload_draft(state.clone(), serde_json::from_value(edit.clone()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(saved.render_settings, changed);
+        edit["id"] = saved.upload.id.into();
+        edit["expectedAt"] = saved.upload.updated_at.into();
+        edit["profile"]["title"] = "来自旧窗口的修改".into();
+        edit["renderSettings"]["value"] = json!(base);
+        let result = save_upload_draft(state.clone(), serde_json::from_value(edit).unwrap()).await;
+        assert!(result.unwrap_err().contains("其他窗口"));
+        let timeline =
+            Timeline::parse(&state.db.get_project(project).await.unwrap().timeline).unwrap();
+        assert_eq!(timeline.render_settings, changed);
+        assert_eq!(
+            state.db.get_upload(saved.upload.id).await.unwrap().profile,
+            saved.upload.profile
+        );
+    }
+
+    #[tokio::test]
+    async fn unsupported_sources_do_not_silently_post_or_overwrite_an_old_timeline() {
+        use super::super::{
+            draft::save_upload_draft, get_upload, patch_upload, post_upload, update_upload,
+            update_upload_cover,
+        };
+        use crate::project::RenderSettings;
+        use recorder::platforms::bilibili::profile::Profile;
+        use serde_json::json;
+
+        let (_root, state, pool) = test_app().await;
+        let timeline = json!({"clips": [], "subtitles": [{"text": "保留原字幕"}]}).to_string();
+        let project = sqlx::query(
+            "INSERT INTO projects (room_id, platform, title, note, cover, timeline, profile, status, bvid, created_at, updated_at)
+             VALUES ('', '', '原工程', '', '', ?, '{}', 0, '', '', '')",
+        )
+        .bind(&timeline)
+        .execute(&pool)
+        .await
+        .unwrap()
+        .last_insert_rowid();
+        let mut row = draft(Path::new(""));
+        row.uid = "1".into();
+        row.profile = json!(Profile {
+            title: "原投稿".into(),
+            ..Default::default()
+        })
+        .to_string();
+        row.source = "project".into();
+        row.source_id = project;
+        let row = state.db.add_upload(&row).await.unwrap();
+        let view = get_upload(state.clone(), row.id).await.unwrap();
+        assert_eq!(view.source_state, "unsupported");
+        assert_eq!(view.source_title, "原工程");
+        let reason = view.unavailable_reason.unwrap();
+        let base = RenderSettings::default();
+        let changed = RenderSettings {
+            frame_interpolation: true,
+            ..base.clone()
+        };
+        let edit = json!({
+            "id": row.id, "expectedAt": row.updated_at, "uid": "", "profile": {"title":"changed"},
+            "renderSettings": {"base":base,"value":changed}
+        });
+        let result = save_upload_draft(state.clone(), serde_json::from_value(edit).unwrap()).await;
+        assert_eq!(result.unwrap_err(), reason);
+        assert_eq!(
+            state.db.get_project(project).await.unwrap().timeline,
+            timeline
+        );
+        assert_eq!(
+            state.db.get_upload(row.id).await.unwrap().profile,
+            row.profile
+        );
+
+        let material = sqlx::query(
+            "INSERT INTO videos (room_id,cover,file,note,length,size,status,bvid,title,desc,tags,area,created_at,platform)
+             VALUES ('','','clip.mp4','',1,1,0,'','素材','','',0,'','imported')"
+        )
+        .execute(&pool).await.unwrap().last_insert_rowid();
+        let old = state
+            .db
+            .add_upload(&UploadRow {
+                id: 0,
+                source: "material".into(),
+                source_id: material,
+                danmu: true,
+                ..row.clone()
+            })
+            .await
+            .unwrap();
+
+        for (upload, error) in [
+            (row, reason),
+            (old, super::super::LEGACY_MATERIAL.to_string()),
+        ] {
+            let id = upload.id;
+            let view = get_upload(state.clone(), id).await.unwrap();
+            assert_eq!(view.source_state, "unsupported");
+            let edit = json!({
+                "id": id, "expectedAt": upload.updated_at, "uid": "2",
+                "profile": {"title":"修改标题"}
+            });
+            let result =
+                save_upload_draft(state.clone(), serde_json::from_value(edit).unwrap()).await;
+            assert_eq!(result.unwrap_err(), error);
+            let result =
+                patch_upload(&state, id, None, |profile| profile["title"] = "MCP".into()).await;
+            assert_eq!(result.unwrap_err(), error);
+            let result = update_upload(
+                state.clone(),
+                id,
+                "2".into(),
+                json!({}),
+                upload.uid.clone(),
+                upload.profile.clone(),
+            )
+            .await;
+            assert_eq!(result.unwrap_err(), error);
+            let result = update_upload_cover(
+                state.clone(),
+                id,
+                "data:image/jpeg;base64,YQ==".into(),
+                None,
+            )
+            .await;
+            assert_eq!(result.unwrap_err(), error);
+            let result = post_upload(state.clone(), "no-upload".into(), id).await;
+            assert_eq!(result.unwrap_err(), error);
+            let current = state.db.get_upload(id).await.unwrap();
+            assert_eq!(current.status, "draft");
+            assert_eq!(current.uid, upload.uid);
+            assert_eq!(current.profile, upload.profile);
+            assert_eq!(current.updated_at, upload.updated_at);
+            assert!(current.cover.is_empty());
+        }
+        assert!(state.db.get_task("no-upload").await.is_err());
+    }
+
+    #[tokio::test]
+    async fn a_missing_project_or_material_still_allows_saving_draft_details() {
+        use super::super::{draft::save_upload_draft, get_upload};
+        use serde_json::json;
+
+        let (_root, state, _) = test_app().await;
+        for source in ["material", "project"] {
+            let row = state
+                .db
+                .add_upload(&UploadRow {
+                    source: source.into(),
+                    source_id: 999,
+                    danmu: source == "material",
+                    ..draft(Path::new(""))
+                })
+                .await
+                .unwrap();
+            let view = get_upload(state.clone(), row.id).await.unwrap();
+            assert_eq!(view.source_state, "missing");
+            let edit = json!({
+                "id": row.id, "expectedAt": row.updated_at, "uid": "1",
+                "profile": {"title":"保留投稿说明"}
+            });
+            let saved = save_upload_draft(state.clone(), serde_json::from_value(edit).unwrap())
+                .await
+                .unwrap();
+            assert_eq!(saved.source_state, "missing");
+            assert_eq!(saved.upload.uid, "1");
+            assert_eq!(
+                saved.upload.profile,
+                json!({"title":"保留投稿说明"}).to_string()
+            );
+        }
+    }
+
     #[tokio::test]
     async fn empty_cover_payloads_leave_the_saved_pair_and_draft_untouched() {
         use super::super::{draft::save_upload_draft, update_upload_cover};
@@ -445,16 +601,15 @@ mod tests {
         assert_eq!(dir.read_dir().unwrap().count(), 2);
     }
 
-    #[cfg(feature = "headless")]
     #[tokio::test]
-    async fn saved_web_upload_keeps_preview_cover_and_deletion_after_session_change() {
+    async fn saved_temporary_export_keeps_preview_cover_and_deletion_after_restart() {
         use crate::config::Config;
         let (root, mut state, pool) = test_app().await;
         let output = root.path().join("output");
         let input = uploaded(&state.temp_storage);
         std::fs::copy(
             Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("crates/ffmpeg_utils/src/hls/fixtures/live.flv"),
+                .join("crates/ffmpeg_utils/src/video_frame/fixtures/seek.mp4"),
             &input,
         )
         .unwrap();
@@ -533,13 +688,7 @@ mod tests {
             .is_err());
             assert!(tokio::time::timeout(
                 deadline,
-                super::super::post_upload(
-                    state.clone(),
-                    "not-submitted".into(),
-                    created.upload.id,
-                    None,
-                    None,
-                )
+                super::super::post_upload(state.clone(), "not-submitted".into(), created.upload.id,)
             )
             .await
             .is_err());
@@ -557,7 +706,7 @@ mod tests {
         // Exercise the complete setter, including the staged clip and cover.
         sqlx::raw_sql("CREATE TRIGGER reject_relocation BEFORE UPDATE OF file ON uploads BEGIN SELECT RAISE(FAIL, 'injected'); END")
             .execute(&pool).await.unwrap();
-        assert!(crate::handlers::config::set_output_path(
+        assert!(crate::handlers::config::set_output_path_inner(
             state.clone(),
             rejected_output.to_string_lossy().into_owned(),
         )
@@ -585,12 +734,7 @@ mod tests {
         assert!(!rejected_output.join("clip.mp4").exists());
         assert!(!rejected_output.join("clip.srt").exists());
         assert!(!rejected_output.join(&created.upload.cover).exists());
-        let saved_config = Config::load(
-            &root.path().join("config.toml"),
-            &root.path().join("cache"),
-            &output,
-        )
-        .unwrap();
+        let saved_config = Config::load(&root.path().join("config.toml"), &output).unwrap();
         assert_eq!(saved_config.output, output.to_string_lossy());
         // A failed settings-file write must discard the staged copies.
         let config_path = state.config.read().await.config_path.clone();
@@ -599,7 +743,7 @@ mod tests {
             .join("missing/config.toml")
             .to_string_lossy()
             .into_owned();
-        assert!(crate::handlers::config::set_output_path(
+        assert!(crate::handlers::config::set_output_path_inner(
             state.clone(),
             rejected_output.to_string_lossy().into_owned(),
         )
@@ -624,7 +768,7 @@ mod tests {
             std::fs::create_dir_all(next_output.join("uploads/sources")).unwrap();
             let unrelated = next_output.join("uploads/sources/user-file.txt");
             std::fs::write(&unrelated, b"keep").unwrap();
-            crate::handlers::config::set_output_path(
+            crate::handlers::config::set_output_path_inner(
                 state.clone(),
                 next_output.to_string_lossy().into_owned(),
             )
@@ -668,7 +812,6 @@ mod tests {
         assert!(!cover.exists());
     }
 
-    #[cfg(feature = "headless")]
     #[tokio::test]
     async fn active_project_upload_blocks_output_switch_without_private_sources() {
         let (root, state, _) = test_app().await;
@@ -681,7 +824,6 @@ mod tests {
         assert!(matches!(result, Err(error) if error.contains("投稿进行中")));
     }
 
-    #[cfg(feature = "headless")]
     #[tokio::test]
     async fn output_switch_uses_database_assets_without_claiming_neighbors() {
         let (root, state, pool) = test_app().await;
@@ -731,7 +873,7 @@ mod tests {
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
             std::fs::write(path, key).unwrap();
         }
-        crate::handlers::config::set_output_path(state, next.to_string_lossy().into_owned())
+        crate::handlers::config::set_output_path_inner(state, next.to_string_lossy().into_owned())
             .await
             .unwrap();
         for key in owned {
@@ -744,9 +886,8 @@ mod tests {
         }
     }
 
-    #[cfg(feature = "headless")]
     #[tokio::test]
-    async fn headless_cover_design_round_trip() {
+    async fn editable_cover_design_round_trip() {
         use super::super::{draft::save_upload_draft, ensure_cover_exports};
         use crate::handlers::cover_ai::design_upload_cover;
         use serde_json::{from_value, json, Value};
@@ -756,7 +897,7 @@ mod tests {
         let video = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("crates/ffmpeg_utils/src/video_frame/fixtures/seek.mp4");
         let source = json!({"source":"file", "file":video});
-        let profile = json!({"title":"直播高光回顾：最后一刻的精彩瞬间"});
+        let profile = json!({"title":"精彩回顾：最后一刻的精彩瞬间"});
         // Only the model is stubbed. Frame extraction, layout, save and re-render use production code.
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
@@ -878,7 +1019,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn web_drafts_survive_session_cleanup_and_own_independent_sources() {
+    async fn temporary_export_drafts_survive_session_cleanup_and_own_independent_sources() {
         let (db, pool) = database().await;
         let output = tempfile::tempdir().unwrap();
         let session = TempStorage::new().unwrap();

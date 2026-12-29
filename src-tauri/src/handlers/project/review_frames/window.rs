@@ -2,7 +2,7 @@
 use super::{auto, json, Value};
 
 const MAX_SECONDS: u64 = 4;
-// The project grid is capped at 60 fps. Check the actual saved/draft rate too.
+// The project grid is capped at 60 fps. Check the saved rate too.
 pub(crate) const MAX_WINDOW_FRAMES: u64 = MAX_SECONDS * 60;
 pub(crate) const MAX_WINDOW_SAMPLES: usize = auto::TILES;
 
@@ -102,9 +102,7 @@ impl Window {
                 "last_frame":end - 1, "sample_seconds":seconds,
                 "order":"Row-major, absolute project seconds in frames order."
             }}),
-            warnings: vec![
-                "Silent sampled contact sheet, not video. Action between samples may be missed.",
-            ],
+            warnings: vec!["A silent contact sheet can miss action between samples."],
         })
     }
 }
@@ -136,7 +134,7 @@ impl Changes {
         json!({
             "mean_abs_luma_delta":self.deltas,
             "near_static_pairs":near_static,
-            "guidance":"0–255 per adjacent sample pair in order; <1 suggests little overall change. Cuts and overlays count; small or brief motion can be missed. Check pictures before choosing a replay."
+            "guidance":"0–255 per adjacent sample pair in order. Values below 1 suggest little overall change. Inspect the pictures for brief motion before choosing a cut."
         })
     }
 }

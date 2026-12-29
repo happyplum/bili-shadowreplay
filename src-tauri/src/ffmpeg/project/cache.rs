@@ -4,11 +4,6 @@ use std::time::UNIX_EPOCH;
 
 use sha2::{Digest, Sha256};
 
-/// The overlay picture's file in the render's directory, a name of our own.
-pub(super) fn overlay_image_name(index: usize) -> String {
-    format!("overlay{index}.png")
-}
-
 pub(super) fn segment_video_name(key: &str) -> String {
     format!("{key}.mp4")
 }
@@ -66,13 +61,6 @@ pub(super) fn is_segment_file(name: &std::ffi::OsStr) -> bool {
     segment_key(name).is_some()
 }
 
-/// Whether `name` is a decoded danmaku image, named by its URL.
-fn is_image_file(name: &std::ffi::OsStr) -> bool {
-    name.to_str()
-        .and_then(|name| name.strip_prefix("image-")?.strip_suffix(".png"))
-        .is_some_and(is_digest)
-}
-
 /// Shared by native workers and renderers until their input resources close.
 /// Cleanup must not run merely because an awaiting render was cancelled.
 pub(super) struct RenderWorkspace {
@@ -88,7 +76,7 @@ impl Drop for RenderWorkspace {
         };
         for entry in entries.flatten() {
             let name = entry.file_name();
-            if !is_segment_file(&name) && !is_image_file(&name) {
+            if !is_segment_file(&name) {
                 let _ = std::fs::remove_file(entry.path());
             }
         }
@@ -97,42 +85,25 @@ impl Drop for RenderWorkspace {
 
 /// How much of the cache a cleanup keeps; `segments` are kept either way.
 #[derive(Clone, Copy)]
-pub(super) enum CacheKeep<'a> {
-    /// Before rendering: only this render's segments stay, so the cache never
-    /// needs room for other renders' segments and its own at once. Images and
-    /// modification times are left alone.
+pub(super) enum CacheKeep {
     BeforeRender,
-    /// After a render joined: the danmaku images the render used stay too, and
-    /// everything kept is marked used.
-    AfterRender(&'a HashSet<&'a std::ffi::OsStr>),
+    AfterRender,
 }
 
-/// Bring `directory` in line with `segments` and `keep`: remove the cache
-/// files it leaves out, and mark the ones it keeps as used when they are.
-///
-/// Files that are neither segments nor danmaku images are not the cache
-/// cleanup's: the render workspace removes them when it is dropped.
-pub(super) async fn clean_cache(directory: &Path, segments: &HashSet<&str>, keep: CacheKeep<'_>) {
+/// Prune stale segments before writing new ones. Mark reused segments
+/// only after a successful render for the cache's LRU policy.
+pub(super) async fn clean_cache(directory: &Path, segments: &HashSet<&str>, keep: CacheKeep) {
     let Ok(mut entries) = tokio::fs::read_dir(directory).await else {
         return;
     };
     while let Ok(Some(entry)) = entries.next_entry().await {
         let name = entry.file_name();
-        let (kept, mark) = match segment_key(&name) {
-            Some(key) => (
-                segments.contains(key),
-                !matches!(keep, CacheKeep::BeforeRender),
-            ),
-            None => match keep {
-                CacheKeep::AfterRender(images) if is_image_file(&name) => {
-                    (images.contains(name.as_os_str()), true)
-                }
-                _ => continue,
-            },
+        let Some(key) = segment_key(&name) else {
+            continue;
         };
-        if !kept {
+        if !segments.contains(key) {
             let _ = tokio::fs::remove_file(entry.path()).await;
-        } else if mark {
+        } else if matches!(keep, CacheKeep::AfterRender) {
             // Used now, though maybe rendered long ago: the cache limit goes
             // by when segments were last used.
             mark_used(&entry.path());

@@ -41,14 +41,7 @@ fn helper(root: &Path, current: &str) -> Result<Command> {
         .arg(STANDARD.encode(utf16))
         .env("BSR_DELTA_ROOT", root)
         .env("BSR_DELTA_CURRENT", current)
-        .env(
-            "BSR_DELTA_PRODUCT",
-            if cfg!(feature = "cuda") {
-                "bili-shadowreplay-cuda"
-            } else {
-                "bili-shadowreplay-cpu"
-            },
-        )
+        .env("BSR_DELTA_PRODUCT", "bili-shadowreplay-cpu")
         .env_remove("BSR_DELTA_NEW")
         .stdin(Stdio::null())
         .stdout(Stdio::null())

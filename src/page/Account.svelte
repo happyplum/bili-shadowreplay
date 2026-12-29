@@ -1,16 +1,15 @@
 <script lang="ts">
-
   import { invoke, platformImageSrc } from "../lib/invoker";
   import { scale, fade } from "svelte/transition";
   import { Textarea } from "flowbite-svelte";
   import QRCode from "qrcode";
-  import type { AccountItem, AccountInfo } from "../lib/db";
+  import type { AccountInfo } from "../lib/db";
   import { Ellipsis, Plus } from "lucide-svelte";
   import { onMount } from "svelte";
   import { registerCommands } from "../lib/stores/commands";
-  import PlatformIconTabs from "../lib/components/PlatformIconTabs.svelte";
   import PageTitlebar from "../lib/components/PageTitlebar.svelte";
-  import { accountPlatformOptions, defaultAccountAvatar, platformLabel } from "../lib/platform";
+
+  const defaultAvatar = "/imgs/bilibili_avatar.png";
 
   let account_info: AccountInfo = $state({
     accounts: [],
@@ -19,10 +18,10 @@
   let avatar_cache: Map<string, string> = new Map();
 
   async function update_accounts() {
-    let new_account_info = (await invoke("get_accounts")) as AccountInfo;
+    const new_account_info = await invoke<AccountInfo>("get_accounts");
     for (const account of new_account_info.accounts) {
       if (account.avatar === "") {
-        account.avatar = defaultAccountAvatar(account.platform);
+        account.avatar = defaultAvatar;
         continue;
       }
       if (avatar_cache.has(account.avatar)) {
@@ -31,7 +30,7 @@
       }
       const src = await platformImageSrc(account.avatar);
       if (src.startsWith("blob:")) avatar_cache.set(account.avatar, src);
-      account.avatar = src || defaultAccountAvatar(account.platform);
+      account.avatar = src || defaultAvatar;
     }
     account_info = new_account_info;
   }
@@ -39,17 +38,14 @@
   update_accounts();
 
   let addModal = $state(false);
-  let activeTab = $state("qr"); // 'qr' or 'manual'
-  let selectedPlatform = $state("bilibili"); // 'bilibili' or 'douyin'
-  let oauth_key = "";
-  let check_interval = null;
+  let activeTab = $state<"qr" | "manual">("qr");
+  let qrVersion = $state(0);
+  let qrError = $state("");
   let cookie_str = $state("");
-
-  let manualModal = false;
 
   let activeDropdown = $state(null);
 
-  function toggleDropdown(uid) {
+  function toggleDropdown(uid: string) {
     if (activeDropdown === uid) {
       activeDropdown = null;
     } else {
@@ -80,9 +76,6 @@
 
   function openAddModal() {
     addModal = true;
-    if (activeTab === "qr") {
-      requestAnimationFrame(handle_qr);
-    }
   }
 
   onMount(() =>
@@ -100,55 +93,54 @@
     ]),
   );
 
-  async function handle_qr() {
-    if (check_interval) {
-      clearInterval(check_interval);
-    }
-    let qr_info: { url: string; oauthKey: string } = await invoke("get_qr");
-    oauth_key = qr_info.oauthKey;
-    const canvas = document.getElementById("qr");
-    QRCode.toCanvas(canvas, qr_info.url, function (error) {
-      if (error) {
-        console.log(error);
-        return;
-      }
-      canvas.style.display = "block";
-      check_interval = setInterval(check_qr, 2000);
-    });
-  }
-
-  async function check_qr() {
-    let qr_status: { code: number; cookies: string } = await invoke(
-      "get_qr_status",
-      { qrcodeKey: oauth_key },
-    );
-    if (qr_status.code == 0) {
-      clearInterval(check_interval);
-      await invoke("add_account", {
-        cookies: qr_status.cookies,
-        platform: selectedPlatform,
-      });
-      await update_accounts();
-      addModal = false;
-    }
-  }
-
-  async function add_cookie() {
-    if (cookie_str == "") {
-      return;
-    }
+  async function addAccount(cookies: string) {
+    if (!cookies.trim()) return;
     try {
-      console.log("add_cookie", selectedPlatform);
-      await invoke("add_account", {
-        cookies: cookie_str,
-        platform: selectedPlatform,
-      });
-      await update_accounts();
+      await invoke("add_account", { cookies, platform: "bilibili" });
       cookie_str = "";
       addModal = false;
-    } catch (e) {
-      alert("添加账号失败：" + e);
+      await update_accounts();
+    } catch (error) {
+      alert("添加账号失败：" + error);
     }
+  }
+
+  // Switching to manual login or closing the dialog must stop polling this QR code.
+  function loginQr(canvas: HTMLCanvasElement) {
+    let disposed = false;
+    let timer: ReturnType<typeof setTimeout>;
+
+    async function poll(key: string) {
+      const status = await invoke<{ code: number; cookies: string }>("get_qr_status", {
+        qrcodeKey: key,
+      });
+      if (disposed || !addModal || activeTab !== "qr") return;
+      if (status.code === 0) {
+        await addAccount(status.cookies);
+      } else {
+        timer = setTimeout(() => void poll(key).catch(failed), 2000);
+      }
+    }
+
+    function failed() {
+      if (!disposed) qrError = "扫码登录失败，请点击「扫码登录」重试。";
+    }
+
+    async function start() {
+      qrError = "";
+      const qr = await invoke<{ url: string; oauthKey: string }>("get_qr");
+      if (disposed) return;
+      await QRCode.toCanvas(canvas, qr.url);
+      if (!disposed) timer = setTimeout(() => void poll(qr.oauthKey).catch(failed), 2000);
+    }
+
+    void start().catch(failed);
+    return {
+      destroy() {
+        disposed = true;
+        clearTimeout(timer);
+      },
+    };
   }
 </script>
 
@@ -191,21 +183,7 @@
               </div>
               <div class="min-w-0">
                 <div class="flex items-center gap-2">
-                  <span
-                    class="ui-badge {account.platform === 'bilibili'
-                      ? 'bg-pink-500/15 text-pink-500'
-                      : account.platform === 'douyin' ||
-                          account.platform === 'tiktok'
-                        ? 'bg-black text-white'
-                        : account.platform === 'huya'
-                          ? 'text-white'
-                          : ''}"
-                    style={account.platform === "huya"
-                      ? "background-color: #ff9600"
-                      : ""}
-                  >
-                    {platformLabel(account.platform)}
-                  </span>
+                  <span class="ui-badge bg-pink-500/15 text-pink-500">B 站</span>
                   <h3 class="text-[13px] font-medium text-fg">
                     {account.name || account.uid}
                   </h3>
@@ -270,7 +248,7 @@
               添加新账号
             </p>
             <p class="ui-hint">
-              添加一个新账号，用于获取直播流和投稿
+              登录 B 站账号，用于视频投稿
             </p>
           </div>
         </div>
@@ -291,59 +269,32 @@
       <!-- Header -->
       <div class="ui-modal-header">
         <h2>
-          添加账号
+          添加 B 站账号
         </h2>
       </div>
 
       <div class="ui-modal-body space-y-5">
-        <PlatformIconTabs
-          bind:value={selectedPlatform}
-          platforms={accountPlatformOptions}
-          onchange={(id) => {
-            if (id === "bilibili") {
-              activeTab = "qr";
-              requestAnimationFrame(handle_qr);
-            } else {
-              activeTab = "manual";
-            }
-          }}
-        />
+        <div class="ui-tabs flex w-full">
+          <button class="ui-tab flex-1" class:active={activeTab === "qr"} onclick={() => {
+            activeTab = "qr";
+            qrVersion++;
+          }}>
+            扫码登录
+          </button>
+          <button class="ui-tab flex-1" class:active={activeTab === "manual"} onclick={() => (activeTab = "manual")}>
+            手动输入
+          </button>
+        </div>
 
-        <!-- Login Methods (Only show for Bilibili) -->
-        {#if selectedPlatform === "bilibili"}
-          <div class="ui-tabs flex w-full">
-            <button
-              class="ui-tab flex-1"
-              class:active={activeTab === "qr"}
-              onclick={() => {
-                activeTab = "qr";
-                requestAnimationFrame(handle_qr);
-              }}
-            >
-              扫码登录
-            </button>
-            <button
-              class="ui-tab flex-1"
-              class:active={activeTab === "manual"}
-              onclick={() => {
-                activeTab = "manual";
-              }}
-            >
-              手动输入
-            </button>
-          </div>
-        {/if}
-
-        <!-- Tab Content -->
         <div class="space-y-4">
-          {#if selectedPlatform === "bilibili" && activeTab === "qr"}
+          {#if activeTab === "qr"}
             <div class="flex flex-col items-center space-y-3">
               <!-- QR codes need a white quiet zone to scan in either theme. -->
-              <div class="rounded-[8px] border border-line bg-white p-3">
-                <canvas id="qr"></canvas>
+              <div class="rounded-[8px] border border-line bg-white p-3" class:hidden={!!qrError}>
+                {#key qrVersion}<canvas use:loginQr></canvas>{/key}
               </div>
               <p class="text-center text-[12px] text-fg-muted">
-                请使用 BiliBili App 扫描二维码登录
+                {qrError || "请使用哔哩哔哩 App 扫描二维码登录"}
               </p>
             </div>
           {:else}
@@ -354,25 +305,13 @@
                   rows={4}
                   class="ui-input w-full resize-none rounded-[8px] border-line-strong bg-control text-fg dark:border-line-strong dark:bg-control dark:text-fg dark:placeholder-fg-faint"
                   unWrappedClass="px-2.5 py-2 text-[12px] focus:border-accent focus:ring-0 dark:focus:border-accent dark:focus:ring-0 disabled:cursor-not-allowed disabled:opacity-50"
-                  placeholder={`请粘贴 ${selectedPlatform} 账号的 Cookie`}
+                  placeholder="请粘贴 B 站账号的 Cookie"
                 />
               </p>
               <div class="flex items-center justify-end gap-3">
-                {#if selectedPlatform !== "bilibili"}
-                  <a
-                    href="https://bsr.powerlive.io/getting-started/config/account.html"
-                    class="text-[12px] text-accent-fg hover:underline"
-                    target="_blank"
-                    rel="noopener noreferrer"
-                  >
-                    Cookie 获取教程</a
-                  >
-                {/if}
                 <button
                   class="ui-btn ui-btn-primary"
-                  onclick={() => {
-                    add_cookie();
-                  }}
+                  onclick={() => addAccount(cookie_str)}
                 >
                   添加账号
                 </button>

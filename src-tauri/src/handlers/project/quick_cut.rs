@@ -1,11 +1,11 @@
-use super::materials::{enqueue, inspect_output, source_identity, MaterialBatch};
+use super::materials::{enqueue, inspect_output, MaterialBatch};
 use super::*;
 use crate::ffmpeg::project::quick_cut;
 
 const TASK_TYPE: &str = "export_project_quick_cut";
 
 /// Cut the marked window out of the main track by stream copy and publish it
-/// as one material, without drawing subtitles, overlays or extra sounds.
+/// as one material without re-encoding.
 pub(super) async fn queue(
     state: &State,
     event_id: String,
@@ -14,6 +14,7 @@ pub(super) async fn queue(
     range: ProjectExportRange,
 ) -> Result<TaskRow, String> {
     let project = state.db.get_project(id).await?;
+    Timeline::parse(&project.timeline)?;
     // The editor's timeline is what the user marked; the render export takes
     // the submitted timeline too.
     range.validate(timeline.duration())?;
@@ -75,7 +76,6 @@ async fn cut(
     let (duration, size) = tokio::spawn(inspect_output(path, batch.lease.clone()))
         .await
         .map_err(|error| format!("读取快速切片信息失败: {error}"))??;
-    let (room_id, platform) = source_identity(project);
     // Where the cut really reads each material, keyframe preroll included.
     let covered = coverage
         .iter()
@@ -89,8 +89,8 @@ async fn cut(
         .join("；");
     batch.videos.push(VideoRow {
         id: 0,
-        room_id,
-        platform,
+        room_id: String::new(),
+        platform: String::new(),
         cover: format!("project-quick-cut-{}.jpg", batch.uuid),
         file: name,
         note: format!("快速切片，从入点精确开始，不重编码：{covered}"),
@@ -118,85 +118,8 @@ mod tests {
     use super::*;
     use crate::database::credentials::CredentialCipher;
     use crate::events::EventBus;
-    #[cfg(feature = "headless")]
-    use crate::mcp::McpServer;
-    use crate::project::{AudioItem, AudioSource, AudioTrack};
-    #[cfg(feature = "headless")]
-    use crate::recorder_manager::RecorderManager;
-    #[cfg(feature = "headless")]
-    use crate::task::{TaskManager, TaskManagerConfig};
-    #[cfg(feature = "headless")]
-    use crate::webhook::poster::{WebhookConfig, WebhookPoster};
     use chrono::Utc;
     use std::sync::Arc;
-    #[cfg(feature = "headless")]
-    use tokio::sync::RwLock;
-
-    fn timeline(clips: Vec<crate::project::TimelineClip>) -> Timeline {
-        Timeline {
-            clips,
-            ..Timeline::default()
-        }
-    }
-
-    fn clip(id: &str, material_id: i64, start: f64, end: f64) -> crate::project::TimelineClip {
-        crate::project::TimelineClip {
-            id: id.into(),
-            material_id,
-            start,
-            end,
-            volume: 1.0,
-        }
-    }
-
-    #[test]
-    fn a_window_with_an_overlay_or_an_extra_sound_is_rejected_before_any_task_is_queued() {
-        let mut timeline = timeline(vec![clip("a", 1, 0.0, 30.0)]);
-        timeline.tracks.push(crate::project::OverlayTrack {
-            id: "t".into(),
-            kind: Some(crate::project::TrackKind::Video),
-            items: vec![crate::project::Overlay {
-                id: "pip".into(),
-                animation: Default::default(),
-                keyframes: vec![],
-                graphic_role: None,
-                clip_id: "a".into(),
-                start: 5.0,
-                duration: 3.0,
-                content: crate::project::OverlayContent::Text {
-                    element: serde_json::json!({ "x": 0, "y": 0 }),
-                },
-            }],
-        });
-        timeline.audio_tracks.push(AudioTrack {
-            id: "music".into(),
-            items: vec![AudioItem {
-                id: "bgm".into(),
-                clip_id: "a".into(),
-                start: 20.0,
-                duration: 3.0,
-                source: AudioSource::File { audio_id: 7 },
-                source_start: 0.0,
-                volume: 1.0,
-                fade_in: 0.0,
-                fade_out: 0.0,
-                duck_db: 0.0,
-            }],
-        });
-        let window = |start, end| ProjectExportRange { start, end };
-        assert_eq!(
-            quick_cut::plan(&timeline, window(4.0, 8.0)).unwrap_err(),
-            quick_cut::QuickCutBlocked::Overlay
-        );
-        assert_eq!(
-            quick_cut::plan(&timeline, window(19.0, 22.0)).unwrap_err(),
-            quick_cut::QuickCutBlocked::ExtraAudio
-        );
-        let blocked = quick_cut::plan(&timeline, window(4.0, 8.0))
-            .unwrap_err()
-            .to_string();
-        assert!(blocked.contains("导出为素材"));
-    }
 
     async fn setup() -> (Arc<Database>, TaskRow, tempfile::TempDir) {
         let pool = sqlx::sqlite::SqlitePoolOptions::new()
@@ -216,62 +139,6 @@ mod tests {
         (db, task, tempfile::tempdir().unwrap())
     }
 
-    /// The application state over a real in-memory database with its scheduler
-    /// stopped, so a queued task is recorded without a worker picking it up.
-    /// Only the headless build has a `State` without a Tauri app handle.
-    #[cfg(feature = "headless")]
-    async fn state(directory: &Path) -> State {
-        let pool = sqlx::sqlite::SqlitePoolOptions::new()
-            .max_connections(1)
-            .connect("sqlite::memory:")
-            .await
-            .unwrap();
-        for migration in crate::get_migrations() {
-            sqlx::raw_sql(migration.sql).execute(&pool).await.unwrap();
-        }
-        let events = EventBus::new();
-        let db = Arc::new(Database::new(
-            pool,
-            CredentialCipher::new(&[0; 32]).unwrap(),
-            events.clone(),
-        ));
-        let config = Arc::new(RwLock::new(
-            serde_json::from_value(json!({
-                "output": directory, "cache": directory,
-                "live_start_notify": false, "live_end_notify": false,
-                "clip_notify": false, "post_notify": false,
-            }))
-            .unwrap(),
-        ));
-        let task_manager = Arc::new(TaskManager::with_config(TaskManagerConfig {
-            max_queue_size: 2,
-            check_interval_ms: 5,
-            ..Default::default()
-        }));
-        let webhook_poster = WebhookPoster::new(WebhookConfig::default()).unwrap();
-        let recorder_manager = Arc::new(RecorderManager::new(
-            events.clone(),
-            db.clone(),
-            config.clone(),
-            task_manager.clone(),
-            directory.to_path_buf(),
-            webhook_poster.clone(),
-        ));
-        State {
-            agent: Default::default(),
-            mcp_server: Arc::new(McpServer::default()),
-            temp_storage: crate::temp_storage::TempStorage::new().unwrap(),
-            db,
-            config,
-            webhook_poster,
-            recorder_manager,
-            task_manager,
-            resource_dir: directory.to_path_buf(),
-            events,
-            readonly: false,
-        }
-    }
-
     fn project_row(timeline: &Timeline) -> ProjectRow {
         ProjectRow {
             id: 0,
@@ -289,29 +156,11 @@ mod tests {
         }
     }
 
-    /// Submitting a blocked window reaches the queue and leaves the task and
-    /// material stores exactly as they were.
-    #[cfg(feature = "headless")]
     #[tokio::test]
     async fn submitting_a_blocked_window_queues_no_task_and_publishes_nothing() {
         let directory = tempfile::tempdir().unwrap();
-        let state = state(directory.path()).await;
-        let mut timeline = timeline(vec![clip("a", 1, 0.0, 30.0)]);
-        timeline.audio_tracks.push(AudioTrack {
-            id: "music".into(),
-            items: vec![AudioItem {
-                id: "bgm".into(),
-                clip_id: "a".into(),
-                start: 5.0,
-                duration: 3.0,
-                source: AudioSource::File { audio_id: 7 },
-                source_start: 0.0,
-                volume: 1.0,
-                fade_in: 0.0,
-                fade_out: 0.0,
-                duck_db: 0.0,
-            }],
-        });
+        let state = crate::state::test_state(directory.path()).await;
+        let timeline = Timeline::from_materials(&[(1, 5.0), (2, 5.0)]);
         let project = state.db.add_project(&project_row(&timeline)).await.unwrap();
         let error = queue(
             &state,
@@ -325,7 +174,7 @@ mod tests {
         )
         .await
         .unwrap_err();
-        assert_eq!(error, quick_cut::QuickCutBlocked::ExtraAudio.to_string());
+        assert_eq!(error, quick_cut::QuickCutBlocked::SpansClips.to_string());
         assert!(state.db.get_tasks().await.unwrap().is_empty());
         assert!(state.db.get_all_videos().await.unwrap().is_empty());
     }
@@ -394,8 +243,7 @@ mod tests {
             .unwrap();
         let stored = db.get_video(rows[0].id).await.unwrap();
         assert_eq!(stored.title, "夜间回放 - 快速切片");
-        assert_eq!(stored.room_id, "123");
-        assert_eq!(stored.platform, "bilibili");
+        assert!(stored.room_id.is_empty() && stored.platform.is_empty());
         assert!(!stored.danmu_embedded);
         assert!(
             stored.note.contains("素材 7") && stored.note.contains("5.500s"),

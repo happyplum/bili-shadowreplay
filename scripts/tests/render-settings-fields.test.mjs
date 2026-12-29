@@ -49,14 +49,12 @@ test("the shared encoding form defaults to original resolution, HEVC, speed and 
   assert.match(body, /速度优先/);
 });
 
-test("the shared form displays the selected canvas and keeps it through stream copy", () => {
+test("the shared form displays the selected canvas and how it is scaled", () => {
   for (const [resolution, label] of [
     ["portrait", "竖屏 9:16（1080 × 1920）"],
     ["square", "方形 1:1（1080 × 1080）"],
   ]) {
     const value = { ...timeline.namespace.defaultRenderSettings(), resolution };
-    const copy = render(component.namespace.default, { props: { value, streamCopy: true } });
-    assert.equal(selected(copy.body, "分辨率"), "original");
     const { body } = render(component.namespace.default, { props: { value } });
     assert.equal(selected(body, "分辨率"), resolution);
     assert.ok(body.includes(label));
@@ -77,45 +75,17 @@ test("all four independent settings and non-preset saved bitrates are displayed"
   assert.match(body, /<fieldset[^>]* disabled[\s=>]/);
 });
 
-test("the column layout keeps the same defaults without stacked field spacing", () => {
-  const { body } = render(component.namespace.default, { props: { layout: "columns" } });
-  assert.equal(selected(body, "分辨率"), "original");
-  assert.equal(selected(body, "编码格式"), "hevc");
-  assert.equal(selected(body, "编码偏好"), "speed");
-  assert.equal(selected(body, "视频码率"), "10000");
-  assert.match(body, /<fieldset[^>]*sm:grid-cols-2/);
-  assert.doesNotMatch(body, /<fieldset[^>]*space-y-3/);
-});
-
-test("stream copy locks the displayed resolution without losing the encoding choice", () => {
-  const value = { codec: "h264", priority: "quality", bitrate_kbps: 16000, resolution: "2k" };
-  const { body } = render(component.namespace.default, { props: { value, streamCopy: true } });
-  assert.equal(selected(body, "分辨率"), "original");
-  assert.match(body, /<fieldset[^>]* disabled[\s=>]/);
-  assert.match(body, /保留各片段原有分辨率/);
-  assert.doesNotMatch(body, /按首个素材尺寸输出/);
-  assert.equal(value.resolution, "2k");
-
-  const encoded = render(component.namespace.default, { props: { value, streamCopy: false } }).body;
-  assert.equal(selected(encoded, "分辨率"), "2k");
-  assert.doesNotMatch(encoded, /<fieldset[^>]* disabled[\s=>]/);
-});
-
-test("frame interpolation is an accessible opt-in hidden from generic and stream-copy forms", () => {
+test("frame interpolation is available and disabled by default for project exports and uploads", () => {
   const value = { ...timeline.namespace.defaultRenderSettings(), frame_interpolation: true };
-  const defaults = render(component.namespace.default, { props: { showFrameInterpolation: true } }).body;
+  const defaults = render(component.namespace.default).body;
   assert.match(defaults, /<input type="checkbox" aria-label="补帧至 60 fps"(?![^>]*checked)/);
   assert.doesNotMatch(defaults, /aria-label="补帧引擎"/);
-  const project = render(component.namespace.default, { props: { value, showFrameInterpolation: true } }).body;
+  const project = render(component.namespace.default, { props: { value, layout: "rows" } }).body;
   assert.match(project, /<input type="checkbox" aria-label="补帧至 60 fps"[^>]*checked/);
   assert.equal(selected(project, "补帧引擎"), "cpu");
-  const generic = render(component.namespace.default, { props: { value } }).body;
-  assert.doesNotMatch(generic, /aria-label="(?:补帧至 60 fps|补帧引擎)"/);
-  const passthrough = render(component.namespace.default, { props: { value, showFrameInterpolation: true, streamCopy: true } }).body;
-  assert.doesNotMatch(passthrough, /aria-label="(?:补帧至 60 fps|补帧引擎)"/);
 });
 
-test("the motion controls send edits and keep the selected engine when toggled off and on", async (t) => {
+test("interpolation retains a GPU across toggles and clears it when saving CPU settings", async (t) => {
   const { window } = new JSDOM();
   const restore = ["window", "document", "navigator", "Element", "Node", "Text", "Comment", "MutationObserver"].map((key) => {
     const descriptor = Object.getOwnPropertyDescriptor(globalThis, key);
@@ -128,13 +98,14 @@ test("the motion controls send edits and keep the selected engine when toggled o
   });
   // Node resolves Svelte's server entry by default; mount with its client entry in this DOM test.
   const { mount, flushSync, unmount } = await import(new URL("./index-client.js", import.meta.resolve("svelte")));
-  const { proxy } = await import("svelte/internal/client");
+  const { proxy, snapshot } = await import("svelte/internal/client");
   const client = await loadComponent("client");
   const value = proxy({ ...timeline.namespace.defaultRenderSettings(), frame_interpolation_engine: "amd_frc" });
-  const changes = [];
+  // Export and upload both send a $state.snapshot through the JSON command boundary.
+  const savedSettings = () => JSON.parse(JSON.stringify(snapshot(value)));
   const target = window.document.body;
   const app = mount(client.namespace.default, {
-    target, props: { value, showFrameInterpolation: true, onChange: () => changes.push(JSON.parse(JSON.stringify(value))) },
+    target, props: { value },
   });
   try {
     flushSync();
@@ -150,35 +121,28 @@ test("the motion controls send edits and keep the selected engine when toggled o
     assert.equal(engine().value, "amd_frc");
     assert.ok(target.querySelector(`[id="${engine().getAttribute("aria-describedby")}"]`));
     choose("rife_vulkan");
-    assert.equal(changes.at(-1).frame_interpolation_engine, "rife_vulkan");
+    assert.equal(value.frame_interpolation_engine, "rife_vulkan");
     flushSync(() => toggle.click());
     assert.equal(engine(), null);
-    assert.equal(changes.at(-1).frame_interpolation, false);
-    assert.equal(changes.at(-1).frame_interpolation_engine, "rife_vulkan");
+    assert.equal(value.frame_interpolation, false);
+    assert.equal(value.frame_interpolation_engine, "rife_vulkan");
     flushSync(() => toggle.click());
     assert.equal(engine().value, "rife_vulkan");
+    assert.equal(savedSettings().frame_interpolation_engine, "rife_vulkan");
     choose("cpu");
     assert.equal(engine().value, "cpu");
-    assert.equal(changes.at(-1).frame_interpolation, true);
-    assert.equal(Object.hasOwn(changes.at(-1), "frame_interpolation_engine"), false);
+    assert.equal(value.frame_interpolation, true);
+    assert.equal(value.frame_interpolation_engine, undefined);
+    assert.deepEqual(savedSettings(), { ...timeline.namespace.defaultRenderSettings(), frame_interpolation: true });
   } finally {
     await unmount(app);
   }
 });
 
-test("whole recordings describe the largest original canvas without changing editor guidance", () => {
-  const body = render(component.namespace.default, { props: { originalResolutionSource: "largest" } }).body;
-  assert.match(body, /按像素面积最大的片段尺寸输出/);
-  assert.match(body, /面积相同取首个/);
-  assert.doesNotMatch(body, /按首个素材尺寸输出/);
-  assert.match(render(component.namespace.default).body, /按首个素材尺寸输出/);
-});
-
-test("settings rows retain selection and let the host provide a single explanation", () => {
+test("upload settings rows show the same canvas and interpolation options", () => {
   const { body } = render(component.namespace.default, {
     props: {
       layout: "rows",
-      showHint: false,
       value: { codec: "h264", priority: "quality", bitrate_kbps: 16000, resolution: "4k" },
     },
   });
@@ -187,6 +151,6 @@ test("settings rows retain selection and let the host provide a single explanati
   assert.equal(selected(body, "视频码率"), "16000");
   assert.equal(selected(body, "分辨率"), "4k");
   assert.equal((body.match(/<label class="grid /g) ?? []).length, 4);
-  assert.doesNotMatch(body, /实际效果取决于编码器/);
-  assert.match(render(component.namespace.default).body, /实际效果取决于编码器/);
+  assert.match(body, /按首个素材尺寸输出/);
+  assert.match(body, /aria-label="补帧至 60 fps"/);
 });

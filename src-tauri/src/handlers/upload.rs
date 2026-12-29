@@ -14,10 +14,10 @@ use tokio::sync::oneshot;
 use crate::database::task::TaskRow;
 use crate::database::upload::{UploadRow, UNCONFIRMED};
 use crate::database::video::VideoRow;
+use crate::database::DatabaseError;
 use crate::handlers::project::{
-    load_materials, material_danmu_video, material_title, project_cover_file, project_upload_video,
-    project_view, project_view_assets, remove_upload_renders, set_project_danmu,
-    set_project_render_settings, write_cover, OverlayImage,
+    load_materials, material_title, project_cover_file, project_upload_video, project_view,
+    project_view_assets, remove_upload_renders, write_cover,
 };
 use crate::handlers::utils::{output_subdir, remove_regular_file};
 use crate::handlers::video::{notify_posted, upload_video_file, PostedVideo, UploadError};
@@ -26,13 +26,13 @@ use crate::project::{RenderSettings, Timeline};
 use crate::state::State;
 use crate::state_type;
 
-#[cfg(feature = "gui")]
+#[cfg(not(test))]
 use tauri::State as TauriState;
 
 pub(crate) mod draft;
 pub(crate) mod source;
 
-/// A file the static server serves under `base` (`output` or `cache`).
+/// A file available from the local media server.
 #[derive(Debug, Clone, Serialize)]
 pub struct StaticFile {
     pub base: &'static str,
@@ -46,19 +46,11 @@ pub struct UploadView {
     pub upload: UploadRow,
     /// Name of the material, project or file; empty when it no longer exists.
     pub source_title: String,
-    /// `material` (uploaded as is, also a project of one untouched material),
-    /// `render` (a project, or a material burning its danmaku, whose video is
-    /// rendered when posting), `file`, or `missing`.
+    /// Material and local files are posted directly. Projects render before posting.
+    /// Keep unsupported sources distinct from sources that have been deleted.
     pub source_state: &'static str,
-    /// Burn danmaku into the posted video: the material's own setting, or the
-    /// project's, which its editor shares.
-    pub danmu: bool,
+    pub unavailable_reason: Option<String>,
     pub render_settings: RenderSettings,
-    /// The source has danmaku that could be burned.
-    pub danmu_available: bool,
-    /// The material, or a project's material with no danmaku left to burn,
-    /// already shows its danmaku in the picture.
-    pub danmu_embedded: bool,
     /// Cover to show, relative to the output directory.
     pub display_cover: String,
     /// Video to pick cover frames from, when the static server can serve it.
@@ -108,28 +100,18 @@ pub(crate) async fn remove_upload_directory(output: &Path, upload: &UploadRow) {
     let _ = tokio::fs::remove_dir(directory).await;
 }
 
-/// `path` as served by the static server, if it is inside one of its folders.
+/// The desktop player can open external files directly.
 async fn static_file(state: &State, path: &Path) -> Option<StaticFile> {
+    let root = output_dir(state).await.canonicalize().ok()?;
     let path = path.canonicalize().ok()?;
-    let roots = {
-        let config = state.config.read().await;
-        [
-            ("output", PathBuf::from(&config.output)),
-            ("cache", state.temp_storage.root().to_path_buf()),
-        ]
-    };
-    roots.into_iter().find_map(|(base, root)| {
-        let relative = path.strip_prefix(root.canonicalize().ok()?).ok()?;
-        let relative = relative.to_string_lossy().replace('\\', "/");
-        if base == "cache" && !crate::temp_storage::public_namespace(relative.split('/').next()?) {
-            return None;
-        }
-        Some(StaticFile {
-            base,
-            path: relative,
-        })
+    let relative = path.strip_prefix(root).ok()?;
+    Some(StaticFile {
+        base: "output",
+        path: relative.to_string_lossy().replace('\\', "/"),
     })
 }
+
+const LEGACY_MATERIAL: &str = "该草稿需要旧版的弹幕压制功能，请使用原素材新建投稿。";
 
 async fn upload_view(state: &State, upload: UploadRow) -> UploadView {
     let material = if upload.source == "material" {
@@ -148,10 +130,8 @@ async fn upload_view_with_material(
     let mut view = UploadView {
         source_title: String::new(),
         source_state: "missing",
-        danmu: false,
+        unavailable_reason: None,
         render_settings: RenderSettings::default(),
-        danmu_available: false,
-        danmu_embedded: false,
         display_cover: upload.cover.clone(),
         video: None,
         upload,
@@ -160,18 +140,12 @@ async fn upload_view_with_material(
         "material" => {
             if let Some(material) = material {
                 view.source_title = material_title(material);
-                let file = output_dir(state).await.join(&material.file);
-                view.danmu_available = crate::material::danmu_path(&file).is_file();
-                view.danmu_embedded = material.danmu_embedded;
-                view.danmu = view.upload.danmu;
-                view.render_settings =
-                    serde_json::from_str(&view.upload.render_settings_json).unwrap_or_default();
-                // Posting falls back to the file itself without saved danmaku.
-                view.source_state = if view.danmu && view.danmu_available {
-                    "render"
+                if view.upload.danmu {
+                    view.source_state = "unsupported";
+                    view.unavailable_reason = Some(LEGACY_MATERIAL.into());
                 } else {
-                    "material"
-                };
+                    view.source_state = "material";
+                }
                 if view.display_cover.is_empty() {
                     view.display_cover = material.cover.clone();
                 }
@@ -185,8 +159,14 @@ async fn upload_view_with_material(
             let Ok(project) = state.db.get_project(view.upload.source_id).await else {
                 return view;
             };
-            let Ok((timeline, materials)) = project_view_assets(state, &project).await else {
-                return view;
+            let (timeline, materials) = match project_view_assets(state, &project).await {
+                Ok(assets) => assets,
+                Err(reason) => {
+                    view.source_title = project.title;
+                    view.source_state = "unsupported";
+                    view.unavailable_reason = Some(reason);
+                    return view;
+                }
             };
             let project = project_view(project, &timeline, &materials);
             view.source_title = project.project.title;
@@ -198,15 +178,7 @@ async fn upload_view_with_material(
             if view.display_cover.is_empty() {
                 view.display_cover = project.display_cover;
             }
-            view.danmu = timeline.danmu;
             view.render_settings = timeline.render_settings;
-            let output = output_dir(state).await;
-            view.danmu_available = materials.values().any(|material| {
-                crate::material::danmu_path(&output.join(&material.file)).is_file()
-            });
-            // Nothing left to burn, but the picture already shows danmaku.
-            view.danmu_embedded =
-                !view.danmu_available && materials.values().any(|material| material.danmu_embedded);
             // Cover frames come from the first clip's material.
             view.video = timeline
                 .clips
@@ -253,12 +225,38 @@ async fn capture_file_cover(state: &State, upload: &UploadRow) -> Result<String,
     Ok(relative)
 }
 
-pub(crate) fn ensure_editable(upload: &UploadRow) -> Result<(), String> {
+fn editable_status(upload: &UploadRow) -> Result<(), String> {
     match upload.status.as_str() {
         "draft" | "failed" => Ok(()),
         "posted" => Err("已投稿的记录无法修改".into()),
         "unconfirmed" => Err(UNCONFIRMED.into()),
         _ => Err("投稿进行中，暂时无法修改".into()),
+    }
+}
+
+/// Desktop and MCP writes must respect the same read-only sources as the
+/// upload list. Missing sources still allow edits to the saved form and cover.
+pub(crate) async fn ensure_editable(state: &State, upload: &UploadRow) -> Result<(), String> {
+    editable_status(upload)?;
+    let reason = match upload.source.as_str() {
+        "project" => state
+            .db
+            .get_project(upload.source_id)
+            .await
+            .map(|project| Timeline::parse(&project.timeline).err()),
+        "material" if upload.danmu => state
+            .db
+            .get_video(upload.source_id)
+            .await
+            .map(|_| Some(LEGACY_MATERIAL.to_string())),
+        _ => return Ok(()),
+    };
+    match reason {
+        Ok(None) | Err(DatabaseError::NotFound | DatabaseError::DB(sqlx::Error::RowNotFound)) => {
+            Ok(())
+        }
+        Ok(Some(reason)) => Err(reason),
+        Err(error) => Err(error.into()),
     }
 }
 
@@ -273,7 +271,7 @@ pub(crate) async fn frame_video_path(state: &State, upload: &UploadRow) -> Optio
         }
         "project" => {
             let project = state.db.get_project(upload.source_id).await.ok()?;
-            let timeline = Timeline::parse(&project.timeline).unwrap_or_default();
+            let timeline = Timeline::parse(&project.timeline).ok()?;
             let clip = timeline.clips.first()?;
             let material = state.db.get_video(clip.material_id).await.ok()?;
             Some(output_dir(state).await.join(material.file))
@@ -286,7 +284,7 @@ pub(crate) async fn frame_video_path(state: &State, upload: &UploadRow) -> Optio
     }
 }
 
-#[cfg_attr(feature = "gui", tauri::command)]
+#[cfg_attr(not(test), tauri::command)]
 pub async fn get_upload_archives(
     state: state_type!(),
     uid: String,
@@ -299,7 +297,7 @@ pub async fn get_upload_archives(
         .await
 }
 
-#[cfg_attr(feature = "gui", tauri::command)]
+#[cfg_attr(not(test), tauri::command)]
 pub async fn get_upload_seasons(state: state_type!(), uid: String) -> Result<Vec<Season>, String> {
     let account = state.db.get_account("bilibili", &uid).await?.to_account();
     Creator::new(&super::video::upload_client()?, &account)
@@ -307,7 +305,7 @@ pub async fn get_upload_seasons(state: state_type!(), uid: String) -> Result<Vec
         .await
 }
 
-#[cfg_attr(feature = "gui", tauri::command)]
+#[cfg_attr(not(test), tauri::command)]
 pub async fn get_uploads(state: state_type!()) -> Result<Vec<UploadView>, String> {
     let uploads = state.db.get_uploads().await?;
     let ids: Vec<_> = uploads
@@ -328,7 +326,7 @@ pub async fn get_uploads(state: state_type!()) -> Result<Vec<UploadView>, String
     Ok(views)
 }
 
-#[cfg_attr(feature = "gui", tauri::command)]
+#[cfg_attr(not(test), tauri::command)]
 pub async fn get_upload(state: state_type!(), id: i64) -> Result<UploadView, String> {
     let upload = state.db.get_upload(id).await?;
     Ok(upload_view(&state, upload).await)
@@ -336,7 +334,7 @@ pub async fn get_upload(state: state_type!(), id: i64) -> Result<UploadView, Str
 
 /// Start a draft for `source`: a material or project `source_id`, or the
 /// video `file`.
-#[cfg_attr(feature = "gui", tauri::command)]
+#[cfg_attr(not(test), tauri::command)]
 pub async fn create_upload(
     state: state_type!(),
     source: String,
@@ -376,14 +374,14 @@ async fn new_upload(
     file: String,
     profile: serde_json::Value,
 ) -> Result<UploadRow, String> {
-    let (source_id, file, room_id) = match source.as_str() {
+    let (source_id, file) = match source.as_str() {
         "material" => {
-            let material = state
+            state
                 .db
                 .get_video(source_id)
                 .await
                 .map_err(|_| "素材不存在".to_string())?;
-            (source_id, String::new(), material.room_id)
+            (source_id, String::new())
         }
         "project" => {
             let project = state
@@ -391,13 +389,14 @@ async fn new_upload(
                 .get_project(source_id)
                 .await
                 .map_err(|_| "切片不存在".to_string())?;
-            (source_id, String::new(), project.room_id)
+            Timeline::parse(&project.timeline)?;
+            (source_id, String::new())
         }
         "file" => {
             if !Path::new(&file).is_file() {
                 return Err("视频文件不存在".to_string());
             }
-            (0, file, String::new())
+            (0, file)
         }
         _ => return Err(format!("未知的投稿来源: {source}")),
     };
@@ -407,7 +406,7 @@ async fn new_upload(
         source,
         source_id,
         file,
-        room_id,
+        room_id: String::new(),
         uid: String::new(),
         cover: String::new(),
         cover43: String::new(),
@@ -427,7 +426,7 @@ async fn new_upload(
 /// `base_profile`, the stored ones the form was loaded from, and return the
 /// form as stored. Refused when another editor saved it since, so neither
 /// overwrites the other unseen.
-#[cfg_attr(feature = "gui", tauri::command)]
+#[cfg_attr(not(test), tauri::command)]
 pub async fn update_upload(
     state: state_type!(),
     id: i64,
@@ -436,6 +435,8 @@ pub async fn update_upload(
     base_uid: String,
     base_profile: String,
 ) -> Result<String, String> {
+    let upload = state.db.get_upload(id).await?;
+    ensure_editable(&state, &upload).await?;
     let now = Local::now().to_rfc3339();
     let profile = profile.to_string();
     if state
@@ -446,7 +447,7 @@ pub async fn update_upload(
         return Ok(profile);
     }
     match state.db.get_upload(id).await {
-        Ok(upload) => Err(ensure_editable(&upload)
+        Ok(upload) => Err(editable_status(&upload)
             .err()
             .unwrap_or_else(|| "投稿已在其他窗口修改，未覆盖最新内容".to_string())),
         Err(_) => Err("投稿已被删除".to_string()),
@@ -472,7 +473,7 @@ pub(crate) async fn patch_upload(
     }
     for _ in 0..5 {
         let upload = state.db.get_upload(id).await?;
-        ensure_editable(&upload)?;
+        ensure_editable(state, &upload).await?;
         let mut profile = if upload.profile.trim().is_empty() {
             serde_json::to_value(Profile::default()).map_err(|e| e.to_string())?
         } else {
@@ -502,7 +503,7 @@ pub(crate) async fn patch_upload(
 /// Replace the cover with the base64 data URL `cover`, and the homepage's
 /// 4:3 cover with `cover43`. Without one, an earlier 4:3 cover is dropped
 /// as it would no longer match, and Bilibili crops `cover` instead.
-#[cfg_attr(feature = "gui", tauri::command)]
+#[cfg_attr(not(test), tauri::command)]
 pub async fn update_upload_cover(
     state: state_type!(),
     id: i64,
@@ -511,7 +512,7 @@ pub async fn update_upload_cover(
 ) -> Result<UploadView, String> {
     let _source_operation = source::source_operation().await;
     let previous = state.db.get_upload(id).await?;
-    ensure_editable(&previous)?;
+    ensure_editable(&state, &previous).await?;
     // New files each time: an upload claimed for posting meanwhile keeps
     // the covers it was claimed with.
     let output = output_dir(&state).await;
@@ -557,7 +558,7 @@ pub async fn update_upload_cover(
 }
 
 /// Remove the record; a posted video stays on Bilibili.
-#[cfg_attr(feature = "gui", tauri::command)]
+#[cfg_attr(not(test), tauri::command)]
 pub async fn delete_upload(state: state_type!(), id: i64) -> Result<(), String> {
     let _source_operation = source::source_operation().await;
     let upload = state.db.get_upload(id).await?;
@@ -570,20 +571,12 @@ pub async fn delete_upload(state: state_type!(), id: i64) -> Result<(), String> 
     Ok(())
 }
 
-/// Post the upload in the background, exporting a project first when its
-/// export is missing or stale. `subtitle_ass` renders the project's subtitles
-/// and `overlays` its texts and stickers.
-#[cfg_attr(feature = "gui", tauri::command)]
-pub async fn post_upload(
-    state: state_type!(),
-    event_id: String,
-    id: i64,
-    subtitle_ass: Option<String>,
-    overlays: Option<Vec<OverlayImage>>,
-) -> Result<(), String> {
+/// Post in the background, rendering a project if its export is missing or stale.
+#[cfg_attr(not(test), tauri::command)]
+pub async fn post_upload(state: state_type!(), event_id: String, id: i64) -> Result<(), String> {
     let _source_operation = source::source_operation().await;
     let upload = state.db.get_upload(id).await?;
-    ensure_editable(&upload)?;
+    ensure_editable(&state, &upload).await?;
     ready_to_post(&upload)?;
     // Concurrent requests can all pass the checks above; only one claims it.
     let now = Local::now().to_rfc3339();
@@ -625,20 +618,11 @@ pub async fn post_upload(
         }
     };
 
-    #[cfg(feature = "gui")]
+    #[cfg(not(test))]
     let state = (*state).clone();
     tokio::spawn(async move {
-        let result = post_upload_inner(
-            &state,
-            &reporter,
-            &event_id,
-            &upload,
-            profile,
-            subtitle_ass,
-            overlays.unwrap_or_default(),
-        )
-        .await;
-        let _ = finish_upload(&state, &reporter, &upload, result, false).await;
+        let result = post_upload_inner(&state, &reporter, &event_id, &upload, profile).await;
+        let _ = finish_upload(&state, &reporter, &upload, result).await;
     });
     Ok(())
 }
@@ -665,57 +649,11 @@ async fn wait_for_render(
     Ok(file)
 }
 
-/// Turn burning danmaku into the posted video on or off. A project's setting
-/// is its own, shared with its editor.
-#[cfg_attr(feature = "gui", tauri::command)]
-pub async fn update_upload_danmu(
-    state: state_type!(),
-    id: i64,
-    danmu: bool,
-) -> Result<UploadView, String> {
-    let upload = state.db.get_upload(id).await?;
-    if upload.source == "file" {
-        return Err("视频文件没有可压制的弹幕".to_string());
-    }
-    // Only while it is still editable: once claimed for posting, it is refused.
-    let now = Local::now().to_rfc3339();
-    if !state.db.set_upload_danmu(id, danmu, &now).await? {
-        return Err(not_editable(&state, id).await);
-    }
-    if upload.source == "project" {
-        set_project_danmu(&state, upload.source_id, danmu).await?;
-    }
-    Ok(upload_view(&state, state.db.get_upload(id).await?).await)
-}
-
-#[cfg_attr(feature = "gui", tauri::command)]
-pub async fn update_upload_render_settings(
-    state: state_type!(),
-    id: i64,
-    render_settings: RenderSettings,
-) -> Result<UploadView, String> {
-    let upload = state.db.get_upload(id).await?;
-    ensure_editable(&upload)?;
-    render_settings.validate()?;
-    match upload.source.as_str() {
-        "project" => set_project_render_settings(&state, upload.source_id, render_settings).await?,
-        "material" => {
-            let settings = serde_json::to_string(&render_settings).map_err(|e| e.to_string())?;
-            if !state
-                .db
-                .set_upload_render_settings(id, &settings, &Local::now().to_rfc3339())
-                .await?
-            {
-                return Err(not_editable(&state, id).await);
-            }
-        }
-        _ => return Err("视频文件直接投稿，无需设置压制参数".to_string()),
-    }
-    Ok(upload_view(&state, state.db.get_upload(id).await?).await)
-}
-
 /// The form to post, if the upload has what posting needs.
 fn ready_to_post(upload: &UploadRow) -> Result<Profile, String> {
+    if upload.source == "material" && upload.danmu {
+        return Err(LEGACY_MATERIAL.into());
+    }
     if upload.uid.is_empty() {
         return Err("请先选择投稿账号".to_string());
     }
@@ -731,7 +669,7 @@ fn ready_to_post(upload: &UploadRow) -> Result<Profile, String> {
 /// Why an edit of the upload did not apply.
 async fn not_editable(state: &State, id: i64) -> String {
     match state.db.get_upload(id).await {
-        Ok(upload) => ensure_editable(&upload)
+        Ok(upload) => editable_status(&upload)
             .err()
             .unwrap_or_else(|| "投稿已被修改，请重试".to_string()),
         Err(_) => "投稿已被删除".to_string(),
@@ -743,16 +681,12 @@ async fn set_upload_status(state: &State, id: i64, status: &str) -> Result<(), S
     Ok(state.db.set_upload_progress(id, status, &now).await?)
 }
 
-// Keep the queued render inputs explicit, matching the public upload command.
-#[allow(clippy::too_many_arguments)]
 async fn post_upload_inner(
     state: &State,
     reporter: &ProgressReporter,
     event_id: &str,
     upload: &UploadRow,
     profile: Profile,
-    subtitle_ass: Option<String>,
-    overlays: Vec<OverlayImage>,
 ) -> Result<PostedVideo, UploadError> {
     let output = output_dir(state).await;
     let (file, source_cover) = match upload.source.as_str() {
@@ -764,24 +698,7 @@ async fn post_upload_inner(
                 .map_err(|_| "素材已被删除".to_string())?;
             let file = output.join(&material.file);
             let cover = file.with_extension("jpg");
-            // Without saved danmaku there is nothing to burn in.
-            if upload.danmu && crate::material::danmu_path(&file).is_file() {
-                let rendering = material_danmu_video(
-                    state,
-                    &format!("{event_id}-export"),
-                    material.id,
-                    &output.join(upload_dir(upload.id)),
-                    serde_json::from_str(&upload.render_settings_json)
-                        .map_err(|e| format!("素材压制设置无效: {e}"))?,
-                )
-                .await?;
-                (
-                    wait_for_render(state, reporter, upload, rendering).await?,
-                    Some(cover),
-                )
-            } else {
-                (file, Some(cover))
-            }
+            (file, Some(cover))
         }
         "project" => {
             let project = state
@@ -793,8 +710,6 @@ async fn post_upload_inner(
                 state,
                 &format!("{event_id}-export"),
                 project.id,
-                subtitle_ass,
-                overlays,
                 &output.join(upload_dir(upload.id)),
             )
             .await?;
@@ -866,14 +781,13 @@ async fn ensure_cover_exports(output: &Path, upload: &UploadRow) -> Result<(), S
     .map_err(|e| e.to_string())?
 }
 
-/// Both commands finalize here. After a BV is returned, local failures must
+/// After a BV is returned, local failures must
 /// never turn the upload into a retryable attempt.
-pub(crate) async fn finish_upload(
+async fn finish_upload(
     state: &State,
     reporter: &ProgressReporter,
     upload: &UploadRow,
     result: Result<PostedVideo, UploadError>,
-    legacy: bool,
 ) -> Result<String, String> {
     let now = Local::now().to_rfc3339();
     let (status, message, outcome) = match &result {
@@ -942,14 +856,8 @@ pub(crate) async fn finish_upload(
         Err(e) => log::warn!("Failed to finish upload task {}: {e}", reporter.event_id),
     }
     if let Ok(posted) = result {
-        mark_source_posted(
-            state,
-            upload,
-            &posted.bvid,
-            legacy.then_some(&posted.profile),
-        )
-        .await;
-        notify_posted(state, &upload.room_id, &posted.bvid).await;
+        mark_source_posted(state, upload, &posted.bvid).await;
+        notify_posted(state, &posted.bvid).await;
         // A retry needs the rendered video; a posted upload does not.
         remove_upload_renders(&output_dir(state).await.join(upload_dir(upload.id))).await;
     }
@@ -957,19 +865,9 @@ pub(crate) async fn finish_upload(
 }
 
 /// Show the BV id on the material or project too.
-async fn mark_source_posted(
-    state: &State,
-    upload: &UploadRow,
-    bvid: &str,
-    legacy: Option<&Profile>,
-) {
+async fn mark_source_posted(state: &State, upload: &UploadRow, bvid: &str) {
     let result = match upload.source.as_str() {
-        "material" => {
-            state
-                .db
-                .mark_video_posted(upload.source_id, bvid, legacy)
-                .await
-        }
+        "material" => state.db.mark_video_posted(upload.source_id, bvid).await,
         "project" => state.db.mark_project_posted(upload.source_id, bvid).await,
         _ => Ok(()),
     };
@@ -981,7 +879,7 @@ async fn mark_source_posted(
     }
 }
 
-#[cfg(all(test, feature = "headless"))]
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::events::{AppEvent, DataChange};
@@ -1041,7 +939,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn legacy_success_survives_missing_source_and_finishes_once() {
+    async fn success_survives_missing_source_and_finishes_once() {
         let root = tempfile::tempdir().unwrap();
         let state = crate::state::test_state(root.path()).await;
         let file = root.path().join("video.mp4");
@@ -1059,13 +957,10 @@ mod tests {
         row.source = "material".into();
         row.source_id = 42;
         row.file.clear();
-        let upload = state.db.claim_legacy_upload(row).await.unwrap();
+        let upload = state.db.add_upload(&row).await.unwrap();
+        assert!(state.db.claim_upload(upload.id, "t0").await.unwrap());
         assert!(state.db.begin_submission(upload.id, "t1").await.unwrap());
-        let task = state
-            .db
-            .generate_task("upload_procedure", "", "{}")
-            .await
-            .unwrap();
+        let task = state.db.generate_task("upload", "", "{}").await.unwrap();
         let reporter = ProgressReporter::new(state.db.clone(), &state.events, &task.id)
             .await
             .unwrap();
@@ -1076,7 +971,7 @@ mod tests {
             warning: String::new(),
         });
         assert_eq!(
-            finish_upload(&state, &reporter, &upload, result, true)
+            finish_upload(&state, &reporter, &upload, result)
                 .await
                 .unwrap(),
             "BV123"

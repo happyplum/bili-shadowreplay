@@ -62,7 +62,6 @@ async fn explicit_av1_project_export_copies_segments_and_keeps_aac_in_sync() {
         })
         .collect();
     let mut project = ProjectRender {
-        overlays: Vec::new(),
         render_settings: RenderSettings {
             codec: VideoCodec::Av1,
             bitrate_kbps: 4_000,
@@ -70,7 +69,7 @@ async fn explicit_av1_project_export_copies_segments_and_keeps_aac_in_sync() {
         },
         output: &output,
         segment_cache: Some(&cache),
-        ..job(clips, 0.0, 0.0)
+        ..job(clips)
     };
     let limits = SegmentLimits {
         parts: 1,

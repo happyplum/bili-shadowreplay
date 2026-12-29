@@ -3,11 +3,10 @@
   import { open } from "@tauri-apps/plugin-dialog";
   import { Clapperboard, FileVideo, Film, FolderOpen, Loader2, RefreshCw, Search, X } from "lucide-svelte";
   import { onDestroy, onMount } from "svelte";
-  import { invoke, TAURI_ENV, withOutputCovers } from "../../invoker";
-  import { uploadFile } from "../../web-upload";
+  import { invoke, withOutputCovers } from "../../invoker";
   import type { ProjectItem, UploadSource, VideoItem } from "../../interface";
   import type { UploadPick } from "../../uploads";
-  import { VIDEO_ACCEPT, VIDEO_EXTENSIONS } from "../../video-files";
+  import { VIDEO_EXTENSIONS } from "../../video-files";
 
   interface Props {
     onPick: (pick: UploadPick) => Promise<void>;
@@ -32,9 +31,6 @@
   let file = $state("");
   let fileSize = $state(0);
   let sizeRequest = 0;
-  let activeUpload: XMLHttpRequest | null = null;
-  let uploadProgress: number | null = $state(null);
-  let fileInput: HTMLInputElement | undefined = $state();
   let creating = $state(false);
   let disposed = false;
 
@@ -63,10 +59,9 @@
     }
     if (tab === "project") {
       const item = shownProjects.find((project) => project.id === selectedProject);
-      return item ? { source: "project", item } : null;
+      return item && !item.unavailable_reason ? { source: "project", item } : null;
     }
-    // Keep the last good file for retry, but never submit it mid-replacement.
-    return file && uploadProgress === null ? { source: "file", file } : null;
+    return file ? { source: "file", file } : null;
   });
 
   onMount(async () => {
@@ -91,10 +86,6 @@
   });
 
   async function chooseFile() {
-    if (!TAURI_ENV) {
-      fileInput?.click();
-      return;
-    }
     try {
       const selected = await open({
         multiple: false,
@@ -112,35 +103,8 @@
     }
   }
 
-  /** The web client cannot read local paths, so the file goes to the server first. */
-  async function sendFile(selected: File) {
-    if (activeUpload) return;
-    const request = new XMLHttpRequest();
-    activeUpload = request;
-    uploadProgress = 0;
-    try {
-      const path = await uploadFile(request, selected, (percent) => {
-        if (activeUpload === request) uploadProgress = percent;
-      });
-      if (activeUpload !== request) return;
-      file = path;
-      fileSize = selected.size;
-    } catch (error) {
-      if (activeUpload === request) {
-        alert("上传文件失败：" + (error instanceof Error ? error.message : error));
-      }
-    } finally {
-      if (activeUpload === request) {
-        activeUpload = null;
-        uploadProgress = null;
-      }
-    }
-  }
-
   onDestroy(() => {
     disposed = true;
-    activeUpload?.abort();
-    activeUpload = null;
   });
 
   async function confirm() {
@@ -173,12 +137,14 @@
   }}
 />
 
-{#snippet sourceRow(selected: boolean, onSelect: () => void, coverUrl: string, title: string, detail: string, badge: string, posted: string)}
+{#snippet sourceRow(selected: boolean, onSelect: () => void, coverUrl: string, title: string, detail: string, badge: string, posted: string, unavailable?: string | null)}
   <button
     type="button"
     class="flex w-full items-center gap-3 rounded-[8px] border px-2.5 py-2 text-left transition-colors {selected
       ? 'border-accent/70 bg-accent-soft/50'
       : 'border-transparent hover:bg-control-hover/60'}"
+    disabled={Boolean(unavailable)}
+    title={unavailable || undefined}
     aria-pressed={selected}
     onclick={onSelect}
     ondblclick={() => {
@@ -195,12 +161,14 @@
     </span>
     <span class="min-w-0 flex-1">
       <span class="block truncate text-[12px] font-medium text-fg" {title}>{title}</span>
-      <span class="block truncate text-[11px] text-fg-muted">{detail}</span>
+      <span class="block truncate text-[11px] text-fg-muted">{unavailable || detail}</span>
     </span>
     {#if posted}
       <span class="ui-badge ui-badge-success">已投稿</span>
     {/if}
-    {#if badge}
+    {#if unavailable}
+      <span class="ui-badge ui-badge-warning">仅可查看</span>
+    {:else if badge}
       <span class="ui-badge">{badge}</span>
     {/if}
   </button>
@@ -247,37 +215,13 @@
           {:else}
             <div class="space-y-1">
               <p class="text-[13px] font-medium text-fg">选择要投稿的视频文件</p>
-              <p class="ui-hint">
-                {TAURI_ENV ? "投稿时直接使用该文件，不会复制到素材库。" : "文件会先上传到服务器，再从服务器投稿。"}
-              </p>
+              <p class="ui-hint">投稿时直接使用该文件，不会复制到素材库。</p>
             </div>
           {/if}
-          {#if uploadProgress !== null}
-            <div class="w-64 space-y-1.5">
-              <div class="h-1.5 overflow-hidden rounded-full bg-sunken">
-                <div class="h-full rounded-full bg-accent transition-all" style="width: {uploadProgress}%"></div>
-              </div>
-              <p class="text-[11px] tabular-nums text-fg-muted">上传中 {uploadProgress}%</p>
-            </div>
-          {:else}
-            <button type="button" class="ui-btn" onclick={chooseFile}>
-              <FolderOpen class="h-3.5 w-3.5" />
-              {file ? "重新选择" : "选择文件"}
-            </button>
-          {/if}
-          {#if !TAURI_ENV}
-            <input
-              bind:this={fileInput}
-              type="file"
-              accept={VIDEO_ACCEPT}
-              class="hidden"
-              onchange={(event) => {
-                const selected = event.currentTarget.files?.[0];
-                event.currentTarget.value = "";
-                if (selected) sendFile(selected);
-              }}
-            />
-          {/if}
+          <button type="button" class="ui-btn" onclick={chooseFile}>
+            <FolderOpen class="h-3.5 w-3.5" />
+            {file ? "重新选择" : "选择文件"}
+          </button>
         </div>
       {:else if loading}
         <div class="flex h-full items-center justify-center gap-2 text-[12px] text-fg-muted">
@@ -287,7 +231,7 @@
       {:else if tab === "material"}
         {#if shownMaterials.length === 0}
           <div class="flex h-full items-center justify-center text-[12px] text-fg-muted">
-            {materials.length ? "没有找到匹配的素材" : "还没有素材，可在录播页截取或在素材页导入"}
+            {materials.length ? "没有找到匹配的素材" : "还没有素材，可在素材页导入视频"}
           </div>
         {:else}
           <div class="space-y-0.5">
@@ -297,7 +241,7 @@
                 () => (selectedMaterial = material.id),
                 material.coverUrl,
                 material.title || fileName(material.file),
-                [material.room_id, formatTimecode(material.duration || material.length, 0), material.note].filter(Boolean).join(" · "),
+                [formatTimecode(material.duration || material.length, 0), material.note].filter(Boolean).join(" · "),
                 "",
                 material.bvid,
               )}
@@ -316,9 +260,10 @@
               () => (selectedProject = project.id),
               project.coverUrl,
               project.title || "未命名切片",
-              [project.room_id, formatTimecode(project.duration, 0), `${project.clip_count} 段`].filter(Boolean).join(" · "),
+              [formatTimecode(project.duration, 0), `${project.clip_count} 段`].join(" · "),
               project.needs_render ? "投稿时生成视频" : "使用素材文件",
               project.bvid,
+              project.unavailable_reason,
             )}
           {/each}
         </div>

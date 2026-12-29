@@ -12,10 +12,9 @@ pub struct StaticServer {
 
 pub async fn start_static_server(
     config: Arc<RwLock<Config>>,
-    manager: Arc<crate::recorder_manager::RecorderManager>,
     temp_storage: crate::temp_storage::TempStorage,
 ) -> Result<StaticServer, Box<dyn std::error::Error>> {
-    let bind_addr = SocketAddr::from(([0, 0, 0, 0], 0));
+    let bind_addr = SocketAddr::from(([127, 0, 0, 1], 0));
     log::info!("Starting static server binding to {}", bind_addr);
 
     let listener = match tokio::net::TcpListener::bind(bind_addr).await {
@@ -40,12 +39,7 @@ pub async fn start_static_server(
             .allow_origin(Any)
             .allow_methods(Any)
             .allow_headers(Any);
-        let router = crate::material_assets::router(config, temp_storage.clone())
-            .nest_service(
-                "/cache",
-                crate::recording_assets::cache_router(manager, temp_storage),
-            )
-            .layer(cors);
+        let router = crate::material_assets::router(config, temp_storage).layer(cors);
 
         if let Err(e) = axum::serve(listener, router).await {
             log::error!("Server error: {}", e);

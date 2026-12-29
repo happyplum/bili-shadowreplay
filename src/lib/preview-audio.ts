@@ -1,8 +1,7 @@
 // The project preview's sound, and the clock the preview plays by.
 //
-// Every sound of a project plays here through Web Audio: clips' own sound,
-// that of video overlays and of the audio tracks. Each is a `Voice`, heard
-// over a span of the project from a file, which the backend cuts into chunks
+// Each clip plays its original sound as a Web Audio Voice, heard over a span
+// of the project from a file, which the backend cuts into chunks
 // of `CHUNK_SECONDS` on a fixed grid (src-tauri/src/preview_audio.rs). While
 // playing, the chunks about to be heard are scheduled back to back on the
 // audio context's own time, which runs at the sound card's pace, so the sound
@@ -47,11 +46,6 @@ export interface Voice {
   from: number;
   /** 0 to 1.5. */
   volume: number;
-  /** Seconds it fades in over from `start` and out over until `end`, together no longer than it lasts. */
-  fadeIn?: number;
-  fadeOut?: number;
-  /** Sorted [project time, linear gain] knots, including both item edges. */
-  duck?: [number, number][];
 }
 
 /** The parts of an AudioContext used here. */
@@ -88,19 +82,9 @@ interface Chunk {
 interface Sounding {
   voice: Voice;
   volume: GainNode;
-  fade: GainNode;
-  duck?: { node: GainNode; next: number };
   /** Chunks scheduled, or found silent. */
   scheduled: Set<number>;
   nodes: Set<AudioBufferSourceNode>;
-}
-
-/** How loud a voice's fades leave it at project time `time`, 0 to 1. */
-export function fadeAt(voice: Voice, time: number): number {
-  let gain = 1;
-  if (voice.fadeIn && voice.fadeIn > 0) gain = Math.min(gain, (time - voice.start) / voice.fadeIn);
-  if (voice.fadeOut && voice.fadeOut > 0) gain = Math.min(gain, (voice.end - time) / voice.fadeOut);
-  return Math.min(1, Math.max(0, gain));
 }
 
 /** The chunks of `voice`'s file heard over project time `from..to`. */
@@ -115,11 +99,7 @@ export function chunksOf(voice: Voice, from: number, to: number): number[] {
 
 /** What makes a voice another sound, apart from its volume. */
 function shape(voice: Voice) {
-  return [voice.file, voice.start, voice.end, voice.from, voice.fadeIn ?? 0, voice.fadeOut ?? 0, voice.volume > 0].join("|");
-}
-
-function sameDuck(a: Voice["duck"], b: Voice["duck"]) {
-  return a === b || (a && b && a.length === b.length && a.every(([t, g], i) => b[i][0] === t && b[i][1] === g));
+  return [voice.file, voice.start, voice.end, voice.from, voice.volume > 0].join("|");
 }
 
 const key = (file: string, index: number) => `${index}:${file}`;
@@ -176,7 +156,7 @@ export class PreviewAudio {
     const byId = new Map(voices.map((voice) => [voice.id, voice]));
     for (const [id, sounding] of this.sounding) {
       const next = byId.get(id);
-      if (!next || shape(next) !== shape(sounding.voice) || !sameDuck(next.duck, sounding.voice.duck)) {
+      if (!next || shape(next) !== shape(sounding.voice)) {
         this.silence(sounding);
         this.sounding.delete(id);
       } else if (next.volume !== sounding.voice.volume) {
@@ -275,60 +255,19 @@ export class PreviewAudio {
       if (due.length === 0) continue;
       let sounding = this.sounding.get(voice.id);
       if (!sounding) {
-        sounding = this.sound(voice, now);
+        sounding = this.sound(voice);
         this.sounding.set(voice.id, sounding);
-      }
-      if (sounding.duck && voice.duck) {
-        // Include the first endpoint beyond the lookahead so a ramp already
-        // underway always has its destination, even across a chunk boundary.
-        const duck = sounding.duck;
-        while (duck.next < voice.duck.length && voice.duck[duck.next - 1][0] <= entering + LOOKAHEAD) {
-          const [time, gain] = voice.duck[duck.next++];
-          duck.node.gain.linearRampToValueAtTime(gain, this.contextTimeOf(time));
-        }
       }
       for (const index of due) this.schedule(sounding, index, now);
     }
     this.evict();
   }
 
-  /** Begin hearing `voice`: its volume, and its fades from now on. */
-  private sound(voice: Voice, now: number): Sounding {
+  private sound(voice: Voice): Sounding {
     const volume = this.context.createGain();
-    const fade = this.context.createGain();
     volume.gain.value = voice.volume;
     volume.connect(this.master);
-    // The fades are straight lines between these times, as export fades.
-    const from = Math.max(voice.start, this.projectTimeOf(now));
-    fade.gain.setValueAtTime(fadeAt(voice, from), Math.max(now, this.contextTimeOf(from)));
-    const edges = [voice.start + (voice.fadeIn ?? 0), voice.end - (voice.fadeOut ?? 0), voice.end];
-    let last = from;
-    for (const edge of edges) {
-      if (edge <= last) continue;
-      fade.gain.linearRampToValueAtTime(fadeAt(voice, edge), this.contextTimeOf(edge));
-      last = edge;
-    }
-    const sounding: Sounding = { voice, volume, fade, scheduled: new Set(), nodes: new Set() };
-    const points = voice.duck;
-    if (points && points.length >= 2) {
-      // Independent from fade and user volume: multiply, don't replace or
-      // reapply on each tick. A seek starts partway along the current ramp.
-      let left = 0, right = points.length - 1;
-      while (right - left > 1) {
-        const mid = (left + right) >>> 1;
-        if (points[mid][0] <= from) left = mid;
-        else right = mid;
-      }
-      const [a, g] = points[left], [b, h] = points[right];
-      const node = this.context.createGain();
-      node.gain.setValueAtTime(g + (h - g) * ((from - a) / (b - a)), Math.max(now, this.contextTimeOf(from)));
-      fade.connect(node);
-      node.connect(volume);
-      sounding.duck = { node, next: right };
-    } else {
-      fade.connect(volume);
-    }
-    return sounding;
+    return { voice, volume, scheduled: new Set(), nodes: new Set() };
   }
 
   /** Schedule the part of chunk `index` that `sounding` plays, once it is loaded. */
@@ -365,7 +304,7 @@ export class PreviewAudio {
     if (length <= 0.001) return;
     const node = this.context.createBufferSource();
     node.buffer = chunk.buffer;
-    node.connect(sounding.fade);
+    node.connect(sounding.volume);
     node.onended = () => {
       sounding.nodes.delete(node);
       node.disconnect();
@@ -385,8 +324,6 @@ export class PreviewAudio {
       node.disconnect();
     }
     sounding.nodes.clear();
-    sounding.fade.disconnect();
-    sounding.duck?.node.disconnect();
     sounding.volume.disconnect();
   }
 

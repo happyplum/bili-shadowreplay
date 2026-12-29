@@ -21,26 +21,21 @@
     X,
   } from "lucide-svelte";
   import { tick, untrack } from "svelte";
+  import { convertFileSrc } from "@tauri-apps/api/core";
   import { mountToViewport } from "../../actions/mountToViewport";
   import { pageVisibility } from "../../page-visibility";
   import BilibiliIcon from "../BilibiliIcon.svelte";
   import { trapFocus } from "../../focus-trap";
   import { get_static_url, invoke } from "../../invoker";
-  import {
-    generateEventId,
-    type OverlayImage,
-    type ProjectItem,
-    type UploadItem,
-  } from "../../interface";
-  import { defaultRenderSettings, exportSubtitleFps, frameRateQuery, normalizeRenderSettings, parseTimeline } from "../../project-timeline";
+  import { generateEventId, type UploadItem } from "../../interface";
+  import { normalizeRenderSettings } from "../../project-timeline";
   import { activeTasks, announceTask, openTaskCenter, settleTask } from "../../stores/tasks";
   import {
     createUploadStatusLabel,
     isUploadActive,
     isUploadEditable,
     parseProfile,
-    projectSubtitleAss,
-    saveRoomTemplate,
+    saveUploadTemplate,
     sourceDescription,
     sourceLabels,
     targetBlocker,
@@ -48,8 +43,6 @@
   import type { AccountOption } from "../../account-options";
   import type { CoverProject } from "../../cover-elements";
   import CoverEditor from "../cover/CoverEditor.svelte";
-  import { stickerRefUrl } from "../cover/custom-stickers";
-  import { renderOverlayImages, StickerLoadError } from "../project/overlay-render";
   import TypeSelect from "../TypeSelect.svelte";
   import TagInput from "../TagInput.svelte";
   import RenderSettingsFields from "../RenderSettingsFields.svelte";
@@ -71,14 +64,7 @@
   let profile = $state(untrack(() => parseProfile(base.profile)));
   let fallbackTid: number | undefined = $state();
   let uid = $state(untrack(() => base.uid));
-  let danmu = $state(untrack(() => base.danmu));
-  let renderSettings = $state(
-    untrack(() =>
-      base.source === "project"
-        ? normalizeRenderSettings(base.render_settings)
-        : { ...(base.render_settings ?? defaultRenderSettings()) },
-    ),
-  );
+  let renderSettings = $state(untrack(() => normalizeRenderSettings(base.render_settings)));
   type Covers = { cover: string; project: CoverProject };
   let covers: Covers | null = $state.raw(null);
   let saving = $state(false);
@@ -98,18 +84,10 @@
   let editable = $derived(isUploadEditable(upload));
   let busy = $derived(saving || posting || openingCover);
   let originalProfile = $derived(parseProfile(base.profile));
-  let originalSettings = $derived(
-    base.source === "project"
-      ? normalizeRenderSettings(base.render_settings)
-      : (base.render_settings ?? defaultRenderSettings()),
-  );
-  let settingsChanged = $derived(JSON.stringify(renderSettings) !== JSON.stringify(originalSettings));
+  let originalSettings = $derived(normalizeRenderSettings(base.render_settings));
+  let settingsChanged = $derived(base.source === "project" && JSON.stringify(renderSettings) !== JSON.stringify(originalSettings));
   let dirty = $derived(uid !== base.uid || JSON.stringify(profile) !== JSON.stringify(originalProfile)
-    || danmu !== base.danmu || settingsChanged || covers !== null);
-  // Turning it off stays possible even when there is nothing to burn.
-  let canToggleDanmu = $derived(
-    editable && !busy && (upload.danmu_available || danmu),
-  );
+    || settingsChanged || covers !== null);
   let active = $derived(isUploadActive(upload));
   let uploadStatusLabel = $derived(createUploadStatusLabel($activeTasks));
   let append = $derived(profile.target?.kind === "append");
@@ -135,11 +113,7 @@
   let SourceIcon = $derived(
     upload.source === "material" ? Film : upload.source === "project" ? Clapperboard : FileVideo,
   );
-  let description = $derived(sourceDescription({
-    ...upload, danmu,
-    source_state: upload.source === "material" && upload.source_state !== "missing"
-      ? (danmu && upload.danmu_available ? "render" : "material") : upload.source_state,
-  }));
+  let description = $derived(sourceDescription(upload));
 
   $effect(() => {
     const cover = covers?.cover ?? base.display_cover;
@@ -156,10 +130,13 @@
   $effect(() => {
     const video = upload.video;
     if (!video) {
-      videoUrl = "";
+      // A direct file may live outside the material directory served over localhost.
+      videoUrl = upload.source === "file" && upload.source_state === "file" ? convertFileSrc(upload.file) : "";
       return;
     }
-    void get_static_url(video.base, video.path).then((url) => (videoUrl = url));
+    let current = true;
+    void get_static_url(video.base, video.path).then((url) => { if (current) videoUrl = url; });
+    return () => { current = false; };
   });
 
   // Refresh clean editors, never replace an uncommitted edit (including a cover).
@@ -174,11 +151,7 @@
     base = item;
     uid = item.uid;
     profile = parseProfile(item.profile);
-    danmu = item.danmu;
-    renderSettings =
-      item.source === "project"
-        ? normalizeRenderSettings(item.render_settings)
-        : { ...(item.render_settings ?? defaultRenderSettings()) };
+    renderSettings = normalizeRenderSettings(item.render_settings);
     covers = null;
   }
 
@@ -192,7 +165,6 @@
     const stored = await invoke<UploadItem>("save_upload_draft", { edit: {
       id: base.id, source: base.id ? null : draftSource(), expectedAt: base.updated_at,
       uid, profile: snapshot,
-      danmu: danmu !== base.danmu ? { base: base.danmu, value: danmu } : null,
       renderSettings: settingsChanged ? { base: originalSettings, value: $state.snapshot(renderSettings) } : null,
       coverProject: covers?.project ?? null,
       covers: !covers && !base.id && base.display_cover?.startsWith("data:image/jpeg;base64,")
@@ -200,9 +172,9 @@
     } });
     adopt(stored);
     try {
-      saveRoomTemplate(stored.room_id, snapshot);
+      if (stored.source !== "file") saveUploadTemplate(snapshot);
     } catch (error) {
-      console.warn("草稿已保存，但无法缓存房间投稿模板：", error);
+      console.warn("草稿已保存，但无法缓存投稿模板：", error);
     }
     return stored.id;
   }
@@ -285,32 +257,12 @@
     const eventId = generateEventId();
     try {
       const id = await persist();
-      // A project's video is rendered when posting, with its subtitles and
-      // its texts and stickers as its editor draws them.
-      let subtitleAss: string | null = null;
-      let overlays: OverlayImage[] | null = null;
-      if (upload.source === "project") {
-        const project = await invoke<ProjectItem>("get_project", { id: upload.source_id });
-        const timeline = parseTimeline(project.timeline);
-        // Its subtitles on the frames the render has, as its editor puts them.
-        const fps = timeline.clips.length
-          ? await invoke<number>("get_project_frame_rate", frameRateQuery(timeline))
-          : 0;
-        subtitleAss = projectSubtitleAss(project, exportSubtitleFps(timeline, fps));
-        try {
-          overlays = await renderOverlayImages(timeline, stickerRefUrl);
-        } catch (error) {
-          throw error instanceof StickerLoadError
-            ? new Error("切片中有贴纸没有加载出来，请在切片编辑窗口中删除后再投稿")
-            : error;
-        }
-      }
       announceTask({
         id: eventId,
         task_type: "upload",
         metadata: JSON.stringify({ upload_id: id, title: profile.title }),
       });
-      await invoke("post_upload", { eventId, id, subtitleAss, overlays });
+      await invoke("post_upload", { eventId, id });
       openTaskCenter(eventId);
       onClose();
       void onChanged().catch(console.error);
@@ -466,63 +418,31 @@
                   {generatingCover ? "生成中…" : "AI 生成封面"}
                 </button>
               </div>
-              {#if upload.danmu_embedded}
-                <p class="ui-hint mt-1">想用无弹幕封面？在录播预览中保存截图，再到「编辑封面 → 上传图片」选用。</p>
-              {/if}
             {/if}
           </section>
 
           <section class="source-block">
             <h4 class="field-label"><SourceIcon size={15} />{sourceLabels[upload.source]}来源</h4>
             <p class="break-words text-sm font-semibold" title={upload.source_title}>
-              {upload.source_title || "已删除"}
+              {upload.source_title || (upload.source_state === "unsupported" ? "旧版来源" : "已删除")}
             </p>
             {#if upload.source === "file" && upload.file !== upload.source_title}
               <p class="break-all font-mono text-[11px] text-fg-muted">{upload.file}</p>
             {/if}
-            <p class="text-[11px] leading-relaxed {upload.source_state === 'missing' ? 'text-danger-fg' : 'text-fg-muted'}">
+            <p class="text-[11px] leading-relaxed {upload.source_state === 'missing' || upload.source_state === 'unsupported' ? 'text-danger-fg' : 'text-fg-muted'}">
               {description}
             </p>
-              {#if upload.source !== "file" && upload.source_state !== "missing" && !upload.danmu_embedded}
-                <label
-                  class="flex items-start justify-between gap-3 border-t border-line pt-2.5 {canToggleDanmu
-                    ? 'cursor-pointer'
-                    : ''}"
-                >
-                  <span class="min-w-0">
-                    <span class="block text-[12px] font-medium text-fg">压制弹幕</span>
-                    <span class="ui-hint block">
-                      {!upload.danmu_available
-                        ? upload.source === "project"
-                          ? "切片使用的素材都没有保存弹幕"
-                          : "这个素材没有保存弹幕"
-                        : upload.source === "project"
-                          ? "与切片导出设置中的弹幕选项同步"
-                          : "开启后投稿压制了弹幕的视频"}
-                    </span>
-                  </span>
-                  <span class="ui-switch mt-0.5">
-                    <input
-                      type="checkbox"
-                      bind:checked={danmu}
-                      disabled={!canToggleDanmu}
-                    />
-                    <span></span>
-                  </span>
-                </label>
-              {/if}
           </section>
-          {#if (upload.source === "project" || (upload.source === "material" && danmu && upload.danmu_available)) && upload.source_state !== "missing"}
+          {#if upload.source === "project" && upload.source_state !== "missing" && upload.source_state !== "unsupported"}
             <details class="media-options">
-              <summary><SlidersHorizontal size={14} />压制设置 <ChevronDown class="disclosure-arrow" size={14} /></summary>
+              <summary><SlidersHorizontal size={14} />编码与补帧 <ChevronDown class="disclosure-arrow" size={14} /></summary>
               <div class="mt-3 space-y-2">
                 <RenderSettingsFields
                   bind:value={renderSettings}
                   disabled={!editable || busy}
                   layout="rows"
-                  showFrameInterpolation={upload.source === "project"}
                 />
-                <p class="ui-hint">{upload.source === "project" ? "与此切片的导出设置同步。" : "投稿压制弹幕时使用这些设置。"}</p>
+                <p class="ui-hint">与此切片的导出设置同步。</p>
               </div>
             </details>
           {/if}
@@ -703,7 +623,7 @@
   }
   .cover-tools { display: flex; justify-content: space-between; gap: 4px; padding-top: 6px; }
   .source-block, .media-options { border-top: 1px solid rgb(var(--c-line-strong)); padding-top: 16px; margin-top: 16px; }
-  .source-block > p + p, .source-block label { margin-top: 5px; }
+  .source-block > p + p { margin-top: 5px; }
   summary { width: 100%; cursor: pointer; font-size: 13px; font-weight: 600; list-style: none; }
   summary::-webkit-details-marker { display: none; }
   summary:focus-visible { outline: 2px solid rgb(var(--c-accent)); outline-offset: 3px; }

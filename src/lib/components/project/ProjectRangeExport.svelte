@@ -119,8 +119,7 @@
     }
   }
 
-  // Read the persisted result: a short task can finish before submit returns,
-  // and state-resync/fallback also covers a temporarily disconnected web client.
+  // A short task can finish before submit returns, so also read the persisted result.
   $effect(() => {
     const id = taskId;
     if (id === null) return;
@@ -194,7 +193,7 @@
           type="button"
           class="footer-button export-material"
           disabled={!canQuickCut}
-          title={quickCutBlocked ?? "不重新编码，按时间段精确截取入点到出点，保存为一个素材；字幕、叠加和额外音频留给最终导出"}
+          title={quickCutBlocked ?? "直接截取当前片段并保存为素材，不重新编码，不补帧"}
           data-quick-cut
           onclick={() => submit(true)}
         >
@@ -205,7 +204,7 @@
           type="button"
           class="footer-button"
           disabled={!canExport}
-          title="按当前切片导出设置渲染入点到出点，带字幕、叠加和混音，保存为一个素材"
+          title="按当前切片的编码和补帧设置渲染所选范围，保存为一个素材"
           onclick={() => submit(false)}
         >
           <Download class="h-3.5 w-3.5" />

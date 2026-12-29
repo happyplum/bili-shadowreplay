@@ -98,67 +98,27 @@ class FakeVideo extends EventTarget {
   }
 }
 
-test("replay follows scaled project time, holds without playing and restores the baseline rate", () => {
+test("the main picture catches up to the audio clock and holds the last frame", () => {
   const video = new FakeVideo();
   video.loaded();
   const follower = new VideoFollower(video);
-  follower.play(0, 30, 0.25);
-  assert.equal(video.playbackRate, 0.25);
-  follower.play(0.03, 30, 0.25);
-  assert.equal(video.playbackRate, 0.275);
-  follower.play(0, 30, 0.25);
-  assert.equal(video.playbackRate, 0.25);
-  follower.play(10, 30, 4);
-  assert.equal(video.playbackRate, 4);
-  assert.equal(video.seeks.at(-1), 11.2);
+  follower.play(0.12, 30);
+  assert.equal(video.playbackRate, 1.1);
+  follower.play(0, 30);
+  assert.equal(video.playbackRate, 1);
+  follower.play(10, 30);
+  assert.equal(video.seeks.at(-1), 10.3);
   video.land();
-  follower.play(8, 30, 0);
+  follower.play(20, 8);
   assert.equal(video.paused, true);
   video.land();
-  follower.play(8, 30, 0);
-  assert.equal(video.paused, true);
-  assert.deepEqual(video.seeks, [11.2, 8]);
-  follower.play(8);
+  assert.deepEqual(video.seeks, [10.3, 8]);
+  follower.play(8, 30);
   assert.equal(video.paused, false);
   assert.equal(video.playbackRate, 1);
   follower.dispose();
 });
 
-test("OverlayVideo sync scales the hidden head, seeks a paused frame, and never plays a hold", async () => {
-  const script = await readFile(new URL("../../src/lib/components/project/OverlayVideo.svelte", import.meta.url), "utf8");
-  const timeline = await readFile(new URL("../../src/lib/project-timeline.ts", import.meta.url), "utf8");
-  const functions = (source, names) => {
-    const ast = ts.createSourceFile("test.ts", source, ts.ScriptTarget.Latest, true);
-    return ast.statements.filter((node) => ts.isFunctionDeclaration(node) && names.includes(node.name?.text))
-      .map((node) => node.getText(ast).replace(/^export /, "")).join("\n");
-  };
-  const source = functions(script.match(/<script lang="ts">([\s\S]*?)<\/script>/)[1], ["sync", "target"])
-    + "\n" + functions(timeline, ["overlaySourceAt"]);
-  const video = new FakeVideo();
-  video.loaded();
-  const state = {
-    VideoFollower, video, follower: null, item: { kind: "video", source_start: 2, playback_rate: 0.5 },
-    placed: { start: 1, end: 4, skip: 1 }, time: 2.049, active: true, frameRate: 10, playing: false, waiting: false,
-  };
-  vm.runInContext(ts.transpileModule(source, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText,
-    vm.createContext(state));
-  state.sync();
-  assert.equal(video.currentTime, 3);
-  video.land();
-  state.playing = true;
-  state.sync();
-  assert.equal(video.paused, false);
-  state.item.playback_rate = 0;
-  state.sync();
-  assert.equal(video.paused, true);
-  video.land();
-  state.time = 3.95;
-  state.sync();
-  assert.deepEqual(video.seeks, [3, 2]);
-  state.follower.dispose();
-});
-
-/** The preview's sound, whose time the test sets, and which loads when it says. */
 class FakeClock {
   constructor() {
     this.time = 0;
@@ -675,12 +635,11 @@ test("a preview plays through its out frame, holds it across a cut and replays f
 
 test("a range at the project end loops via the clock; seeking out cancels a waiting restart", async () => {
   const { instance, active, clock, events, started } = await playing();
-  instance.setLength(21);
-  instance.setPreviewRange({ start: 0, last: 20.96, end: 21 }, true);
+  instance.setPreviewRange({ start: 0, last: 19.96, end: 20 }, true);
   clock.loaded();
   await started;
   await flush();
-  tick(clock, active, 21.03);
+  tick(clock, active, 20.03);
   assert.equal(instance.currentTime, 0);
   assert.equal(instance.paused, false);
   assert.equal(clock.running, false);
@@ -688,12 +647,12 @@ test("a range at the project end loops via the clock; seeking out cancels a wait
   await flush();
   assert.deepEqual(clock.started, [0, 0]);
   assert.ok(!events.includes("ended"));
-  tick(clock, active, 21.01);
-  instance.seek(21);
+  tick(clock, active, 20.01);
+  instance.seek(20);
   clock.loaded();
   await flush();
   assert.deepEqual(clock.started, [0, 0]);
-  assert.equal(instance.currentTime, 21);
+  assert.equal(instance.currentTime, 20);
   assert.equal(instance.paused, true);
   instance.dispose();
 });
@@ -750,26 +709,13 @@ for (const loop of [false, true]) {
   });
 }
 
-test("subtitle auditions ignore looping marks; clearing the range lifts the clock limit", async () => {
+test("clearing the preview range lifts the audio clock limit", async () => {
   const { instance, active, clock, started } = await playing();
-  instance.pause();
+  clock.loaded();
+  await started;
   instance.setPreviewRange({ start: 0, last: 1.96, end: 2 }, true);
-  instance.seek(3);
-  active.land();
-  const audition = instance.play(3.5);
   clock.loaded();
-  await Promise.all([started, audition]);
-  assert.equal(clock.end, 3.5);
-  tick(clock, active, 3.51);
-  assert.equal(instance.currentTime, 3.5);
-  assert.equal(instance.paused, true);
-  active.land();
-  const play = instance.play();
-  active.land();
-  runTimers();
-  clock.loaded();
-  await play;
-  assert.equal(instance.currentTime, 0);
+  await flush();
   assert.equal(clock.end, 2);
   instance.setPreviewRange(null, false);
   clock.loaded();
@@ -778,25 +724,4 @@ test("subtitle auditions ignore looping marks; clearing the range lifts the cloc
   tick(clock, active, 4);
   assert.equal(instance.currentTime, 4);
   instance.dispose();
-});
-
-test("past the last clip the clock plays on to the end of what runs on, holding the clip's last frame", async () => {
-  const { instance, standby, clock, events, started } = await playing();
-  instance.setLength(25);
-  assert.equal(instance.duration, 25);
-  clock.loaded();
-  await started;
-  tick(clock, standby, 12);
-  tick(clock, instance.activeElement, 22);
-  assert.equal(instance.currentTime, 22);
-  assert.equal(instance.paused, false);
-  // Seeked there, the clip is shown at its out point, not past it.
-  instance.pause();
-  assert.equal(instance.activeElement.seeks.at(-1), 15);
-  instance.seek(24);
-  assert.equal(instance.currentTime, 24);
-  // Shorter again, it goes back to the new end.
-  instance.setLength(0);
-  assert.equal(instance.currentTime, 20);
-  assert.ok(!events.includes("ended"));
 });

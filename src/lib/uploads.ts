@@ -4,14 +4,11 @@ import {
   default_profile,
   type Profile,
   type ProjectItem,
-  type SubtitleStyle,
   type UploadItem,
   type UploadStatus,
   type UploadTarget,
   type VideoItem,
 } from "./interface";
-import { parseTimeline, projectCues, visibleSubtitles } from "./project-timeline";
-import { buildSubtitleAss, loadSubtitleStyle } from "./subtitle-ass";
 import type { ActiveTask } from "./task-progress";
 
 /** A material or project another page asked to post. */
@@ -59,15 +56,18 @@ export async function draftFromRequest({ source, id }: UploadRequest, getUploads
  * running upload of it is left as it is.
  */
 export async function draftUpload(pick: UploadPick, uploads: UploadItem[]): Promise<UploadItem> {
+  if (pick.source === "project" && pick.item.unavailable_reason) {
+    throw new Error(pick.item.unavailable_reason);
+  }
   if (pick.source !== "file") {
     const draft = findDraft(uploads, pick.source, pick.item.id);
     if (draft) return draft;
   }
   const source = { source: pick.source, sourceId: pick.source === "file" ? 0 : pick.item.id,
     file: pick.source === "file" ? pick.file : "" };
-  const profile = pick.source === "file" ? draftProfile("", fileStem(pick.file))
-    : pick.source === "project" ? draftProfile(pick.item.room_id, pick.item.title, pick.item.profile)
-    : draftProfile(pick.item.room_id, pick.item.title || fileStem(pick.item.file));
+  const profile = pick.source === "file" ? { ...default_profile(), title: fileStem(pick.file) }
+    : pick.source === "project" ? draftProfile(pick.item.title, pick.item.profile)
+    : draftProfile(pick.item.title || fileStem(pick.item.file));
   return invoke<UploadItem>("preview_upload", { source, profile });
 }
 
@@ -86,39 +86,27 @@ export function targetBlocker(target?: UploadTarget) {
   return "";
 }
 
-/** Account-specific destinations belong to one draft, never its room or project. */
+/** Append targets and season selections must stay with their original account and draft. */
 function withoutTarget({ target: _, ...profile }: Profile): Profile {
   return profile;
 }
 
-export function saveRoomTemplate(roomId: string, profile: Profile) {
-  if (roomId) localStorage.setItem("profile-" + roomId, JSON.stringify(withoutTarget(profile)));
+// Reuse the existing template for imported videos, without changing older sources' saved forms.
+const IMPORT_TEMPLATE = "profile-bsr:import";
+
+export function saveUploadTemplate(profile: Profile) {
+  localStorage.setItem(IMPORT_TEMPLATE, JSON.stringify(withoutTarget(profile)));
 }
 
-/**
- * The form of a new upload of `title`: the form saved with its project, or a
- * copy of the room's last one.
- */
-export function draftProfile(roomId: string, title: string, saved = ""): Profile {
+/** A saved project form takes precedence over the last template for imported videos. */
+export function draftProfile(title: string, saved = ""): Profile {
   if (saved) {
     const profile = withoutTarget(parseProfile(saved));
     return { ...profile, title: profile.title || title };
   }
-  const template = roomId ? localStorage.getItem("profile-" + roomId) : null;
+  const template = localStorage.getItem(IMPORT_TEMPLATE);
   const profile = template?.includes("videos") ? parseProfile(template) : default_profile();
   return { ...withoutTarget(profile), title, videos: [] };
-}
-
-/**
- * The subtitles of a project as its editor renders them at the project's frame
- * rate `fps`, or null without any.
- */
-export function projectSubtitleAss(project: ProjectItem, fps: number): string | null {
-  const timeline = parseTimeline(project.timeline);
-  if (visibleSubtitles(timeline).length === 0) return null;
-  const style =
-    (timeline.subtitle_style as SubtitleStyle | null) ?? loadSubtitleStyle(project.room_id);
-  return buildSubtitleAss(projectCues(timeline, fps), style);
 }
 
 export function uploadTitle(upload: UploadItem) {
@@ -127,7 +115,7 @@ export function uploadTitle(upload: UploadItem) {
 
 /** Drafts and failed attempts can be edited and reused for another attempt. */
 export function isUploadEditable(upload: UploadItem) {
-  return upload.status === "draft" || upload.status === "failed";
+  return upload.source_state !== "unsupported" && (upload.status === "draft" || upload.status === "failed");
 }
 
 export function isUploadActive(upload: UploadItem) {
@@ -170,28 +158,22 @@ export const sourceLabels: Record<UploadItem["source"], string> = {
 
 /** How the video to upload is found, for the source's current state. */
 export function sourceDescription(
-  upload: Pick<UploadItem, "source" | "source_state" | "danmu" | "danmu_embedded">,
+  upload: Pick<UploadItem, "source" | "source_state" | "unavailable_reason">,
 ) {
+  if (upload.source_state === "unsupported") {
+    return upload.unavailable_reason || "旧稿件使用了当前版本不支持的功能，仅可查看。";
+  }
   if (upload.source_state === "missing") {
     return upload.source === "file" ? "视频文件已不存在，无法投稿。" : "来源已被删除，无法投稿。";
   }
   switch (upload.source) {
     case "material":
-      return upload.source_state === "render"
-        ? "投稿时为素材压制弹幕后生成视频。"
-        : upload.danmu_embedded
-          ? "直接使用素材的视频文件投稿，弹幕已压制在画面中。"
-          : "直接使用素材的视频文件投稿。";
+      return "直接使用素材的视频文件投稿。";
     case "file":
       return "直接使用选定的视频文件投稿。";
     default:
-      if (upload.danmu_embedded) {
-        return upload.source_state === "render"
-          ? "投稿时按切片的时间轴生成视频，素材画面中已压制弹幕。"
-          : "切片只包含一个完整素材，直接使用素材文件投稿，弹幕已压制在画面中。";
-      }
       return upload.source_state === "render"
-        ? `投稿时按切片的时间轴生成视频，${upload.danmu ? "压制弹幕" : "不压制弹幕"}。`
+        ? "投稿时按切片的时间轴和导出设置生成视频。"
         : "切片只包含一个完整素材，直接使用素材文件投稿。";
   }
 }

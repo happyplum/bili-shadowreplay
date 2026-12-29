@@ -25,7 +25,7 @@ function fixture(overrides = {}) {
   const context = vm.createContext({
     video, duration: 60, currentTime: 12, canSeek: true,
     mediaError: "", actionError: "", fullscreen: false, fullscreenBusy: false,
-    canFullscreen: true, TAURI_ENV: false, DOMException,
+    DOMException,
     disposed: false, ownsNativeFullscreen: false,
     ...overrides,
   });
@@ -139,23 +139,14 @@ test("shortcuts stay within the player and preserve native input and button acti
   assert.equal(ctx.video.muted, true);
 });
 
-test("web fullscreen targets the whole player and reports failures without sticking busy", async () => {
-  let entered = false;
-  let exited = false;
-  const container = { requestFullscreen: async () => { entered = true; } };
-  const document = { fullscreenElement: null, exitFullscreen: async () => { exited = true; } };
-  const ctx = fixture({ container, document });
-  await ctx.toggleFullscreen();
-  assert.equal(entered, true);
-  document.fullscreenElement = container;
-  ctx.syncFullscreen();
-  assert.equal(ctx.fullscreen, true);
-  await ctx.toggleFullscreen();
-  assert.equal(exited, true);
-  document.fullscreenElement = null;
-  ctx.syncFullscreen();
-  assert.equal(ctx.fullscreen, false);
-  container.requestFullscreen = async () => { throw new Error("denied"); };
+test("native fullscreen reports failures without sticking busy", async () => {
+  const ctx = fixture({
+    container: {},
+    getCurrentWindow: () => ({
+      isFullscreen: async () => false,
+      setFullscreen: async () => { throw new Error("denied"); },
+    }),
+  });
   await ctx.toggleFullscreen();
   assert.match(ctx.actionError, /无法切换全屏/);
   assert.equal(ctx.fullscreenBusy, false);
@@ -167,7 +158,7 @@ test("desktop fullscreen uses the native window and Escape exits even outside th
     isFullscreen: async () => nativeFullscreen,
     setFullscreen: async (value) => { nativeFullscreen = value; },
   };
-  const ctx = fixture({ TAURI_ENV: true, container: {}, getCurrentWindow: () => window });
+  const ctx = fixture({ container: {}, getCurrentWindow: () => window });
   await ctx.toggleFullscreen();
   assert.equal(nativeFullscreen, true);
   assert.equal(ctx.fullscreen, true);
@@ -185,7 +176,7 @@ test("native cleanup exits only fullscreen entered by these controls, including 
     isFullscreen: async () => nativeFullscreen,
     setFullscreen: async (value) => { nativeFullscreen = value; },
   };
-  const ctx = fixture({ TAURI_ENV: true, container: {}, getCurrentWindow: () => window });
+  const ctx = fixture({ container: {}, getCurrentWindow: () => window });
   await ctx.restoreNativeFullscreen();
   assert.equal(nativeFullscreen, true, "pre-existing fullscreen is preserved");
   nativeFullscreen = false;

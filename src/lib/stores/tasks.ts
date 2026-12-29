@@ -8,8 +8,6 @@ import { mergeActiveTasks, type ActiveTask } from "../task-progress";
 
 /** Tasks started here that the backend has not listed yet. */
 const announced = writable<TaskRow[]>([]);
-/** Tasks cancelled from the task center, so whoever started them can stay silent. */
-const cancelled = new Set<string>();
 /** Settled announcements, keyed to the number of snapshots started before settling. */
 const settled = new Map<string, number>();
 let snapshotsStarted = 0;
@@ -54,7 +52,7 @@ export const activeTasks = readable<ActiveTask[]>([], (set) => {
           if (signal.aborted) return;
           updates.set(id, event.payload);
           publish();
-        }, undefined, signal),
+        }, signal),
         feed.signal,
         (error) => console.error(`订阅任务 ${id} 进度失败:`, error),
       );
@@ -109,7 +107,6 @@ export function announceTask(task: Pick<TaskRow, "id" | "task_type" | "metadata"
  * is still queued keeps showing until the backend lists it.
  */
 export function settleTask(id: string) {
-  cancelled.delete(id);
   if (!snapshot) {
     announced.update((tasks) => tasks.filter((task) => task.id !== id));
     return;
@@ -118,18 +115,8 @@ export function settleTask(id: string) {
   void snapshot();
 }
 
-export function wasCancelled(id: string) {
-  return cancelled.has(id);
-}
-
 export async function cancelTask(id: string) {
-  cancelled.add(id);
-  try {
-    await invoke("cancel", { eventId: id });
-  } catch (error) {
-    cancelled.delete(id);
-    throw error;
-  }
+  await invoke("cancel", { eventId: id });
 }
 
 export function openTaskCenter(highlight: string | null = null) {

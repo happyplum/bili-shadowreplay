@@ -10,7 +10,7 @@ use std::collections::HashSet;
 pub(crate) const CACHE_VERSION: &str = "main-motion60-v1";
 
 pub(super) fn eligible(clip: &RenderClip) -> bool {
-    !clip.is_blank() && clip.fps > 0.0 && clip.fps < MAX_FPS
+    clip.fps > 0.0 && clip.fps < MAX_FPS
 }
 
 /// Keep the original plan's clip skips, blank lengths and PCM counts. Project

@@ -11,7 +11,7 @@ use crate::database::Database;
 /// Times are seconds of media, which is what ffmpeg reports, not wall-clock time.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct StageProgress {
-    /// User-facing stage name, e.g. "压制弹幕".
+    /// User-facing stage name, e.g. "导出视频".
     pub stage: String,
     /// Media seconds processed so far.
     pub processed: f64,
@@ -55,7 +55,6 @@ pub struct ProgressReporter {
     events: EventBus,
     pub event_id: String,
     db: Arc<Database>,
-    stage: Option<String>,
 }
 
 // async_trait generates #[must_use] on methods returning an already must-use Future.
@@ -70,14 +69,6 @@ pub trait ProgressReporterTrait: Send + Sync + Clone {
     }
 
     async fn finish(&self, success: bool, message: &str);
-
-    /// Return a reporter that attributes measurable progress to `stage`.
-    ///
-    /// Pipelines use this to name steps in user terms ("提取片段 2/3") rather
-    /// than after whichever ffmpeg job runs inside them ("裁剪").
-    fn stage(&self, _stage: &str) -> Self {
-        self.clone()
-    }
 }
 
 impl ProgressReporter {
@@ -86,12 +77,12 @@ impl ProgressReporter {
             db,
             events: events.clone(),
             event_id: event_id.to_string(),
-            stage: None,
         })
     }
 
     /// Only a worker that won the terminal transition may announce its result.
     /// Reporters without a task row still use `ProgressReporterTrait::finish`.
+    #[cfg(test)]
     pub(crate) async fn finish_task<T>(
         &self,
         action: &str,
@@ -149,10 +140,7 @@ impl ProgressReporterTrait for ProgressReporter {
         self.publish(content.to_string(), None).await;
     }
 
-    async fn progress(&self, mut progress: StageProgress) {
-        if let Some(stage) = &self.stage {
-            progress.stage.clone_from(stage);
-        }
+    async fn progress(&self, progress: StageProgress) {
         self.publish(progress.message(), Some(progress)).await;
     }
 
@@ -163,13 +151,6 @@ impl ProgressReporterTrait for ProgressReporter {
             message: message.to_string(),
         });
     }
-
-    fn stage(&self, stage: &str) -> Self {
-        Self {
-            stage: Some(stage.to_string()),
-            ..self.clone()
-        }
-    }
 }
 
 #[cfg(test)]
@@ -178,7 +159,7 @@ mod tests {
 
     fn progress(processed: f64, total: Option<f64>) -> StageProgress {
         StageProgress {
-            stage: "压制弹幕".into(),
+            stage: "导出视频".into(),
             processed,
             total,
             speed: None,
@@ -187,15 +168,15 @@ mod tests {
 
     #[test]
     fn message_shows_percent_when_total_is_known() {
-        assert_eq!(progress(12.0, Some(30.0)).message(), "压制弹幕 40%");
+        assert_eq!(progress(12.0, Some(30.0)).message(), "导出视频 40%");
         // Never claim completion before ffmpeg actually finishes.
-        assert_eq!(progress(29.9, Some(30.0)).message(), "压制弹幕 99%");
+        assert_eq!(progress(29.9, Some(30.0)).message(), "导出视频 99%");
         assert_eq!(progress(31.0, Some(30.0)).percent(), Some(100));
     }
 
     #[test]
     fn message_falls_back_to_processed_time() {
-        assert_eq!(progress(75.4, None).message(), "压制弹幕 01:15");
-        assert_eq!(progress(3725.0, Some(0.0)).message(), "压制弹幕 1:02:05");
+        assert_eq!(progress(75.4, None).message(), "导出视频 01:15");
+        assert_eq!(progress(3725.0, Some(0.0)).message(), "导出视频 1:02:05");
     }
 }

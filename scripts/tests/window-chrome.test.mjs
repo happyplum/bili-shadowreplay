@@ -6,22 +6,10 @@ const settle = () => new Promise(resolve => setImmediate(resolve));
 
 async function fixture(nativeWindow) {
   return loadLibModule("window-chrome", ["svelte/store"], {
-    "@tauri-apps/api/window": { getCurrentWindow: () => nativeWindow ?? assert.fail("native call on web") },
+    "@tauri-apps/api/window": { getCurrentWindow: () => nativeWindow },
     "@tauri-apps/plugin-os": { platform: () => "macos" },
-    "./invoker": { TAURI_ENV: Boolean(nativeWindow) },
   });
 }
-
-test("web previews never read native window state", async () => {
-  const { watchWindowResize, windowState } = await fixture();
-  const stop = watchWindowResize(assert.fail, assert.fail);
-  const unsubscribe = windowState.subscribe(state => {
-    assert.equal(state.fullscreen, false);
-    assert.equal(state.maximized, false);
-  });
-  stop();
-  unsubscribe();
-});
 
 test("a late resize registration is cleaned up once and cannot refresh a closed preview", async () => {
   const registration = Promise.withResolvers();

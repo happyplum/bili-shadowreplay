@@ -1,5 +1,5 @@
-//! Routes shared by the desktop static server and the web API. Both keep
-//! running when Settings publishes a new material directory.
+//! The desktop preview resolves each request against the current material
+//! directory so a directory switch does not require restarting the server.
 use std::{path::Path, sync::Arc};
 
 use axum::{
@@ -15,10 +15,7 @@ use tower_http::services::ServeDir;
 
 use crate::{config::Config, preview_audio, temp_storage::TempStorage};
 
-pub(crate) fn router<S: Clone + Send + Sync + 'static>(
-    config: Arc<RwLock<Config>>,
-    temp_storage: TempStorage,
-) -> Router<S> {
+pub(crate) fn router(config: Arc<RwLock<Config>>, temp_storage: TempStorage) -> Router {
     let audio_config = config.clone();
     Router::new()
         .route(

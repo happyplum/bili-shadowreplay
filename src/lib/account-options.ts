@@ -3,7 +3,7 @@ import { invoke } from "./invoker";
 
 export type AccountOption = Pick<AccountItem, "uid" | "name">;
 
-/** Keep full account rows out of upload and danmaku selector state. */
+/** Keep full account rows out of the upload account selector. */
 export async function loadBilibiliAccountOptions(): Promise<AccountOption[]> {
   const { accounts } = await invoke<AccountInfo>("get_accounts");
   return accounts

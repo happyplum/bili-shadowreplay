@@ -63,8 +63,6 @@ interface Placement {
 
 import cardIcons from "../../src-tauri/crates/native-overlay/src/card-icons.json";
 import cardDesigns from "../../src-tauri/crates/native-overlay/src/card-designs.json";
-import type { MotionPreset, MotionSpec } from "./components/project/motion";
-import { validGroup } from "./components/project/motion-group";
 export { cardIcons };
 export function isCardDesign(value: unknown): value is NonNullable<TextCard["design"]> {
   return typeof value === "string" && value !== "legacy" && Object.prototype.hasOwnProperty.call(cardDesigns, value);
@@ -121,44 +119,6 @@ export interface StickerElement extends Placement {
   flip: boolean;
   /** Local project primitives keep the same bounds and transforms as images. */
   shape?: { fill: string; radius?: number };
-  motion?: MotionSpec;
-}
-
-export const MOTIONS = [
-  { preset: "orbit", label: "轨道", aspect: 1 },
-  { preset: "flight", label: "飞行", aspect: 1 },
-  { preset: "prism", label: "棱镜", aspect: 1 },
-  { preset: "counter", label: "计数器", aspect: 4 },
-  { preset: "group", label: "组件组", aspect: 1 },
-] as const satisfies readonly { preset: MotionPreset; label: string; aspect: number }[];
-
-/** Reserve malformed motion references too: they must never enter the image loader. */
-export function isMotionSticker(sticker: StickerElement): boolean {
-  return sticker.motion !== undefined || sticker.src?.startsWith("motion:");
-}
-
-export function motionPreset(sticker: StickerElement) {
-  return MOTIONS.find(({ preset }) => sticker.src === `motion:${preset}`);
-}
-
-export function validMotion(sticker: StickerElement): boolean {
-  const preset = motionPreset(sticker);
-  const { motion } = sticker;
-  const inRange = (n: number, min: number, max: number) => Number.isFinite(n) && n >= min && n <= max;
-  if (!preset || !motion || sticker.shape || sticker.flip !== false || sticker.aspect !== preset.aspect
-    || !inRange(sticker.size, 64, 1600) || !["orbit", "paper", "signal"].includes(motion.theme)
-    || (motion.panel !== undefined && !["soft", "solid"].includes(motion.panel))
-    || !inRange(motion.seconds, 0.1, 60) || !inRange(motion.delay, -86400, 60)) return false;
-  const counter = preset.preset === "counter";
-  const group = preset.preset === "group";
-  if (!Object.keys(motion).every(key => ["theme", "panel", "seconds", "delay"].includes(key)
-    || (group && key === "group")
-    || (counter && ["from", "to", "decimals", "suffix"].includes(key)))) return false;
-  if (group) return validGroup(motion.group);
-  const { from = 0, to, decimals = 0, suffix = "" } = motion;
-  return !counter || (inRange(from, -99999, 99999) && inRange(to, -99999, 99999)
-    && Number.isInteger(decimals) && inRange(decimals, 0, 2)
-    && typeof suffix === "string" && !/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/.test(suffix) && [...suffix].length <= 4);
 }
 
 export const SHAPES = [
@@ -429,7 +389,7 @@ export function scaledSize(origin: CoverElement, ratio: number): Partial<TextEle
   }
   return origin.kind === "text"
     ? { fontSize: clamp(Math.round(origin.fontSize * ratio), 12, origin.card ? 240 : 800) }
-    : { size: clamp(Math.round(origin.size * ratio), isMotionSticker(origin) ? 64 : 24, 1600) };
+    : { size: clamp(Math.round(origin.size * ratio), 24, 1600) };
 }
 
 export type ElementChanges = Partial<TextElement> | Partial<StickerElement>;

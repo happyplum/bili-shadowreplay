@@ -1187,7 +1187,7 @@
                       otherImagesButton.focus();
                       otherImagesOpen = false;
                       pickingScreenshot = true;
-                    }}><Camera size={14} /> 选择截图素材</button>
+                    }}><Camera size={14} /> 选择历史截图</button>
                   </div>
                 </div>
               {/if}

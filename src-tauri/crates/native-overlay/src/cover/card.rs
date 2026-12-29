@@ -1,5 +1,4 @@
-//! One picture (and hence one transform and clock) for a title, an optional
-//! detail and a vector mark. Mirror layoutCard in cover-elements.ts.
+//! Keep title, detail and icon layout in sync with the cover editor.
 use super::*;
 use std::sync::LazyLock;
 
@@ -78,7 +77,7 @@ impl Card {
         canvas: &Canvas,
         text: &Text,
         fonts: &FontCollection,
-    ) -> Result<Bounds> {
+    ) -> Result<Size> {
         if self.detail.chars().count() > 14
             || self.detail.contains(['\n', '\r', '\u{2028}', '\u{2029}'])
         {
@@ -205,28 +204,21 @@ impl Card {
             canvas.draw_path(&path, &pen);
             canvas.restore();
         }
-        let mut missing_glyphs = false;
+
         let x = gutter + metrics.pad_x * em;
         let mut y = top;
-        for mut row in rows {
-            missing_glyphs |= row.unresolved_glyphs().is_some_and(|count| count > 0);
+        for row in rows {
             row.paint(canvas, (x, y + (line_height - row.height()) / 2.));
             y += line_height;
         }
-        if let Some(mut detail) = detail {
-            missing_glyphs |= detail.unresolved_glyphs().is_some_and(|count| count > 0);
+        if let Some(detail) = detail {
             if punch {
                 y += top;
             }
             detail.paint(canvas, (x, y + (detail_height - detail.height()) / 2.));
         }
         canvas.restore();
-        Ok(Bounds {
-            width,
-            height,
-            margin: em * 0.08,
-            missing_glyphs,
-        })
+        Ok(Size::new(width, height))
     }
 }
 
@@ -281,8 +273,8 @@ mod tests {
         });
         let size = |value: &serde_json::Value| {
             let e: Element = serde_json::from_value(value.clone()).unwrap();
-            let pic = e.render_overlay(|_| unreachable!()).unwrap();
-            (400. - pic.x, 300. - pic.y)
+            let (_, bounds) = draw_element(&e).unwrap();
+            (bounds.width / 2., bounds.height / 2.)
         };
         let bare = size(&value);
         value["card"]["detail"] = serde_json::json!("Second attempt");

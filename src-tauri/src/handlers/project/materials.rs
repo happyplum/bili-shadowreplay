@@ -2,7 +2,6 @@ use super::*;
 use crate::ffmpeg::{self, project::render_project_range_with_resources};
 use crate::progress::progress_reporter::StageProgress;
 use ffmpeg_utils::MediaResourceLease;
-use recorder::platforms::PlatformType;
 
 const TASK_TYPE: &str = "export_project_materials";
 const MAX_RANGES: usize = 50;
@@ -13,12 +12,9 @@ pub(super) async fn queue(
     id: i64,
     mut timeline: Timeline,
     ranges: Vec<ProjectExportRange>,
-    subtitle_ass: Option<String>,
-    overlays: Option<Vec<OverlayImage>>,
 ) -> Result<TaskRow, String> {
     let project = state.db.get_project(id).await?;
     let current = Timeline::parse(&project.timeline)?;
-    timeline.danmu = current.danmu;
     timeline.render_settings = current.render_settings;
     validate_ranges(&ranges, timeline.duration())?;
     let output = output_dir(state).await;
@@ -36,28 +32,9 @@ pub(super) async fn queue(
         }
         materials.insert(material.id, material);
     }
-    let audio = audio_by_id(state, &timeline.audio_ids()).await;
-    validate_timeline(&timeline, &materials, &audio)?;
+    validate_timeline(&timeline, &materials)?;
     let count = ranges.len();
-    let mut job = prepare_export_job(
-        state,
-        &output,
-        ExportSource {
-            task_type: TASK_TYPE,
-            title: project.title.clone(),
-            metadata: json!({ "project_id": id, "title": project.title, "range_count": count }),
-            timeline,
-            materials: &materials,
-            audio: &audio,
-            subtitle_ass,
-            overlay_images: overlays.unwrap_or_default(),
-            danmu_options: danmu_options(state).await,
-            origin: ExportOrigin::Project(id),
-        },
-    )
-    .await?;
-    // Partial renders use a private workspace and leave the full export cache intact.
-    job.segment_cache = None;
+    let job = ExportJob::new(&output, timeline, &materials, None);
     let (total_seconds, max_seconds) = ranges.iter().fold((0u64, 0u64), |(total, max), range| {
         let seconds = (range.end - range.start).ceil() as u64;
         (total.saturating_add(seconds), max.max(seconds))
@@ -68,8 +45,7 @@ pub(super) async fn queue(
     let bytes = total_seconds
         .saturating_mul(EXPORT_BYTES_PER_SECOND + extra_per_second)
         .saturating_add(max_seconds.saturating_mul(SEGMENT_BYTES_PER_SECOND + extra_per_second));
-    // Bound the arithmetic in the shared free-space check even for unusual
-    // user-supplied timelines (e.g. a mostly empty tail extending by millennia).
+    // Keep the free-space estimates bounded even for extreme ranges.
     if bytes >= u64::MAX / 4 {
         return Err("导出范围需要的存储空间过大".to_string());
     }
@@ -77,9 +53,9 @@ pub(super) async fn queue(
 
     let task = TaskRow::pending(
         &event_id,
-        job.task_type,
+        TASK_TYPE,
         &format!("等待导出 {count} 个范围"),
-        job.metadata.to_string(),
+        json!({ "project_id": id, "title": project.title, "range_count": count }).to_string(),
     );
     enqueue(state, task, output, move |reporter, output| async move {
         render_batch(&reporter, job, project, probes, &output, ranges).await
@@ -136,20 +112,18 @@ fn validate_ranges(ranges: &[ProjectExportRange], duration: f64) -> Result<(), S
 
 async fn render_batch(
     reporter: &ProgressReporter,
-    mut job: ExportJob,
+    job: ExportJob,
     project: ProjectRow,
-    probes: MaterialProbes,
+    mut probes: MaterialProbes,
     output: &Path,
     ranges: Vec<ProjectExportRange>,
 ) -> Result<MaterialBatch, String> {
     let count = ranges.len();
     reporter.update(&format!("准备导出 {count} 个范围")).await;
-    let mut prepared = PreparedRender::prepare(&mut job, probes).await?;
     tokio::fs::create_dir_all(output)
         .await
         .map_err(|error| format!("创建素材目录失败: {error}"))?;
     let mut batch = MaterialBatch::new(output, count)?;
-    let (room_id, platform) = source_identity(&project);
     for (index, range) in ranges.into_iter().enumerate() {
         let index = index + 1;
         let stage = BatchProgress {
@@ -159,14 +133,12 @@ async fn render_batch(
         stage.update("渲染中").await;
         let name = format!("project-material-{}-{index:02}.mp4", batch.uuid);
         let path = batch.staging.join(&name);
-        let mut resources = prepared.resources.clone();
-        resources.push(batch.lease.clone());
+        let resources = vec![batch.lease.clone()];
         let indexed_error = |error| format!("第 {index}/{count} 个导出范围: {error}");
-        let render = prepared
-            .project_render(&job, &path)
+        let render = job
+            .project_render(&path, &mut probes, false)
             .await
             .map_err(indexed_error)?;
-        let danmu_embedded = render.danmus.iter().any(DanmuEntry::is_danmu);
         render_project_range_with_resources(&stage, render, range, resources)
             .await
             .map_err(indexed_error)?;
@@ -180,8 +152,8 @@ async fn render_batch(
         let cover = format!("project-material-{}-{index:02}.jpg", batch.uuid);
         batch.videos.push(VideoRow {
             id: 0,
-            room_id: room_id.clone(),
-            platform: platform.clone(),
+            room_id: String::new(),
+            platform: String::new(),
             cover,
             file: name,
             note: String::new(),
@@ -197,20 +169,11 @@ async fn render_batch(
             live_id: String::new(),
             source: String::new(),
             duration,
-            danmu_embedded,
+            danmu_embedded: false,
         });
     }
     reporter.update(&format!("正在发布 {count} 个素材")).await;
     Ok(batch)
-}
-
-pub(super) fn source_identity(project: &ProjectRow) -> (String, String) {
-    let room = project.room_id.trim();
-    let platform = project.platform.trim().parse::<PlatformType>();
-    match platform {
-        Ok(platform) if !room.is_empty() => (room.to_string(), platform.as_str().to_string()),
-        _ => (String::new(), String::new()),
-    }
 }
 
 pub(super) async fn inspect_output(
@@ -309,9 +272,7 @@ async fn finalize(
             match publish_batch(task_type, &state.db, &reporter.event_id, &message, batch).await {
                 Ok(Some(videos)) => {
                     reporter.finish(true, &message).await;
-                    if let Err(error) =
-                        notify_materials_created(&state, &videos[0].room_id, &videos).await
-                    {
+                    if let Err(error) = notify_materials_created(&state, &videos).await {
                         log::warn!("发送素材导出通知失败: {error}");
                     }
                     return Ok(());

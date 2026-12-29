@@ -1,5 +1,5 @@
 //! Commands for the cover editor's own stickers: images the user imports,
-//! kept in the output directory so every client of this server shares them.
+//! kept in the output directory for reuse across drafts.
 
 use std::path::{Path, PathBuf};
 
@@ -11,7 +11,7 @@ use crate::image_signature::has_png_signature;
 use crate::state::State;
 use crate::state_type;
 
-#[cfg(feature = "gui")]
+#[cfg(not(test))]
 use tauri::State as TauriState;
 
 /// Directory of the stickers, relative to the output directory.
@@ -105,13 +105,13 @@ async fn remove_sticker(dir: &Path, id: &str) -> Result<(), String> {
 }
 
 /// The imported stickers, oldest first.
-#[cfg_attr(feature = "gui", tauri::command)]
+#[cfg_attr(not(test), tauri::command)]
 pub async fn get_cover_stickers(state: state_type!()) -> Result<Vec<CoverSticker>, String> {
     list_stickers(&sticker_dir(&state).await).await
 }
 
 /// Import the base64 PNG data URL `image` as a sticker.
-#[cfg_attr(feature = "gui", tauri::command)]
+#[cfg_attr(not(test), tauri::command)]
 pub async fn add_cover_sticker(
     state: state_type!(),
     image: String,
@@ -122,7 +122,7 @@ pub async fn add_cover_sticker(
 }
 
 /// Remove an imported sticker; covers already made with it keep it.
-#[cfg_attr(feature = "gui", tauri::command)]
+#[cfg_attr(not(test), tauri::command)]
 pub async fn delete_cover_sticker(state: state_type!(), id: String) -> Result<(), String> {
     let _operation = crate::material::output_operation().await;
     remove_sticker(&sticker_dir(&state).await, &id).await

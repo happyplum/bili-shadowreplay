@@ -1,8 +1,7 @@
 <script lang="ts">
-  import { Maximize, MessageCircle, Minimize, Pause, Play, RotateCcw, Volume2, VolumeX } from "lucide-svelte";
+  import { Maximize, Minimize, Pause, Play, RotateCcw, Volume2, VolumeX } from "lucide-svelte";
   import { getCurrentWindow } from "@tauri-apps/api/window";
   import { onMount } from "svelte";
-  import { TAURI_ENV } from "../invoker";
   import { watchWindowResize } from "../window-chrome";
   import { PLAYBACK_RATES } from "../playback-rates";
   import { formatTimecode } from "../time-format";
@@ -11,11 +10,9 @@
     video: HTMLVideoElement | undefined;
     container: HTMLElement | undefined;
     fullscreen?: boolean;
-    showDanmu?: boolean;
-    hasDanmu: boolean;
   }
 
-  let { video, container, fullscreen = $bindable(false), showDanmu = $bindable(true), hasDanmu }: Props = $props();
+  let { video, container, fullscreen = $bindable(false) }: Props = $props();
   let paused = $state(true);
   let ended = $state(false);
   let currentTime = $state(0);
@@ -27,7 +24,6 @@
   let mediaError = $state("");
   let actionError = $state("");
   let fullscreenBusy = $state(false);
-  let canFullscreen = $state(TAURI_ENV);
   let disposed = false;
   let ownsNativeFullscreen = false;
   let isMuted = $derived(muted || volume === 0);
@@ -38,7 +34,7 @@
     return formatTimecode(Number.isFinite(seconds) ? Math.floor(seconds) : 0, 0);
   }
 
-  // Media events are the source of truth, including seeks from the danmaku list.
+  // Media events also cover seeks and changes made outside these controls.
   $effect(() => {
     const media = video;
     if (!media) return;
@@ -121,10 +117,6 @@
     }
   }
 
-  function syncFullscreen() {
-    if (!TAURI_ENV) fullscreen = document.fullscreenElement === container;
-  }
-
   async function restoreNativeFullscreen() {
     if (!ownsNativeFullscreen) return;
     ownsNativeFullscreen = false;
@@ -136,23 +128,17 @@
   }
 
   export async function toggleFullscreen() {
-    if (!container || !canFullscreen || fullscreenBusy) return;
+    if (!container || fullscreenBusy) return;
     fullscreenBusy = true;
     actionError = "";
     try {
-      if (TAURI_ENV) {
-        const window = getCurrentWindow();
-        const wasFullscreen = await window.isFullscreen();
-        if (disposed) return;
-        await window.setFullscreen(!wasFullscreen);
-        ownsNativeFullscreen = !wasFullscreen;
-        if (disposed) await restoreNativeFullscreen();
-        else await syncNativeFullscreen();
-      } else if (document.fullscreenElement === container) {
-        await document.exitFullscreen();
-      } else {
-        await container.requestFullscreen();
-      }
+      const window = getCurrentWindow();
+      const wasFullscreen = await window.isFullscreen();
+      if (disposed) return;
+      await window.setFullscreen(!wasFullscreen);
+      ownsNativeFullscreen = !wasFullscreen;
+      if (disposed) await restoreNativeFullscreen();
+      else await syncNativeFullscreen();
     } catch {
       actionError = "无法切换全屏，请重试。";
     } finally {
@@ -161,8 +147,6 @@
   }
 
   onMount(() => {
-    canFullscreen = TAURI_ENV || document.fullscreenEnabled;
-    if (!TAURI_ENV) return;
     const stop = watchWindowResize(syncNativeFullscreen, () => {
       actionError = "无法监听全屏状态变化。";
     });
@@ -185,7 +169,7 @@
 
   function onKeydown(event: KeyboardEvent) {
     if (event.defaultPrevented || event.isComposing || event.altKey || event.ctrlKey || event.metaKey || event.repeat) return;
-    if (event.key === "Escape" && TAURI_ENV && fullscreen) {
+    if (event.key === "Escape" && fullscreen) {
       event.preventDefault();
       void toggleFullscreen();
       return;
@@ -205,7 +189,6 @@
   }
 </script>
 
-<svelte:document onfullscreenchange={syncFullscreen} />
 <svelte:window onkeydown={onKeydown} />
 
 <div class="playback-controls">
@@ -250,18 +233,10 @@
         onchange={(event) => { if (video) video.playbackRate = Number(event.currentTarget.value); }}>
         {#each PLAYBACK_RATES as rate}<option value={rate}>{rate}×</option>{/each}
       </select>
-      <button class="control-button" class:enabled={hasDanmu && showDanmu} type="button"
-        aria-label="画面弹幕" aria-pressed={hasDanmu && showDanmu}
-        title={hasDanmu ? (showDanmu ? "隐藏画面弹幕" : "显示画面弹幕") : "此素材没有弹幕"}
-        disabled={!hasDanmu} onclick={() => (showDanmu = !showDanmu)}>
-        <MessageCircle size={17} />
+      <button class="control-button" type="button" aria-label={fullscreen ? "退出全屏" : "全屏"}
+        title={`${fullscreen ? "退出全屏" : "全屏"} (F)`} disabled={fullscreenBusy} onclick={toggleFullscreen}>
+        {#if fullscreen}<Minimize size={17} />{:else}<Maximize size={17} />{/if}
       </button>
-      {#if canFullscreen}
-        <button class="control-button" type="button" aria-label={fullscreen ? "退出全屏" : "全屏"}
-          title={`${fullscreen ? "退出全屏" : "全屏"} (F)`} disabled={fullscreenBusy} onclick={toggleFullscreen}>
-          {#if fullscreen}<Minimize size={17} />{:else}<Maximize size={17} />{/if}
-        </button>
-      {/if}
     </div>
   </div>
 </div>
@@ -298,7 +273,6 @@
   .control-button:disabled, input:disabled { opacity: 0.4; cursor: not-allowed; }
   .play-button { background: #0a84ff; color: white; }
   .play-button:hover:not(:disabled) { background: #0076eb; color: white; }
-  .enabled { color: #65c2ff; background: #153b5c; border-color: #0a84ff70; }
   .time-display { margin-left: 4px; font-size: 11px; font-variant-numeric: tabular-nums; white-space: nowrap; }
   .time-display span, .loading-status { color: #8c98aa; }
   .loading-status { font-size: 11px; }

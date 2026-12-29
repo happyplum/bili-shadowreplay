@@ -1,15 +1,15 @@
 //! Vulkan export targets borrowed from a media frame pool.
 //!
-//! The scene compositor and its cached sprites draw into GPU surfaces. This
+//! A probe may draw a test pattern into GPU surfaces. This
 //! module has no pixel-readback API: it returns Vulkan image state to the
 //! caller, which owns the image, synchronization and encoding frame lease.
 
-use crate::{renderer::Renderer, RenderInput, RenderStats};
+use crate::{renderer::Renderer, ProbeImage, RenderStats};
 use skia_safe::{
     gpu::{self, vk},
     Color, ColorType,
 };
-use std::{ffi::c_void, ffi::CStr, path::PathBuf, time::Duration};
+use std::{ffi::c_void, ffi::CStr, time::Duration};
 
 /// Raw handles borrowed from one externally owned Vulkan device. Queue zero
 /// of `queue_family` must support graphics; all handles must name that device.
@@ -79,7 +79,7 @@ pub struct VulkanRenderer {
 }
 
 impl VulkanRenderer {
-    /// Create a scene using the same layout, font and emoji logic as [`Renderer`].
+    /// Set up the borrowed target and an optional hardware probe pattern.
     ///
     /// # Safety
     /// The device/instance/physical-device and graphics queue handles must be
@@ -89,8 +89,7 @@ impl VulkanRenderer {
     pub unsafe fn new(
         width: u32,
         height: u32,
-        input: RenderInput,
-        font_paths: Vec<PathBuf>,
+        probe: Option<ProbeImage>,
         device: &NativeVulkanDevice,
         get_proc: impl Fn(VulkanProcAddress<'_>) -> *const c_void,
     ) -> Result<Self, String> {
@@ -98,7 +97,7 @@ impl VulkanRenderer {
         validate_extension_procs(device.instance, &get_proc)?;
         // Parse/validate scenes before touching an external device, retaining
         // only a four-byte CPU placeholder between borrowed target surfaces.
-        let renderer = Renderer::new_gpu_scene(width, height, input, font_paths)?;
+        let renderer = Renderer::new_gpu_scene(width, height, probe)?;
         let resolver = |requested: vk::GetProcOf| {
             let (handle, name, is_device) = match requested {
                 vk::GetProcOf::Instance(handle, name) => (handle as usize, name, false),
@@ -167,10 +166,6 @@ impl VulkanRenderer {
         let mut stats = self.stats.clone();
         stats.scene = self.renderer.stats();
         stats
-    }
-
-    pub fn missing_glyph_count(&self) -> usize {
-        self.renderer.missing_glyph_count()
     }
 
     /// Draw into an externally owned RGBA8/BGRA8 image and return its submitted
@@ -406,19 +401,12 @@ mod tests {
             // The fake handles/pointers must never reach native Skia. This
             // constructor path returns before creating any GPU objects.
             let error = unsafe {
-                VulkanRenderer::new(
-                    16,
-                    16,
-                    RenderInput::default(),
-                    Vec::new(),
-                    &device,
-                    |request| match request {
-                        VulkanProcAddress::Instance { handle, .. } if handle == missing_handle => {
-                            std::ptr::null()
-                        }
-                        _ => std::ptr::dangling::<c_void>(),
-                    },
-                )
+                VulkanRenderer::new(16, 16, None, &device, |request| match request {
+                    VulkanProcAddress::Instance { handle, .. } if handle == missing_handle => {
+                        std::ptr::null()
+                    }
+                    _ => std::ptr::dangling::<c_void>(),
+                })
             }
             .err()
             .expect("Missing extension resolver must fail before calling Skia");

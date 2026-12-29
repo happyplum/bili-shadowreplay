@@ -8,19 +8,15 @@ use skia_safe::{
         FontCollection, Paragraph, ParagraphBuilder, ParagraphStyle, TextShadow, TextStyle,
     },
     Canvas, Codec, Color, Data, EncodedImageFormat, FilterMode, FontMgr, FontStyle, Image, Paint,
-    PictureRecorder, Rect,
+    Rect, Size,
 };
 use std::collections::BTreeMap;
 use unicode_segmentation::UnicodeSegmentation;
 
 mod card;
-mod effect;
-mod motion;
 mod preview;
 mod shape;
 pub use card::{Card, CardIcon};
-pub use effect::FrameEffect;
-pub use motion::{MotionElement, MotionGroup, MotionSpec};
 pub use preview::PreviewFrame;
 pub use shape::{ShapeKind, ShapeStyle};
 
@@ -68,10 +64,6 @@ pub struct TextEmphasis {
 }
 
 impl TextEmphasis {
-    pub fn validate(&self, content: &str) -> Result<()> {
-        self.resolve(content).map(|_| ())
-    }
-
     fn resolve<'a>(&self, content: &'a str) -> Result<(&'a str, &'a str, Color)> {
         let accent = color(&self.color).map_err(|_| "Use a #RRGGBB emphasis color")?;
         if self.phrase.trim().is_empty()
@@ -231,64 +223,7 @@ fn paragraph(
     p
 }
 
-/// Measure with exactly the same font fallback as the saved-project renderer.
-/// Keep line breaks and fitted sizes in the editable element, not in a bitmap.
-pub fn fit_column(
-    content: &str,
-    font: &str,
-    bold: bool,
-    max_size: u32,
-    width: f32,
-) -> Result<(u32, f32)> {
-    if content.len() > 1024 || !(12..=800).contains(&max_size) || !(1.0..=4096.).contains(&width) {
-        return Err("图文排版参数超出范围".into());
-    }
-    let mut text = Text {
-        content: content.into(),
-        font: font.into(),
-        font_size: max_size as f32,
-        bold,
-        align: Align::Left,
-        card: None,
-        tracking: None,
-        emphasis: None,
-        ink: Ink {
-            fill: "#FFFFFF".into(),
-            stroke: None,
-            stroke_width: 0.,
-            background: None,
-            shadow: false,
-        },
-    };
-    let fonts = fonts();
-    let mut size = max_size;
-    while size >= 12 {
-        text.font_size = size as f32;
-        let style = text.style()?;
-        let mut widest = text.font_size * 0.5;
-        for row in content.lines() {
-            let mut p = line(row, &style, &fonts);
-            if p.unresolved_glyphs().is_some_and(|n| n > 0) {
-                return Err("本机字体缺少所需字形，请更换文字或安装对应字体".into());
-            }
-            widest = widest.max(p.longest_line());
-        }
-        if widest <= width {
-            return Ok((size, widest));
-        }
-        size = (size - 1).min((text.font_size * width / widest).floor() as u32);
-    }
-    Err("文案超出版心，请精简文字".into())
-}
-
-struct Bounds {
-    width: f32,
-    height: f32,
-    margin: f32,
-    missing_glyphs: bool,
-}
-
-fn draw_text(canvas: &Canvas, text: &Text, fonts: &FontCollection) -> Result<Bounds> {
+fn draw_text(canvas: &Canvas, text: &Text, fonts: &FontCollection) -> Result<Size> {
     let size = text.font_size;
     let ink = &text.ink;
     if !(12.0..=800.).contains(&size)
@@ -377,9 +312,7 @@ fn draw_text(canvas: &Canvas, text: &Text, fonts: &FontCollection) -> Result<Bou
         }
         canvas.draw_round_rect(rect, size * 0.18, size * 0.18, &paint);
     }
-    let mut missing_glyphs = false;
-    for (i, (s, mut p)) in lines.into_iter().enumerate() {
-        missing_glyphs |= p.unresolved_glyphs().is_some_and(|count| count > 0);
+    for (i, (s, p)) in lines.into_iter().enumerate() {
         let w = p.longest_line();
         let x = match text.align {
             Align::Left => -width / 2.,
@@ -392,33 +325,11 @@ fn draw_text(canvas: &Canvas, text: &Text, fonts: &FontCollection) -> Result<Bou
         }
         p.paint(canvas, (x, y));
     }
-    let stroke = if ink.stroke.is_some() {
-        ink.stroke_width
-    } else {
-        0.
-    };
-    let (pad_x, pad_y) = if ink.background.is_some() {
-        (0.35, 0.12)
-    } else {
-        (stroke + 0.05, stroke)
-    };
-    Ok(Bounds {
-        width: width + size * pad_x * 2.,
-        height: height + size * pad_y * 2.,
-        margin: size * if ink.shadow { 0.3 } else { 0.08 },
-        missing_glyphs,
-    })
+    Ok(Size::new(width, height))
 }
 
 fn draw_image(canvas: &Canvas, img: &Image, rect: Rect, paint: &Paint) {
     canvas.draw_image_rect_with_sampling_options(img, None, rect, FilterMode::Linear, paint);
-}
-
-/// A transparent, centered PNG and its top left in the editor's coordinate space.
-pub struct OverlayImage {
-    pub image: String,
-    pub x: f64,
-    pub y: f64,
 }
 
 impl Element {
@@ -427,7 +338,7 @@ impl Element {
         canvas: &Canvas,
         fonts: &FontCollection,
         sticker: impl FnOnce(&str) -> Result<Image>,
-    ) -> Result<Bounds> {
+    ) -> Result<Size> {
         canvas.rotate(self.rotation, None);
         match &self.layer {
             Layer::Text(t) => draw_text(canvas, t, fonts),
@@ -459,68 +370,20 @@ impl Element {
                 } else {
                     draw_image(canvas, &sticker(src)?, rect, &Paint::default());
                 }
-                Ok(Bounds {
-                    width: w,
-                    height: h,
-                    margin: 2.,
-                    missing_glyphs: false,
-                })
+                Ok(Size::new(w, h))
             }
         }
     }
+}
 
-    /// As in overlay-render.ts, crop symmetrically *before* the video renderer
-    /// scales and clips the overlay. Record once to measure the actual shaped text.
-    pub fn render_overlay(
-        &self,
-        sticker_png: impl FnOnce(&str) -> Result<Vec<u8>>,
-    ) -> Result<OverlayImage> {
-        let (picture, rx, ry) = self.overlay_picture(sticker_png)?;
-        let mut surface =
-            surfaces::raster_n32_premul((rx * 2, ry * 2)).ok_or("无法分配图层画布")?;
-        let canvas = surface.canvas();
-        canvas.clear(Color::TRANSPARENT);
-        canvas.translate((rx as f32, ry as f32));
-        canvas.draw_picture(picture, None, None);
-        let png = surface
-            .image_snapshot()
-            .encode(None, EncodedImageFormat::PNG, 100)
-            .ok_or("图层 PNG 编码失败")?;
-        Ok(OverlayImage {
-            image: format!("data:image/png;base64,{}", STANDARD.encode(png.as_bytes())),
-            x: self.x as f64 - rx as f64,
-            y: self.y as f64 - ry as f64,
-        })
-    }
-
-    fn overlay_picture(
-        &self,
-        sticker_png: impl FnOnce(&str) -> Result<Vec<u8>>,
-    ) -> Result<(skia_safe::Picture, i32, i32)> {
-        if !self.x.is_finite() || !self.y.is_finite() || self.rotation.abs() > 360. {
-            return Err("无效的图层位置或角度".into());
-        }
-        let mut recorder = PictureRecorder::new();
-        let canvas = recorder.begin_recording(Rect::new(-2048., -2048., 2048., 2048.), None);
-        let bounds = self.draw(canvas, &fonts(), |src| {
-            decode_image(&sticker_png(src)?, EncodedImageFormat::PNG, 1024)
-        })?;
-        if bounds.missing_glyphs {
-            return Err("缺少文字字形，请在 BSR 所在机器安装相应的字体".into());
-        }
-        let (sin, cos) = self.rotation.to_radians().sin_cos();
-        let radius =
-            |w: f32, h: f32| ((w * cos.abs() + h * sin.abs()) / 2. + bounds.margin).ceil() as i32;
-        let rx = radius(bounds.width, bounds.height);
-        let ry = radius(bounds.height, bounds.width);
-        if !(1..=2048).contains(&rx) || !(1..=2048).contains(&ry) {
-            return Err("图层画面超过 4096 × 4096，请缩小元素".into());
-        }
-        let picture = recorder
-            .finish_recording_as_picture(None)
-            .ok_or("无法绘制图层")?;
-        Ok((picture, rx, ry))
-    }
+#[cfg(test)]
+fn draw_element(element: &Element) -> Result<(Image, Size)> {
+    let mut surface = surfaces::raster_n32_premul((1200, 480)).unwrap();
+    let canvas = surface.canvas();
+    canvas.clear(Color::TRANSPARENT);
+    canvas.translate((600., 240.));
+    let size = element.draw(canvas, &fonts(), |_| panic!("unexpected sticker lookup"))?;
+    Ok((surface.image_snapshot(), size))
 }
 
 fn render(
@@ -761,18 +624,14 @@ mod tests {
     fn typography_survives_json_and_only_colors_the_first_match() {
         let project = design(asset(Color::BLACK), "HH", "white", 0.5, 0.5).unwrap();
         let plain = &project.covers.wide[0];
-        let render = |element: &Element| {
-            let overlay = element.render_overlay(|_| unreachable!()).unwrap();
-            image(&overlay.image, 4096).unwrap()
-        };
         let mut json = serde_json::to_value(plain).unwrap();
         assert!(json.get("tracking").is_none() && json.get("emphasis").is_none());
         json["tracking"] = serde_json::json!(0.25);
         json["emphasis"] = serde_json::json!({"phrase":"H","color":"#ff0000"});
         let styled: Element = serde_json::from_value(json.clone()).unwrap();
         assert_eq!(serde_json::to_value(&styled).unwrap(), json);
-        let result = render(&styled);
-        assert!(result.width() > render(plain).width());
+        let (result, size) = draw_element(&styled).unwrap();
+        assert!(size.width > draw_element(plain).unwrap().1.width);
         let pixels = result.peek_pixels().unwrap();
         let mut red = false;
         let mut white = false;
@@ -801,7 +660,7 @@ mod tests {
             let mut invalid = json.clone();
             invalid[field] = value;
             let element: Element = serde_json::from_value(invalid).unwrap();
-            assert!(element.render_overlay(|_| unreachable!()).is_err());
+            assert!(draw_element(&element).is_err());
         }
     }
 

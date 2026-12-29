@@ -17,6 +17,8 @@ pub struct UploadRow {
     pub source_id: i64,
     /// Absolute path of a `file` source.
     pub file: String,
+    /// Historical source ID. Preserve it in storage when updating old drafts.
+    #[serde(skip)]
     pub room_id: String,
     /// Bilibili account that posts it.
     pub uid: String,
@@ -30,10 +32,10 @@ pub struct UploadRow {
     pub cover_project: String,
     /// Bilibili `Profile` JSON.
     pub profile: String,
-    /// Burn a material's danmaku into the posted video. A project keeps this
-    /// setting in its own timeline.
+    /// These fields identify unsupported historical material settings.
+    /// Current project render options live on the timeline.
+    #[serde(skip)]
     pub danmu: bool,
-    /// Material compression policy, independent of the upload form.
     #[serde(skip)]
     pub render_settings_json: String,
     /// `posting` prepares the media; only `submitting` can have sent the
@@ -99,13 +101,11 @@ impl Database {
                 .last_insert_rowid()
         } else {
             let updated = sqlx::query(&format!(
-                "UPDATE uploads SET uid=?,profile=?,danmu=?,render_settings_json=?,updated_at=?
+                "UPDATE uploads SET uid=?,profile=?,updated_at=?
                  WHERE id=? AND updated_at=? AND {EDITABLE}"
             ))
             .bind(&row.uid)
             .bind(&row.profile)
-            .bind(row.danmu)
-            .bind(&row.render_settings_json)
             .bind(&row.updated_at)
             .bind(row.id)
             .bind(expected_at)
@@ -244,24 +244,6 @@ impl Database {
         .await
     }
 
-    /// Store the material render policy only while the draft remains editable.
-    pub async fn set_upload_render_settings(
-        &self,
-        id: i64,
-        settings: &str,
-        updated_at: &str,
-    ) -> Result<bool, DatabaseError> {
-        self.apply_upload_update(
-            sqlx::query(&format!(
-                "UPDATE uploads SET render_settings_json = $1, updated_at = $2 WHERE id = $3 AND source = 'material' AND {EDITABLE}"
-            ))
-            .bind(settings)
-            .bind(updated_at)
-            .bind(id),
-        )
-        .await
-    }
-
     /// False when the upload is no longer editable.
     pub async fn set_upload_cover(
         &self,
@@ -276,24 +258,6 @@ impl Database {
             ))
             .bind(cover)
             .bind(cover43)
-            .bind(updated_at)
-            .bind(id),
-        )
-        .await
-    }
-
-    /// False when the upload is no longer editable.
-    pub async fn set_upload_danmu(
-        &self,
-        id: i64,
-        danmu: bool,
-        updated_at: &str,
-    ) -> Result<bool, DatabaseError> {
-        self.apply_upload_update(
-            sqlx::query(&format!(
-                "UPDATE uploads SET danmu = $1, updated_at = $2 WHERE id = $3 AND {EDITABLE}"
-            ))
-            .bind(danmu)
             .bind(updated_at)
             .bind(id),
         )
@@ -414,34 +378,6 @@ impl Database {
         .await
     }
 
-    /// The legacy command has no draft id. Reserve history before doing any
-    /// work, and serialize the check with claims from either entry point.
-    pub async fn claim_legacy_upload(&self, mut row: UploadRow) -> Result<UploadRow, String> {
-        let mut tx = self.pool.begin().await.map_err(DatabaseError::from)?;
-        row.status = "posting".into();
-        row.id = insert_upload(&row)
-            .execute(&mut *tx)
-            .await
-            .map_err(DatabaseError::from)?
-            .last_insert_rowid();
-        let blocked: bool = sqlx::query_scalar(&format!(
-            "SELECT EXISTS(SELECT 1 FROM uploads WHERE source='material' AND source_id=? AND uid=?
-             AND id!=? AND ({ACTIVE} OR status IN ('unconfirmed','posted')))"
-        ))
-        .bind(row.source_id)
-        .bind(&row.uid)
-        .bind(row.id)
-        .fetch_one(&mut *tx)
-        .await
-        .map_err(DatabaseError::from)?;
-        if blocked {
-            return Err("该账号已有此素材的投稿，请先核实投稿记录，切勿重复投稿".into());
-        }
-        tx.commit().await.map_err(DatabaseError::from)?;
-        self.notify_change(DataChange::Uploads);
-        Ok(row)
-    }
-
     /// False while the upload is running, when it is kept.
     pub async fn delete_upload(&self, id: i64) -> Result<bool, DatabaseError> {
         self.apply_upload_update(
@@ -454,7 +390,6 @@ impl Database {
     }
 
     /// Point a `file` source to where the file has moved.
-    #[cfg_attr(not(feature = "gui"), allow(dead_code))]
     pub async fn set_upload_file(&self, id: i64, file: &str) -> Result<bool, DatabaseError> {
         self.apply_upload_update(
             sqlx::query("UPDATE uploads SET file = $1 WHERE id = $2 AND source = 'file'")
@@ -529,7 +464,6 @@ mod tests {
         }
     }
 
-    #[cfg(feature = "headless")]
     #[tokio::test]
     async fn upload_list_matches_single_views_with_shared_and_unreadable_materials() {
         use crate::handlers::upload::{get_upload, get_uploads};
@@ -644,14 +578,20 @@ mod tests {
         }
         let id = db.add_upload(&draft("draft")).await.unwrap().id;
 
-        // A debounced form save landing after the danmaku switch keeps it.
-        assert!(db.set_upload_danmu(id, true, "t1").await.unwrap());
+        // A pending form save must not overwrite a cover chosen in the meantime.
+        assert!(db
+            .set_upload_cover(id, "first.jpg", "", "t1")
+            .await
+            .unwrap());
         assert!(db
             .update_upload_form(id, ("2", "{\"title\":\"t\"}"), ("1", "{}"), "t2")
             .await
             .unwrap());
         let saved = db.get_upload(id).await.unwrap();
-        assert_eq!((saved.danmu, saved.uid.as_str()), (true, "2"));
+        assert_eq!(
+            (saved.cover.as_str(), saved.uid.as_str()),
+            ("first.jpg", "2")
+        );
 
         // A save from a form loaded before that one is refused, not applied
         // over it.
@@ -686,7 +626,6 @@ mod tests {
             .update_upload_form(id, ("3", "{}"), ("2", "{\"title\":\"t\"}"), "t4")
             .await
             .unwrap());
-        assert!(!db.set_upload_danmu(id, false, "t4").await.unwrap());
         assert!(!db
             .set_upload_cover(id, "c.jpg", "c43.jpg", "t4")
             .await
@@ -694,8 +633,12 @@ mod tests {
         assert!(!db.delete_upload(id).await.unwrap());
         let running = db.get_upload(id).await.unwrap();
         assert_eq!(
-            (running.status.as_str(), running.uid.as_str(), running.danmu),
-            ("posting", "2", true)
+            (
+                running.status.as_str(),
+                running.uid.as_str(),
+                running.cover.as_str()
+            ),
+            ("posting", "2", "uploads/1/c.jpg")
         );
 
         assert!(db.begin_submission(id, "t4").await.unwrap());
@@ -715,34 +658,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn material_encoding_is_persisted_and_frozen_when_posting_starts() {
-        let (db, after) = database_before_uploads().await;
-        for sql in after {
-            sqlx::raw_sql(sql).execute(&db.pool).await.unwrap();
-        }
-        let mut upload = draft("draft");
-        upload.source = "material".into();
-        let id = db.add_upload(&upload).await.unwrap().id;
-        let settings = crate::project::RenderSettings {
-            resolution: crate::project::RenderResolution::Original,
-            ..crate::project::RenderSettings::default()
-        };
-        let saved = serde_json::to_string(&settings).unwrap();
-        assert!(db
-            .set_upload_render_settings(id, &saved, "t1")
-            .await
-            .unwrap());
-        assert!(db
-            .update_upload_form(id, ("2", "{}"), ("1", "{}"), "t2")
-            .await
-            .unwrap());
-        assert_eq!(db.get_upload(id).await.unwrap().render_settings_json, saved);
-        assert!(db.claim_upload(id, "t3").await.unwrap());
-        assert!(!db.set_upload_render_settings(id, "{}", "t4").await.unwrap());
-        assert_eq!(db.get_upload(id).await.unwrap().render_settings_json, saved);
-    }
-
-    #[tokio::test]
     async fn restart_only_retries_pre_submit_work() {
         let (db, after) = database_before_uploads().await;
         for sql in after {
@@ -757,8 +672,7 @@ mod tests {
             .generate_task("upload", "", &format!(r#"{{"upload_id":{}}}"#, ids[4]))
             .await
             .unwrap();
-        db.finish_pending_tasks().await.unwrap();
-        db.fail_interrupted_uploads().await.unwrap();
+        db.recover_on_startup().await.unwrap();
         assert_eq!(db.get_task(&task.id).await.unwrap().status, "unconfirmed");
         db.delete_task(&task.id).await.unwrap();
         assert!(!db.claim_upload(ids[4], "t").await.unwrap());
@@ -777,7 +691,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn legacy_and_draft_claims_share_duplicate_protection() {
+    async fn separate_drafts_cannot_duplicate_an_unconfirmed_upload() {
         let (db, after) = database_before_uploads().await;
         for sql in after {
             sqlx::raw_sql(sql).execute(&db.pool).await.unwrap();
@@ -786,35 +700,32 @@ mod tests {
         material.source = "material".into();
         material.source_id = 42;
         material.file.clear();
-        let id = db.add_upload(&material).await.unwrap().id;
-        assert!(db.claim_upload(id, "t1").await.unwrap());
-        assert!(db.claim_legacy_upload(material.clone()).await.is_err());
-        db.mark_upload_failed(id, "disk", "t2").await.unwrap();
-        assert!(db.claim_upload(id, "t3").await.unwrap());
-        db.mark_upload_failed(id, "disk", "t4").await.unwrap();
-        let legacy = db.claim_legacy_upload(material.clone()).await.unwrap();
-        assert!(db.begin_submission(legacy.id, "t5").await.unwrap());
-        db.mark_upload_failed(legacy.id, "stale", "t6")
+        let first = db.add_upload(&material).await.unwrap().id;
+        let other = db.add_upload(&material).await.unwrap().id;
+        assert!(db.claim_upload(first, "t1").await.unwrap());
+        assert!(!db.claim_upload(other, "t1").await.unwrap());
+        db.mark_upload_failed(first, "disk", "t2").await.unwrap();
+        assert!(db.claim_upload(first, "t3").await.unwrap());
+        db.mark_upload_failed(first, "disk", "t4").await.unwrap();
+        assert!(db.claim_upload(other, "t5").await.unwrap());
+        assert!(db.begin_submission(other, "t5").await.unwrap());
+        db.mark_upload_failed(other, "stale", "t6").await.unwrap();
+        assert_eq!(db.get_upload(other).await.unwrap().status, "submitting");
+        db.mark_submission_error(other, None, "t6").await.unwrap();
+        assert!(!db.claim_upload(first, "t7").await.unwrap());
+        assert!(!db.claim_upload(other, "t7").await.unwrap());
+        assert!(db.delete_upload(other).await.unwrap());
+
+        assert!(db.claim_upload(first, "t8").await.unwrap());
+        assert!(db.begin_submission(first, "t8").await.unwrap());
+        db.mark_submission_error(first, Some("rejected"), "t8")
             .await
             .unwrap();
-        assert_eq!(db.get_upload(legacy.id).await.unwrap().status, "submitting");
-        db.mark_submission_error(legacy.id, None, "t6")
+        assert!(db.claim_upload(first, "t8").await.unwrap());
+        assert!(db.begin_submission(first, "t8").await.unwrap());
+        db.mark_upload_posted(first, "BV123", "{}", "", "t9")
             .await
             .unwrap();
-        assert!(!db.claim_upload(id, "t7").await.unwrap());
-        assert!(db.claim_legacy_upload(material.clone()).await.is_err());
-        assert_eq!(db.get_uploads().await.unwrap().len(), 2);
-        assert!(db.delete_upload(legacy.id).await.unwrap());
-        let posted = db.claim_legacy_upload(material.clone()).await.unwrap();
-        assert!(db.begin_submission(posted.id, "t8").await.unwrap());
-        db.mark_submission_error(posted.id, Some("rejected"), "t8")
-            .await
-            .unwrap();
-        assert!(db.claim_upload(posted.id, "t8").await.unwrap());
-        assert!(db.begin_submission(posted.id, "t8").await.unwrap());
-        db.mark_upload_posted(posted.id, "BV123", "{}", "", "t9")
-            .await
-            .unwrap();
-        assert!(db.claim_legacy_upload(material).await.is_err());
+        assert!(!db.claim_upload(first, "t10").await.unwrap());
     }
 }

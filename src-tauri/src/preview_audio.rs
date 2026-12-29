@@ -1,9 +1,8 @@
 //! Sound for the project editor's preview, cut into chunks.
 //!
-//! The preview plays every sound of a project through Web Audio, apart from
-//! its videos, which only show pictures: it schedules these chunks back to
-//! back on its own clock, so what is heard never depends on a video keeping in
-//! step. A chunk is [`CHUNK_SECONDS`] of a file under the output directory, on
+//! The preview schedules each clip's original sound through Web Audio.
+//! Video elements display pictures while the audio clock keeps adjacent
+//! clips in sync. A chunk is [`CHUNK_SECONDS`] of a file under the output directory, on
 //! a fixed grid from its start, as 48 kHz stereo 16-bit FLAC, holding exactly
 //! the samples a decode of the whole file has there, so chunks join sample for
 //! sample. Each is cut once and kept in `<session temp>/preview_audio/`, for a

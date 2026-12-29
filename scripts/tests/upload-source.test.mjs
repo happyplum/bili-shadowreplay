@@ -22,7 +22,7 @@ before(async () => {
             icon as Loader2, icon as RefreshCw, icon as Search, icon as X };
         `;
         if (id === "\0@tauri-apps/plugin-dialog") return "export const open = window.openDialog;";
-        if (id === "\0../../invoker") return "export const TAURI_ENV = !!window.openDialog, invoke = window.invoke, withOutputCovers = async rows => rows;";
+        if (id === "\0../../invoker") return "export const invoke = window.invoke, withOutputCovers = async rows => rows;";
         if (id === `\0${entry}`) return `
           import { mount, unmount } from "svelte";
           import Dialog from "/src/lib/components/upload/UploadSourceDialog.svelte";
@@ -87,6 +87,23 @@ for (const [tab, source] of [["素材", "material"], ["切片", "project"]]) {
   });
 }
 
+test("old projects stay listed with a reason but cannot be submitted as plain clips", async t => {
+  const reason = "旧工程包含独立音轨";
+  const { window, button, picked } = await picker(t, {
+    invoke: async command => command === "get_projects"
+      ? [{ id: 1, title: "旧切片", note: "", duration: 5, clip_count: 1, unavailable_reason: reason }]
+      : [],
+  });
+  button("切片").click();
+  await settle();
+  const project = window.document.querySelector('span[title="旧切片"]').closest("button");
+  assert.equal(project.disabled, true);
+  assert.ok(project.textContent.includes(reason));
+  project.click();
+  assert.equal(button("下一步").disabled, true);
+  assert.deepEqual(picked, []);
+});
+
 test("closing the picker silences pending source and desktop picker errors", async t => {
   let failList, failDialog;
   const { button, alerts } = await picker(t, {
@@ -139,54 +156,4 @@ test("a delayed desktop file size belongs only to its selection", async t => {
   assert.match(window.document.body.textContent, /2 KB/);
   button("下一步").click();
   assert.deepEqual(picked, ["recording.mp4"]);
-});
-
-test("a web upload draft can only use a completed file selection", async t => {
-  const { window, button, picked, alerts } = await picker(t);
-  let request;
-  window.XMLHttpRequest = class {
-    upload = new window.EventTarget();
-    open() {}
-    send() { request = this; }
-    abort() { this.aborted = true; this.onabort(); }
-    finish(filePath) {
-      this.status = 200;
-      this.response = { code: 0, data: { filePath } };
-      this.onload();
-    }
-  };
-  const input = window.document.querySelector('input[type="file"]');
-  function select(name) {
-    Object.defineProperty(input, "files", { configurable: true, value: [new window.File(["video"], name)] });
-    input.dispatchEvent(new window.Event("change", { bubbles: true }));
-    return request;
-  }
-
-  select("first.mp4").finish("/first.mp4");
-  await settle();
-  assert.equal(button("下一步").disabled, false);
-  const retry = select("second.mp4");
-  retry.upload.dispatchEvent(new window.ProgressEvent("progress", { lengthComputable: true, loaded: 3, total: 4 }));
-  await settle();
-  assert.match(window.document.body.textContent, /上传中 75%/);
-  assert.equal(button("下一步").disabled, true);
-  button("下一步").click();
-  assert.deepEqual(picked, []);
-  retry.onerror();
-  await settle();
-  assert.match(alerts.pop(), /网络错误/);
-  button("下一步").click();
-  await settle();
-  assert.deepEqual(picked, ["/first.mp4"]);
-
-  select("second.mp4").finish("/second.mp4");
-  await settle();
-  button("下一步").click();
-  await settle();
-  assert.deepEqual(picked, ["/first.mp4", "/second.mp4"]);
-  const pending = select("third.mp4");
-  button("取消").click();
-  await settle();
-  assert.equal(pending.aborted, true);
-  assert.deepEqual(alerts, []);
 });

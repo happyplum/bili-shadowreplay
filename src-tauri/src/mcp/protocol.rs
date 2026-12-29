@@ -96,8 +96,8 @@ fn safe_headers(headers: &HeaderMap, port: u16) -> bool {
     {
         return false;
     }
-    // Native MCP clients omit Origin. Browser origins must be local; never inherit
-    // the headless UI's configured origins on this privileged endpoint.
+    // Native MCP clients omit Origin. Browser origins must be local.
+
     match headers.get(header::ORIGIN) {
         None => true,
         Some(origin) => origin
@@ -237,7 +237,7 @@ async fn message(State(context): State<RpcContext>, headers: HeaderMap, body: By
                 "protocolVersion": if VERSIONS.contains(&requested) { requested } else { VERSIONS[0] },
                 "capabilities": {"tools": {"listChanged": false}},
                 "serverInfo": {"name": "bsr", "version": env!("CARGO_PKG_VERSION"), "title": "BiliBili ShadowReplay"},
-                "instructions": "BSR records live rooms (Recorder) into archives, cuts archives into materials (Video), combines materials into projects (切片) and prepares Bilibili uploads (投稿). Workflow: find an archive (get_recorder_list, get_archives); choose times from its subtitles and danmu (get_archive_subtitle, analyze_danmu_highlights, search_danmu_keywords, get_danmu_record), whose times are seconds from the start of the recording, the same base as clip ranges; cut materials (generate_materials or clip_range); arrange them in a project (create_project, set_project_clips); then create an upload draft (create_upload_draft) for a person to review and post in BSR, which this server never does. Long tools return a task_id: poll get_task until success, failed or cancelled; the result is in metadata.result. State-changing tools execute immediately; obtain the user's approval in your client before calling them."
+                "instructions": "BSR edits locally imported videos and prepares Bilibili upload drafts. List materials with get_all_videos and inspect them with get_video_metadata or extract_video_frames. Use create_project and set_project_clips, then preview_project_frames. Configure encoding and optional 60 fps interpolation with update_project_output_settings. export_project queues the saved edit. Poll get_task and use metadata.result.path after success. For publication use create_upload_draft and let a person review and post it in BSR. This server cannot publish. State-changing tools execute immediately. Obtain the user's approval in your client before calling them."
             })
         }
         "ping" => json!({}),

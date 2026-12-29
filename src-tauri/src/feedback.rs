@@ -15,7 +15,7 @@ use std::sync::LazyLock;
 use std::time::Duration;
 use tokio::sync::Mutex;
 
-#[cfg(feature = "gui")]
+#[cfg(not(test))]
 use {tauri::Manager, tauri::State as TauriState};
 
 const APP_ID: &str = "bsr";
@@ -163,7 +163,7 @@ fn or_later(wait: &str) -> &str {
     }
 }
 
-#[cfg_attr(feature = "gui", tauri::command)]
+#[cfg_attr(not(test), tauri::command)]
 pub async fn submit_feedback(
     state: state_type!(),
     message: String,
@@ -191,7 +191,7 @@ pub async fn submit_feedback(
         });
     }
     let draft = pending.as_mut().expect("draft was just set");
-    match send(draft, crate::powerlive::API_BASE).await {
+    match send(draft, "https://api.powerlive.io").await {
         Ok(id) => {
             log::info!("Feedback submitted: {id}");
             *pending = None;
@@ -211,7 +211,7 @@ pub async fn submit_feedback(
     }
 }
 
-#[cfg(feature = "gui")]
+#[cfg(not(test))]
 fn log_dir(state: &State) -> Result<PathBuf, String> {
     state
         .app_handle
@@ -220,15 +220,18 @@ fn log_dir(state: &State) -> Result<PathBuf, String> {
         .map_err(|e| format!("无法找到日志目录：{e}"))
 }
 
-#[cfg(not(feature = "gui"))]
+#[cfg(test)]
 fn log_dir(_state: &State) -> Result<PathBuf, String> {
-    // Headless mode logs to the working directory; see `start_server` in main.rs.
-    Ok(PathBuf::from("./"))
+    Ok(_state.temp_storage.root().to_owned())
 }
 
 /// Uses a valid token from an earlier attempt first; prepares again once if it was spent.
 async fn send(draft: &mut Draft, base: &str) -> Result<String, Failure> {
-    let client = crate::powerlive::client().map_err(|_| Failure::local("network_error"))?;
+    let client = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(std::time::Duration::from_secs(30))
+        .build()
+        .map_err(|_| Failure::local("network_error"))?;
     for attempt in 0..2 {
         let token = match draft.token.clone() {
             Some((token, expires_at))

@@ -21,7 +21,7 @@ impl CredentialCipher {
     pub fn new(key: &[u8]) -> io::Result<Self> {
         let key = UnboundKey::new(&AES_256_GCM, key).map_err(|_| {
             io::Error::new(
-                io::ErrorKind::InvalidData,
+                io::ErrorKind::PermissionDenied,
                 "The encryption key in your keychain is invalid. Quit and configure your keychain, then restart. Clearing login information will not repair an invalid key.",
             )
         })?;
@@ -40,13 +40,12 @@ impl CredentialCipher {
                 .fetch_one(pool)
                 .await
                 .map_err(io::Error::other)?;
-                let storage_encrypted = !super::storage::encrypted_storage_credentials(pool)
+                if super::has_legacy_storage_credentials(pool)
                     .await
                     .map_err(io::Error::other)?
-                    .is_empty();
-                if storage_encrypted {
+                {
                     return Err(io::Error::new(
-                        io::ErrorKind::NotFound,
+                        io::ErrorKind::PermissionDenied,
                         "The encryption key for your saved storage credentials is missing. Restore access to the original keychain; clearing account login information will not repair it.",
                     ));
                 }
@@ -67,15 +66,6 @@ impl CredentialCipher {
         };
         let cipher = Self::new(&key)?;
         cipher.validate_accounts(pool).await?;
-        for value in super::storage::encrypted_storage_credentials(pool)
-            .await
-            .map_err(io::Error::other)?
-        {
-            cipher.decrypt(&value).map_err(|_| io::Error::new(
-                io::ErrorKind::InvalidData,
-                "The keychain cannot decrypt your saved storage credentials. Restore access to the original keychain.",
-            ))?;
-        }
         Ok(cipher)
     }
 

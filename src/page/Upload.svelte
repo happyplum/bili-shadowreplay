@@ -373,7 +373,7 @@
                         <p class="flex min-w-0 items-center gap-1.5 text-[11px] text-fg-muted">
                           <span class="ui-badge shrink-0">{sourceLabels[upload.source]}</span>
                           <span class="truncate" title={upload.source_title}>
-                            {upload.source_title || "来源已删除"}
+                            {upload.source_title || (upload.source_state === "unsupported" ? "旧版来源" : "来源已删除")}
                           </span>
                         </p>
                       </div>
@@ -401,6 +401,8 @@
                         {/if}
                       {:else if upload.status === "unconfirmed"}
                         <span class="text-warning-fg" title={upload.message}>请到 B 站核实稿件</span>
+                      {:else if upload.source_state === "unsupported"}
+                        <span class="text-warning-fg" title={upload.unavailable_reason || undefined}>旧版稿件，仅可查看</span>
                       {:else if upload.status === "failed"}
                         <span class="max-w-full truncate text-danger-fg" title={upload.message}>{upload.message}</span>
                       {:else if editable && upload.source_state === "render"}

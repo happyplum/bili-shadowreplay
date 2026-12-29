@@ -31,9 +31,6 @@ function invokerModule(control) {
     invoke: (...args) => control.invoke(...args),
     set_title: (...args) => control.set_title(...args),
     log: control.log,
-    TAURI_ENV: !!control.desktop,
-    get_static_url: (...args) => control.get_static_url(...args),
-    get_preview_audio_url: async () => "",
   });
 }
 
@@ -48,7 +45,6 @@ export async function loadProjectEditorDocument(overrides = {}) {
     invoke: async () => null,
     set_title: async () => {},
     log: { error() {}, warn() {}, info() {}, debug() {} },
-    get_static_url: async (base, path) => `/${base}/${path}`,
     ...overrides,
   };
   const timeline = await loadLibModule("project-timeline");
@@ -63,12 +59,9 @@ export async function loadProjectEditorDocument(overrides = {}) {
 
 export async function loadProjectEditorExport(overrides = {}) {
   const control = {
-    desktop: true,
     invoke: async () => null,
-    get_static_url: async (base, path) => `/${base}/${path}`,
     generateEventId: () => "export-1",
     save: async () => "/export.mp4",
-    subtitleFps: [],
     announced: [],
     opened: [],
     settled: [],
@@ -78,14 +71,7 @@ export async function loadProjectEditorExport(overrides = {}) {
   };
   const timeline = await loadLibModule("project-timeline");
   const api = await loadSvelteTsModule("components/project/project-editor-export", {
-    "../../project-timeline": moduleBinding({
-      ...timeline,
-      projectCues: (value, fps) => {
-        control.subtitleFps.push(fps);
-        return timeline.projectCues(value, fps);
-      },
-    }),
-    "../../subtitle-ass": moduleBinding(await loadLibModule("subtitle-ass")),
+    "../../project-timeline": moduleBinding(timeline),
     "../../task-progress": moduleBinding(await loadLibModule("task-progress")),
     "../../invoker": invokerModule(control),
     "../../interface": syntheticModule({

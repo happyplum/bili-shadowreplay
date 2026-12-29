@@ -20,7 +20,7 @@ struct OutputManifest {
 impl OutputManifest {
     fn add(&mut self, key: &str) -> io::Result<()> {
         if !key.is_empty() {
-            recording_storage::validate_key(key)?;
+            crate::safe_path::validate_key(key)?;
             self.files.insert(PathBuf::from(key));
         }
         Ok(())
@@ -46,13 +46,11 @@ impl OutputManifest {
         for project in db.get_projects().await? {
             manifest.add(&project.cover).map_err(|e| e.to_string())?;
         }
-        for audio in db.get_audio_files().await? {
-            manifest.add(&audio.file).map_err(|e| e.to_string())?;
-            if !audio.file.is_empty() {
-                manifest
-                    .files
-                    .insert(crate::material::peaks_path(Path::new(&audio.file)));
-            }
+        for file in db.legacy_audio_paths().await? {
+            manifest.add(&file).map_err(|e| e.to_string())?;
+            manifest
+                .files
+                .insert(crate::material::peaks_path(Path::new(&file)));
         }
         for cover in upload_covers {
             manifest.add(cover).map_err(|e| e.to_string())?;
@@ -513,23 +511,52 @@ mod tests {
         assert_eq!(fs::read(private).unwrap(), b"private");
     }
 
-    #[cfg(feature = "headless")]
+    #[tokio::test]
+    async fn old_project_audio_and_its_waveform_move_with_the_library() {
+        let pool = crate::database::memory_pool().await;
+        sqlx::query("INSERT INTO audio_files (file, created_at) VALUES ('audio/old.wav', '')")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let db = Database::new(
+            pool,
+            crate::database::credentials::CredentialCipher::new(&[0; 32]).unwrap(),
+            crate::events::EventBus::new(),
+        );
+        let src = tempdir().unwrap();
+        let dst = tempdir().unwrap();
+        write(src.path(), "audio/old.wav", b"legacy sound");
+        write(src.path(), "audio/old.peaks.json", b"[]");
+        let unrelated = write(src.path(), "audio/other.wav", b"unrelated");
+        let pending = prepare_output(&db, &[], src.path(), dst.path())
+            .await
+            .unwrap();
+        assert_eq!(pending.finish(true), 2);
+        assert_eq!(
+            fs::read(dst.path().join("audio/old.wav")).unwrap(),
+            b"legacy sound"
+        );
+        assert_eq!(
+            fs::read(dst.path().join("audio/old.peaks.json")).unwrap(),
+            b"[]"
+        );
+        assert!(unrelated.exists());
+    }
+
     #[tokio::test]
     async fn switching_output_waits_for_material_publication() {
         let root = tempdir().unwrap();
         let state = crate::state::test_state(root.path()).await;
         let name = "录播截图_17_0-00.000.png";
-        screenshot::save_recording_screenshot(
-            state.clone(),
-            name.into(),
-            "data:image/png;base64,iVBORw0KGgo=".into(),
-        )
-        .await
-        .unwrap();
+        write(
+            root.path(),
+            &format!("output/screenshots/{name}"),
+            b"legacy image",
+        );
         let operation = crate::material::output_operation().await;
         write(root.path(), "output/live.mp4", b"video");
         let next = root.path().join("next");
-        let switch = crate::handlers::config::set_output_path(
+        let switch = crate::handlers::config::set_output_path_inner(
             state.clone(),
             next.to_string_lossy().into_owned(),
         );
@@ -539,11 +566,8 @@ mod tests {
                 .await
                 .is_err()
         );
-        write(
-            root.path(),
-            "output/live.danmu.json",
-            br#"[{"ts":123,"type":"danmu","content":"hello"}]"#,
-        );
+        let legacy_sidecar = br#"[{"ts":123,"type":"danmu","content":"hello"}]"#;
+        write(root.path(), "output/live.danmu.json", legacy_sidecar);
         state
             .db
             .add_video(
@@ -558,8 +582,10 @@ mod tests {
             .unwrap();
         drop(operation);
         switch.await.unwrap();
-        let danmus = crate::material::load_danmus(&next.join("live.mp4")).await;
-        assert_eq!(danmus[0].content, "hello");
+        assert_eq!(
+            fs::read(next.join("live.danmu.json")).unwrap(),
+            legacy_sidecar
+        );
         assert_eq!(
             screenshot::list_recording_screenshots(state).await.unwrap(),
             [name]

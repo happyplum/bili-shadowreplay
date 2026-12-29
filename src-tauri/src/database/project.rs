@@ -3,7 +3,6 @@ use sqlx::sqlite::SqliteArguments;
 use sqlx::types::Json;
 use sqlx::Sqlite;
 
-use super::audio::AudioRow;
 use super::upload::{insert_upload, UploadRow};
 use super::video::VideoRow;
 use super::Database;
@@ -35,8 +34,6 @@ pub struct ProjectRow {
 #[derive(serde::Serialize, sqlx::FromRow)]
 pub struct ProjectIndexRow {
     pub id: i64,
-    pub room_id: String,
-    pub platform: String,
     pub title: String,
     pub note: String,
     pub updated_at: String,
@@ -74,23 +71,6 @@ impl Database {
         )
     }
 
-    pub(crate) async fn project_audio_files(
-        &self,
-        ids: &[i64],
-    ) -> Result<Vec<AudioRow>, DatabaseError> {
-        if ids.is_empty() {
-            return Ok(Vec::new());
-        }
-        Ok(
-            sqlx::query_as(
-                "SELECT * FROM audio_files WHERE id IN (SELECT value FROM json_each(?))",
-            )
-            .bind(Json(ids))
-            .fetch_all(&self.pool)
-            .await?,
-        )
-    }
-
     pub(crate) async fn project_material_covers(
         &self,
         ids: &[i64],
@@ -106,39 +86,14 @@ impl Database {
         .await?)
     }
 
+    /// Only absent rows authorize removal, not a failed query or unreadable metadata.
     pub(crate) async fn missing_project_materials(&self, ids: &[i64]) -> Vec<i64> {
-        self.missing_project_ids(
-            ids,
-            "SELECT value FROM json_each(?) WHERE value NOT IN (SELECT id FROM videos) ORDER BY key",
-            |id| self.get_video(id),
-        )
-        .await
-    }
-
-    pub(crate) async fn missing_project_audio_files(&self, ids: &[i64]) -> Vec<i64> {
-        self.missing_project_ids(
-            ids,
-            "SELECT value FROM json_each(?) WHERE value NOT IN (SELECT id FROM audio_files) ORDER BY key",
-            |id| self.get_audio_file(id),
-        )
-        .await
-    }
-
-    // Replay deletions in timeline order: removing a clip can reanchor audio.
-    // Only absence authorizes removal, not a failed query or unreadable metadata.
-    async fn missing_project_ids<T, F>(
-        &self,
-        ids: &[i64],
-        query: &str,
-        lookup: impl Fn(i64) -> F,
-    ) -> Vec<i64>
-    where
-        F: std::future::Future<Output = Result<T, DatabaseError>>,
-    {
         if ids.is_empty() {
             return Vec::new();
         }
-        if let Ok(missing) = sqlx::query_scalar(query)
+        if let Ok(missing) = sqlx::query_scalar(
+            "SELECT value FROM json_each(?) WHERE value NOT IN (SELECT id FROM videos) ORDER BY key",
+        )
             .bind(Json(ids))
             .fetch_all(&self.pool)
             .await
@@ -147,28 +102,23 @@ impl Database {
         }
         let mut missing = Vec::new();
         for &id in ids {
-            if let Err(DatabaseError::DB(sqlx::Error::RowNotFound)) = lookup(id).await {
+            if let Err(DatabaseError::DB(sqlx::Error::RowNotFound)) = self.get_video(id).await {
                 missing.push(id);
             }
         }
         missing
     }
 
-    /// Paged discovery for the assistant; upload profiles and edit timelines never enter model context.
+    /// MCP discovery does not need the full timeline or upload profile.
     pub async fn project_index(
         &self,
-        room: Option<(&str, &str)>,
         offset: i64,
         limit: i64,
     ) -> Result<Vec<ProjectIndexRow>, DatabaseError> {
-        let (platform, room_id) = room.map_or((None, None), |(p, id)| (Some(p), Some(id)));
         Ok(sqlx::query_as(
-            "SELECT id, room_id, platform, title, note, updated_at FROM projects
-             WHERE (?1 IS NULL OR (platform = ?1 AND room_id = ?2))
-             ORDER BY updated_at DESC, id DESC LIMIT ?3 OFFSET ?4",
+            "SELECT id, title, note, updated_at FROM projects
+             ORDER BY updated_at DESC, id DESC LIMIT ? OFFSET ?",
         )
-        .bind(platform)
-        .bind(room_id)
         .bind(limit)
         .bind(offset)
         .fetch_all(&self.pool)
@@ -293,16 +243,6 @@ impl Database {
         Ok(replaced)
     }
 
-    pub async fn set_project_cover(&self, id: i64, cover: &str) -> Result<(), DatabaseError> {
-        sqlx::query("UPDATE projects SET cover = $1 WHERE id = $2")
-            .bind(cover)
-            .bind(id)
-            .execute(&self.pool)
-            .await?;
-        self.notify_change(DataChange::Projects);
-        Ok(())
-    }
-
     pub async fn mark_project_posted(&self, id: i64, bvid: &str) -> Result<(), DatabaseError> {
         sqlx::query("UPDATE projects SET status = 1, bvid = $1 WHERE id = $2")
             .bind(bvid)
@@ -359,9 +299,7 @@ mod tests {
         sqlx::raw_sql(
             "INSERT INTO videos (id, room_id, cover, file, note, length, size, status, bvid, title, desc, tags, area, created_at, platform)
              VALUES (1, '1', '', 'a.mp4', '', 10, 1, 0, '', '', '', '', 0, '', 'bilibili'),
-                    (2, '1', '', 'b.mp4', '', 20, 1, 0, '', '', '', '', 0, '', 'bilibili');
-             INSERT INTO audio_files (id, file, created_at)
-             VALUES (1, 'audio/a.wav', ''), (9007199254740993, 'audio/b.wav', '');",
+                    (2, '1', '', 'b.mp4', '', 20, 1, 0, '', '', '', '', 0, '', 'bilibili');",
         )
         .execute(&db.pool)
         .await
@@ -373,21 +311,16 @@ mod tests {
         let db = database().await;
         seed_assets(&db).await;
         assert!(db.project_videos(&[]).await.unwrap().is_empty());
-        assert!(db.project_audio_files(&[]).await.unwrap().is_empty());
 
         let mut ids = vec![404; 33_000];
         ids.extend([2, 2, 9_007_199_254_740_993, 9_007_199_254_740_993]);
         let videos = db.project_videos(&ids).await.unwrap();
         assert_eq!(videos.len(), 1);
         assert_eq!(videos[0].file, "b.mp4");
-        let audio = db.project_audio_files(&ids).await.unwrap();
-        assert_eq!(audio.len(), 1);
-        assert_eq!(audio[0].file, "audio/b.wav");
     }
 
-    #[cfg(feature = "headless")]
     #[tokio::test]
-    async fn project_upload_uses_first_clip_for_frames_but_all_materials_for_danmu() {
+    async fn project_upload_uses_first_clip_for_frames_and_keeps_render_settings() {
         use crate::handlers::upload::{create_upload, get_uploads};
 
         let root = tempfile::tempdir().unwrap();
@@ -396,14 +329,14 @@ mod tests {
         seed_assets(db).await;
         sqlx::raw_sql(
             "UPDATE videos SET duration = length, cover = 'a.jpg';
-             UPDATE videos SET cover = 'b.jpg', danmu_embedded = 1 WHERE id = 2;",
+             UPDATE videos SET cover = 'b.jpg' WHERE id = 2;",
         )
         .execute(&db.pool)
         .await
         .unwrap();
         let mut timeline =
             crate::project::Timeline::from_materials(&[(2, 3.0), (1, 2.0), (2, 1.0)]);
-        timeline.danmu = true;
+        timeline.render_settings.frame_interpolation = true;
         timeline.render_settings.bitrate_kbps = 5000;
         let row = db
             .add_project(&ProjectRow {
@@ -425,13 +358,6 @@ mod tests {
         assert_eq!(view.render_settings, timeline.render_settings);
         assert_eq!(view.display_cover, "b.jpg");
         assert_eq!(view.video.unwrap().path, "b.mp4");
-        assert!(view.danmu && view.danmu_embedded && !view.danmu_available);
-
-        let output = root.path().join("output");
-        std::fs::create_dir_all(&output).unwrap();
-        std::fs::write(output.join("a.danmu.json"), "[]").unwrap();
-        let view = get_uploads(state.clone()).await.unwrap().pop().unwrap();
-        assert!(view.danmu_available && !view.danmu_embedded);
 
         sqlx::query("DELETE FROM videos WHERE id = 2")
             .execute(&db.pool)
@@ -439,15 +365,11 @@ mod tests {
             .unwrap();
         let view = get_uploads(state).await.unwrap().pop().unwrap();
         assert!(view.video.is_none() && view.display_cover.is_empty());
-        assert!(view.danmu_available);
     }
 
-    #[cfg(feature = "headless")]
     #[tokio::test]
     async fn project_list_uses_only_first_clip_covers_and_preserves_list_order() {
-        use crate::handlers::project::{
-            get_media_list_item, get_projects, MediaKind, MediaListItem,
-        };
+        use crate::handlers::project::get_projects;
 
         let root = tempfile::tempdir().unwrap();
         let state = crate::state::test_state(root.path()).await;
@@ -501,16 +423,15 @@ mod tests {
                 ("1", "first.jpg", 2, 5.0),
             ]
         );
+        assert!(views[2].unavailable_reason.is_some());
+        assert_eq!(views[2].project.timeline, "invalid");
+        assert!(views[0].unavailable_reason.is_none());
+        let page = db.project_index(1, 2).await.unwrap();
+        assert_eq!(
+            [page[0].id, page[1].id],
+            [views[1].project.id, views[2].project.id]
+        );
         // A malformed length must not hide an otherwise readable thumbnail.
-        for view in views {
-            let card = get_media_list_item(state.clone(), MediaKind::Project, view.project.id)
-                .await
-                .unwrap();
-            let MediaListItem::Project { cover, .. } = card else {
-                panic!("expected a project card");
-            };
-            assert_eq!(cover, view.display_cover);
-        }
         assert_eq!(db.get_video_cover(2).await.unwrap(), "other.jpg");
         assert!(matches!(
             db.get_video_cover(404).await,
@@ -518,7 +439,6 @@ mod tests {
         ));
     }
 
-    #[cfg(feature = "headless")]
     #[tokio::test]
     async fn project_creation_keeps_clip_order_repeats_and_readable_legacy_rows() {
         let root = tempfile::tempdir().unwrap();
@@ -528,8 +448,6 @@ mod tests {
             let view = crate::handlers::project::create_project(
                 state.clone(),
                 "test".into(),
-                "1".into(),
-                "bilibili".into(),
                 vec![2, 404, 1, 2],
             )
             .await
@@ -554,21 +472,16 @@ mod tests {
     async fn editor_checks_report_only_absent_ids_in_request_order() {
         let db = database().await;
         seed_assets(&db).await;
-        sqlx::raw_sql(
-            "UPDATE videos SET length = 'invalid' WHERE id = 1;
-             UPDATE audio_files SET size = 'invalid' WHERE id = 1;",
-        )
-        .execute(&db.pool)
-        .await
-        .unwrap();
+        sqlx::raw_sql("UPDATE videos SET length = 'invalid' WHERE id = 1")
+            .execute(&db.pool)
+            .await
+            .unwrap();
         let large = 9_007_199_254_740_993;
         let ids = [17, 1, large, 2, 4];
         assert_eq!(db.missing_project_materials(&ids).await, [17, large, 4]);
-        assert_eq!(db.missing_project_audio_files(&ids).await, [17, 2, 4]);
 
         db.pool.close().await;
         assert!(db.missing_project_materials(&ids).await.is_empty());
-        assert!(db.missing_project_audio_files(&ids).await.is_empty());
     }
 
     #[tokio::test]

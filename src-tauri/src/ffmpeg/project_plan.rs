@@ -6,8 +6,8 @@
 //! and stretch of command line), and lets segments render side by side.
 //!
 //! Cuts lie on the output's frame grid by where they fall in the project, so
-//! the frames of the segments add up to the project's length, and nothing
-//! drifts from the subtitles, danmaku and overlays laid out in project time.
+//! the frames of the segments add up to the project's length and later clips
+//! stay aligned with the editor's timeline.
 //! Sound is counted in samples from each segment's start instead: it then does
 //! not depend on where the segment is, and what that leaves over adds up to
 //! microseconds.

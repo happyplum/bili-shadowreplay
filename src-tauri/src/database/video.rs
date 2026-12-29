@@ -1,11 +1,9 @@
 use super::Database;
 use super::DatabaseError;
 use crate::events::DataChange;
-use recorder::platforms::bilibili::profile::Profile;
 
-/// A material (素材): one video file in the output directory, usually cut from
-/// a recording. Projects (切片) arrange materials; the upload columns remain for
-/// materials posted directly by the assistant and MCP tools.
+/// A video in the local material library. Existing rows also retain source
+/// identifiers and submission history from previous versions.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize, sqlx::FromRow)]
 pub struct VideoRow {
     pub id: i64,
@@ -27,7 +25,7 @@ pub struct VideoRow {
     #[sqlx(default)]
     #[serde(default)]
     pub live_id: String,
-    /// [`MaterialSource`] JSON, empty when unknown.
+    /// Opaque recording metadata from earlier versions.
     #[sqlx(default)]
     #[serde(default)]
     pub source: String,
@@ -35,40 +33,13 @@ pub struct VideoRow {
     #[sqlx(default)]
     #[serde(default)]
     pub duration: f64,
-    /// Danmaku burned into the picture when the material was made. Such a
-    /// material keeps no danmaku of its own, so nothing is burned in again.
+    /// Legacy recordings may already include burned-in comments.
     #[sqlx(default)]
     #[serde(default)]
     pub danmu_embedded: bool,
 }
 
-/// Where a material was cut from, in seconds from the recording's playlist start.
-#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
-pub struct MaterialSource {
-    pub ranges: Vec<crate::ffmpeg::Range>,
-    #[serde(default)]
-    pub local_offset: i64,
-    /// Actual placements in material seconds. Older rows only have ranges.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub timing: Vec<crate::ffmpeg::ClipTiming>,
-}
-
 impl Database {
-    pub async fn get_videos(
-        &self,
-        platform: &str,
-        room_id: &str,
-    ) -> Result<Vec<VideoRow>, DatabaseError> {
-        let videos = sqlx::query_as::<_, VideoRow>(
-            "SELECT * FROM videos WHERE platform = ? AND room_id = ?",
-        )
-        .bind(platform)
-        .bind(room_id)
-        .fetch_all(&self.pool)
-        .await?;
-        Ok(videos)
-    }
-
     pub async fn get_video(&self, id: i64) -> Result<VideoRow, DatabaseError> {
         Ok(
             sqlx::query_as::<_, VideoRow>("SELECT * FROM videos WHERE id = $1")
@@ -87,26 +58,13 @@ impl Database {
         self.finish_video_update(result)
     }
 
-    /// Only legacy uploads copy the submitted profile back to the material.
-    /// Neither path owns the note, which may have changed during submission.
-    pub async fn mark_video_posted(
-        &self,
-        id: i64,
-        bvid: &str,
-        legacy: Option<&Profile>,
-    ) -> Result<(), DatabaseError> {
-        let update = match legacy {
-            Some(profile) => sqlx::query(
-                "UPDATE videos SET status = 1, title = ?, desc = ?, tags = ?, area = ?, bvid = ?
-                 WHERE id = ?",
-            )
-            .bind(&profile.title)
-            .bind(&profile.desc)
-            .bind(&profile.tag)
-            .bind(profile.tid as i64),
-            None => sqlx::query("UPDATE videos SET status = 1, bvid = ? WHERE id = ?"),
-        };
-        let result = update.bind(bvid).bind(id).execute(&self.pool).await?;
+    /// Publishing must not overwrite a title or note edited during the upload.
+    pub async fn mark_video_posted(&self, id: i64, bvid: &str) -> Result<(), DatabaseError> {
+        let result = sqlx::query("UPDATE videos SET status = 1, bvid = ? WHERE id = ?")
+            .bind(bvid)
+            .bind(id)
+            .execute(&self.pool)
+            .await?;
         self.finish_video_update(result)
     }
 

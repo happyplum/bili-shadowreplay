@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/danmu_stream", "crates/ffmpeg_utils", "crates/native-overlay", "crates/recorder", "crates/recording_catalog", "crates/recording_storage", "crates/whisper-cpp-rs"]
+members = ["crates/ffmpeg_utils", "crates/native-overlay", "crates/recorder"]
 resolver = "2"
 
 [workspace.package]
@@ -28,58 +28,42 @@ workspace = true
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
 
 [dependencies]
-anyhow = { version = "1", optional = true }
-fs2 = { version = "0.4", optional = true }
-minisign-verify = { version = "0.2", optional = true }
-semver = { version = "1", optional = true }
-walkdir = { version = "2", optional = true }
-danmu_stream = { path = "crates/danmu_stream" }
+anyhow = "1"
+fs2 = "0.4"
+minisign-verify = "0.2"
+semver = "1"
+walkdir = "2"
 ffmpeg_utils = { path = "crates/ffmpeg_utils" }
 native-overlay = { path = "crates/native-overlay" }
 recorder = { path = "crates/recorder" }
-recording_storage = { workspace = true }
-recording_catalog = { path = "crates/recording_catalog" }
 serde_json = "1.0"
 sha2 = "0.10"
 png = "0.17.16"
-reqwest = { workspace = true}
-serde_derive = "1.0.158"
-serde = "1.0.158"
-serde_repr = "0.1"
+reqwest = { workspace = true, features = ["blocking"] }
+serde = { version = "1.0.158", features = ["derive"] }
 sysinfo = "0.32.0"
-m3u8-rs = { workspace = true }
 chrono = { version = "0.4.24", features = ["serde"] }
 toml = "0.9"
-tokio = { version = "1.27.0", features = ["process", "fs", "sync"] }
+tokio = { version = "1.27.0", features = ["process", "fs", "sync", "macros", "time", "rt-multi-thread", "net"] }
 platform-dirs = "0.3.0"
 log = "0.4.22"
 simplelog = "0.12.2"
 sqlx = { version = "0.8", features = ["runtime-tokio", "sqlite"] }
 rand = { workspace = true }
 base64 = { workspace = true }
-# Rasterize only the bundled, path-based emoji artwork for saved project exports.
-include_dir = "0.7.4"
-resvg = { version = "0.46.0", default-features = false }
 ring = "0.17"
 keyring = { version = "4.2", optional = true }
 async-trait = { workspace = true }
-whisper-cpp-rs = { path = "crates/whisper-cpp-rs" }
-hound = "3.5.1"
 uuid = { workspace = true }
-axum = { version = "0.7", features = ["macros", "multipart"] }
-tower-http = { version = "0.6", features = ["cors", "fs", "limit"] }
-futures-core = "0.3"
+axum = { version = "0.7", features = ["macros"] }
+tower-http = { version = "0.6", features = ["cors", "fs"] }
 futures = "0.3"
-clap = { version = "4.5.37", features = ["derive", "env"] }
 url = "2.5.4"
-srtparse = "0.2.0"
 thiserror = "2"
 regex = "1.13"
-sanitize-filename = "0.6.0"
 tempfile = "3.20.0"
 fontdb = { version = "0.23", default-features = false, features = ["fs", "fontconfig"] }
 ttf-parser = { version = "0.25", default-features = false, features = ["std"] }
-socketioxide = "0.17.2"
 sentry = { version = "0.46.0", features = ["log", "logs"] }
 # Use Rig's core crate directly. The facade crate enables every provider and
 # vector-store integration by default, which would add unnecessary native
@@ -87,6 +71,8 @@ sentry = { version = "0.46.0", features = ["log", "logs"] }
 rig-core = { version = "0.40.0", default-features = false, features = ["derive", "rustls"] }
 
 [dev-dependencies]
+hound = "3.5.1"
+axum = { version = "0.7", features = ["multipart"] }
 # Dependency crates do not inherit cfg(test); opt in only for application tests.
 ffmpeg_utils = { path = "crates/ffmpeg_utils", features = ["cli-test-oracles"] }
 rig-core = { version = "0.40.0", default-features = false, features = ["test-utils"] }
@@ -98,10 +84,6 @@ tower = { version = "0.5", features = ["util"] }
 # choose a supported device/codec before falling back to the CPU renderer.
 ffmpeg_utils = { path = "crates/ffmpeg_utils", features = ["vulkan-video"] }
 native-overlay = { path = "crates/native-overlay", features = ["vulkan"] }
-sherpa-onnx = { version = "1.13.4", default-features = false, features = ["shared"] }
-
-[target.'cfg(not(windows))'.dependencies]
-sherpa-onnx = "1.13.4"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 ffmpeg_utils = { path = "crates/ffmpeg_utils", features = ["vulkan-video"] }
@@ -113,105 +95,53 @@ plist = "1.7"
 # this feature is used for production builds or when `devPath` points to the filesystem
 # DO NOT REMOVE!!
 custom-protocol = ["tauri/custom-protocol"]
-cuda = ["whisper-cpp-rs/cuda"]
-headless = []
-e2e = ["headless", "danmu_stream/e2e"]
-default = ["gui", "credential-encryption"]
+e2e = ["recorder/e2e"]
+default = ["credential-encryption"]
 credential-encryption = ["dep:keyring"]
-gui = [
-    "dep:anyhow",
-    "dep:fs2",
-    "dep:minisign-verify",
-    "dep:semver",
-    "dep:walkdir",
-    "reqwest/blocking",
-    "tauri",
-    "tauri-plugin-single-instance",
-    "tauri-plugin-dialog",
-    "tauri-plugin-shell",
-    "tauri-plugin-fs",
-    "tauri-plugin-http",
-    "tauri-plugin-sql",
-    "tauri-utils",
-    "tauri-plugin-os",
-    "tauri-plugin-notification",
-    "tauri-plugin-deep-link",
-    "tauri-plugin-autostart",
-    "tauri-plugin-updater",
-    "tauri-plugin-process",
-    "fix-path-env",
-    "tauri-build",
-    "objc2-app-kit",
-    "objc2-foundation",
-]
-
 [dependencies.tauri]
 version = "2"
 features = ["protocol-asset", "tray-icon"]
-optional = true
 
 [dependencies.tauri-plugin-single-instance]
 version = "2"
-optional = true
-features = ["deep-link"]
 
 [dependencies.tauri-plugin-dialog]
 version = "2"
-optional = true
 
 [dependencies.tauri-plugin-shell]
 version = "2"
-optional = true
-
-[dependencies.tauri-plugin-fs]
-version = "2"
-optional = true
 
 [dependencies.tauri-plugin-http]
 version = "2"
-optional = true
 
 [dependencies.tauri-plugin-sql]
 version = "2"
-optional = true
 features = ["sqlite"]
 
 [dependencies.tauri-utils]
 version = "2"
-optional = true
 
 [dependencies.tauri-plugin-os]
 version = "2"
-optional = true
 
 [dependencies.tauri-plugin-notification]
 version = "2"
-optional = true
-
-[dependencies.tauri-plugin-deep-link]
-version = "2"
-optional = true
 
 [dependencies.tauri-plugin-autostart]
 version = "=2.5.0"
-optional = true
 
 [dependencies.tauri-plugin-updater]
 version = "=2.9.0"
-optional = true
 
 [dependencies.tauri-plugin-process]
 version = "=2.3.0"
-optional = true
 
 [dependencies.fix-path-env]
 git = "https://github.com/tauri-apps/fix-path-env-rs"
-optional = true
 
 [build-dependencies.tauri-build]
 version = "2"
 features = []
-optional = true
 
 # Set the window title without losing the custom traffic light position; see
 # `set_window_title`. Same versions as the ones wry and tao already pull in.
@@ -219,28 +149,23 @@ optional = true
 version = "0.3"
 default-features = false
 features = ["std", "NSResponder", "NSView", "NSWindow"]
-optional = true
 
 [target.'cfg(target_os = "macos")'.dependencies.objc2-foundation]
 version = "0.3"
 default-features = false
 features = ["std", "NSString"]
-optional = true
-
 
 [workspace.dependencies]
 # Crates shared by the app and the workspace members. Declared once here so a
 # single version is resolved and compiled instead of one copy per crate.
 # Avoid redundant must_use attributes in generated futures on Rust 1.99.
 async-trait = "0.1.92"
-recording_storage = { path = "crates/recording_storage" }
 reqwest = { version = "0.12", features = ["json", "multipart", "gzip"] }
 uuid = { version = "1.4", features = ["v4"] }
 base64 = "0.22"
 md5 = "0.8"
 pct-str = "2.0"
 rand = "0.10"
-m3u8-rs = "6.0"
 
 # ffmpeg-sys-next 9's unoptimized build script overflows Windows' 1 MiB
 # executable stack. Build scripts are unoptimized even in release by default,

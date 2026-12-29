@@ -1,23 +1,21 @@
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { platform } from "@tauri-apps/plugin-os";
 import { readable } from "svelte/store";
-import { TAURI_ENV } from "./invoker";
 
 // App windows draw their own title bar: on macOS the native one is overlaid
 // (traffic lights stay native), elsewhere decorations are off entirely.
 
 /** Whether the macOS traffic lights sit over the top-left of the window. */
-export const MAC_TRAFFIC_LIGHTS = TAURI_ENV && platform() === "macos";
+export const MAC_TRAFFIC_LIGHTS = platform() === "macos";
 
 /** Whether the title bar has to draw minimize / maximize / close itself. */
-export const CUSTOM_WINDOW_CONTROLS = TAURI_ENV && !MAC_TRAFFIC_LIGHTS;
+export const CUSTOM_WINDOW_CONTROLS = !MAC_TRAFFIC_LIGHTS;
 
 /** Padding that clears the macOS traffic lights from the window's left edge. */
 export const TRAFFIC_LIGHTS_INSET = 88;
 
 /** Read native state now and on resize. Tauri may finish registering after unmount. */
 export function watchWindowResize(sync: () => void, onError: (error: unknown) => void) {
-  if (!TAURI_ENV) return () => {};
   let disposed = false;
   let unlisten: (() => void) | undefined;
   void getCurrentWindow().onResized(() => {
@@ -36,11 +34,10 @@ export function watchWindowResize(sync: () => void, onError: (error: unknown) =>
   };
 }
 
-/** Maximized / fullscreen state of the current window; static outside Tauri. */
+/** Maximized / fullscreen state of the current window. */
 export const windowState = readable(
   { maximized: false, fullscreen: false },
   (set) => {
-    if (!TAURI_ENV) return;
     const appWindow = getCurrentWindow();
     let revision = 0;
     const sync = async () => {
@@ -73,7 +70,6 @@ const INTERACTIVE =
  * non-interactive descendants such as titles and labels.
  */
 export function windowDrag(node: HTMLElement) {
-  if (!TAURI_ENV) return {};
 
   const appWindow = getCurrentWindow();
   let pressX = 0;

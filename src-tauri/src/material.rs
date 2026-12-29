@@ -1,13 +1,11 @@
-//! Files that belong to a material (an entry of the `videos` table) and share
-//! its file stem: thumbnail, cached subtitles, the danmaku cut
-//! from its recording and waveform peaks.
+//! Managed material files, covers and cached waveform peaks. Legacy
+//! sidecars still move and are deleted with their parent material.
 
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock};
 
 use ffmpeg_utils::{decode_audio_timeline, AudioDecodeOptions, AudioSink};
-use recorder::danmu::DanmuEntry;
 use serde::{Deserialize, Serialize};
 use tokio::sync::{OwnedRwLockReadGuard, OwnedRwLockWriteGuard, RwLock};
 
@@ -28,35 +26,6 @@ pub const PEAKS_PER_SECOND: u32 = 50;
 const PEAKS_SAMPLE_RATE: u32 = 8000;
 const PEAKS_VERSION: u32 = 2;
 
-pub fn danmu_path(video: &Path) -> PathBuf {
-    video.with_extension("danmu.json")
-}
-
-/// Check the video and its conventional sidecars before reusing a stem.
-/// A dangling link still occupies the name, even if its target is gone.
-pub(crate) fn output_name_occupied(path: &Path) -> bool {
-    path.symlink_metadata().is_ok()
-        || all_sidecar_paths(path).any(|sidecar| sidecar.symlink_metadata().is_ok())
-}
-
-pub(crate) fn unused_output_path(path: PathBuf) -> PathBuf {
-    if !output_name_occupied(&path) {
-        return path;
-    }
-    let stem = path
-        .file_stem()
-        .and_then(|stem| stem.to_str())
-        .unwrap_or("clip");
-    let extension = path
-        .extension()
-        .and_then(|ext| ext.to_str())
-        .unwrap_or("mp4");
-    (1..)
-        .map(|index| path.with_file_name(format!("{stem}_{index}.{extension}")))
-        .find(|candidate| !output_name_occupied(candidate))
-        .unwrap_or(path)
-}
-
 pub fn peaks_path(video: &Path) -> PathBuf {
     video.with_extension("peaks.json")
 }
@@ -68,7 +37,7 @@ pub fn sidecar_paths(video: &Path) -> Vec<PathBuf> {
         video.with_extension("wav"),
         video.with_extension("mp3"),
         video.with_extension("opus"),
-        danmu_path(video),
+        video.with_extension("danmu.json"),
         peaks_path(video),
     ]
 }
@@ -130,27 +99,6 @@ pub(crate) async fn write_sidecar(path: &Path, content: Vec<u8>) -> io::Result<(
     #[cfg(not(windows))]
     pending.persist(path).map_err(|e| e.error)?;
     Ok(())
-}
-
-/// Save danmaku with `ts` in milliseconds from the start of the material.
-pub async fn save_danmus(video: &Path, danmus: &[DanmuEntry]) -> Result<(), String> {
-    let path = danmu_path(video);
-    let content = serde_json::to_vec(danmus).map_err(|e| e.to_string())?;
-    write_sidecar(&path, content)
-        .await
-        .map_err(|e| format!("写入素材弹幕失败: {} ({e})", path.display()))
-}
-
-/// Danmaku saved with the material; empty when it has none.
-pub async fn load_danmus(video: &Path) -> Vec<DanmuEntry> {
-    let path = danmu_path(video);
-    let Ok(content) = tokio::fs::read(&path).await else {
-        return Vec::new();
-    };
-    serde_json::from_slice(&content).unwrap_or_else(|e| {
-        log::warn!("Invalid material danmaku {}: {e}", path.display());
-        Vec::new()
-    })
 }
 
 /// Peak amplitude (0-255) of each 1/[`PEAKS_PER_SECOND`] s of audio.
@@ -240,40 +188,25 @@ mod tests {
     use ffmpeg_utils::ffmpeg_command;
 
     #[test]
-    fn material_names_skip_existing_videos_and_orphan_sidecars() {
-        let directory = tempfile::tempdir().unwrap();
-        let root = directory.path();
-        let requested = root.join("直播.01.mp4");
-        for name in ["直播.01.tmp.mp4", "直播.01.json", "直播.02.srt"] {
-            std::fs::write(root.join(name), b"unrelated").unwrap();
-        }
-        assert_eq!(unused_output_path(requested.clone()), requested);
-        for name in [
-            "直播.01.jpg",
-            "直播.01_1.srt",
-            "直播.01_2.peaks.json",
-            "直播.01_3.danmu.json",
-            "直播.01_4.wav",
-            "直播.01_5.mp3",
-            "直播.01_6.opus",
-            "直播.01_7.ass",
-            "直播.01_8.mp4",
+    fn material_moves_include_legacy_sidecars_but_deletion_uses_the_recorded_cover() {
+        let video = Path::new("clip.mp4");
+        let all = all_sidecar_paths(video).collect::<Vec<_>>();
+        for suffix in [
+            "jpg",
+            "ass",
+            "srt",
+            "peaks.json",
+            "danmu.json",
+            "wav",
+            "mp3",
+            "opus",
         ] {
-            std::fs::write(root.join(name), b"keep").unwrap();
+            assert!(all.contains(&video.with_extension(suffix)));
         }
-        assert_eq!(unused_output_path(requested), root.join("直播.01_9.mp4"));
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn dangling_cover_link_still_occupies_the_material_name() {
-        let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("clip.mp4");
-        std::os::unix::fs::symlink("missing.jpg", path.with_extension("jpg")).unwrap();
-        assert_eq!(
-            unused_output_path(path),
-            directory.path().join("clip_1.mp4")
-        );
+        let deleted = sidecar_paths(video);
+        assert!(!deleted.contains(&video.with_extension("jpg")));
+        assert!(!deleted.contains(&video.with_extension("ass")));
+        assert!(deleted.contains(&peaks_path(video)));
     }
 
     #[tokio::test]
@@ -401,67 +334,32 @@ mod tests {
 
         let directory = tempfile::tempdir().unwrap();
         let video = directory.path().join("clip.mp4");
-        let path = danmu_path(&video);
+        let path = peaks_path(&video);
         let other = directory.path().join("other.json");
         std::fs::write(&other, "untouched").unwrap();
         symlink(&other, &path).unwrap();
-        assert!(save_danmus(&video, &[]).await.is_err());
+        assert!(write_sidecar(&path, Vec::new()).await.is_err());
         assert!(path.is_symlink());
         assert_eq!(std::fs::read(&other).unwrap(), b"untouched");
 
         std::fs::remove_file(&path).unwrap();
-        save_danmus(&video, &[]).await.unwrap();
+        write_sidecar(&path, Vec::new()).await.unwrap();
         let mode = |p: &Path| p.metadata().unwrap().permissions().mode() & 0o777;
         assert_eq!(mode(&path), mode(&other));
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o660)).unwrap();
-        save_danmus(&video, &[]).await.unwrap();
+        write_sidecar(&path, Vec::new()).await.unwrap();
         assert_eq!(mode(&path), 0o660);
     }
 
     #[tokio::test]
-    async fn blocked_sidecars_fail_danmaku_saves_but_not_waveform_computation() {
+    async fn blocked_waveform_cache_does_not_prevent_waveform_computation() {
         let directory = tempfile::tempdir().unwrap();
         let video = directory.path().join("clip.mp4");
         let silent = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/video/test.mp4");
         std::fs::copy(silent, &video).unwrap();
-        std::fs::create_dir(danmu_path(&video)).unwrap();
         std::fs::create_dir(peaks_path(&video)).unwrap();
-
-        let error = save_danmus(&video, &[]).await.unwrap_err();
-        assert!(error.contains("clip.danmu.json"));
         assert!(peaks(&video).await.unwrap().peaks.is_empty());
-        assert!(danmu_path(&video).is_dir());
         assert!(peaks_path(&video).is_dir());
-        assert_eq!(directory.path().read_dir().unwrap().count(), 3);
-    }
-
-    #[tokio::test]
-    async fn danmaku_round_trips_and_missing_files_are_empty() {
-        let directory = tempfile::tempdir().unwrap();
-        let video = directory.path().join("clip.mp4");
-        assert!(load_danmus(&video).await.is_empty());
-        let danmus = vec![DanmuEntry {
-            ts: 1500,
-            event_type: "danmu".into(),
-            content: "hi".into(),
-            emoji_content: None,
-            user_name: Some("user".into()),
-            price: None,
-            sc_duration: None,
-        }];
-        save_danmus(&video, &danmus).await.unwrap();
-        assert_eq!(danmu_path(&video), directory.path().join("clip.danmu.json"));
-        let loaded = load_danmus(&video).await;
-        assert_eq!(loaded.len(), 1);
-        assert_eq!((loaded[0].ts, loaded[0].content.as_str()), (1500, "hi"));
-
-        let previous = std::fs::File::open(danmu_path(&video)).unwrap();
-        save_danmus(&video, &[]).await.unwrap();
-        assert_eq!(std::fs::read(danmu_path(&video)).unwrap(), b"[]");
-        assert_eq!(
-            io::read_to_string(previous).unwrap(),
-            serde_json::to_string(&danmus).unwrap()
-        );
-        assert_eq!(directory.path().read_dir().unwrap().count(), 1);
+        assert_eq!(directory.path().read_dir().unwrap().count(), 2);
     }
 }

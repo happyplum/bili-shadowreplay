@@ -5,19 +5,12 @@ use base64::Engine;
 use crate::state::State;
 use crate::state_type;
 
-#[cfg(feature = "gui")]
+#[cfg(not(test))]
 use {
-    recorder::platforms::PlatformType, std::process::Command, tauri::Manager,
-    tauri::State as TauriState, tauri_utils::config::WindowEffectsConfig, tokio::fs::OpenOptions,
-    tokio::io::AsyncWriteExt,
+    std::process::Command,
+    tauri::{Manager, State as TauriState},
+    tauri_utils::config::WindowEffectsConfig,
 };
-
-/// Bring the main window to the front, from a preview window that asked it to
-/// continue something there.
-pub(crate) fn focus_main_window(_state: &State) {
-    #[cfg(feature = "gui")]
-    crate::tray::show_main_window(&_state.app_handle);
-}
 
 /// The bytes of the base64 data URL `data`.
 pub(crate) fn decode_data_url(data: &str) -> Result<Vec<u8>, String> {
@@ -115,26 +108,8 @@ pub(crate) fn parse_json_response<T: for<'de> serde::de::Deserialize<'de>>(
     serde_json::from_str(&trimmed[start..=end]).map_err(|e| e.to_string())
 }
 
-#[allow(dead_code)]
-pub fn copy_dir_all(
-    src: impl AsRef<std::path::Path>,
-    dst: impl AsRef<std::path::Path>,
-) -> std::io::Result<()> {
-    std::fs::create_dir_all(&dst)?;
-    for entry in std::fs::read_dir(src)? {
-        let entry = entry?;
-        let ty = entry.file_type()?;
-        if ty.is_dir() {
-            copy_dir_all(entry.path(), dst.as_ref().join(entry.file_name()))?;
-        } else {
-            std::fs::copy(entry.path(), dst.as_ref().join(entry.file_name()))?;
-        }
-    }
-    Ok(())
-}
-
-#[cfg(feature = "gui")]
-#[cfg_attr(feature = "gui", tauri::command)]
+#[cfg(not(test))]
+#[tauri::command]
 pub fn show_in_folder(path: String) {
     #[cfg(target_os = "windows")]
     {
@@ -199,15 +174,7 @@ impl DiskInfo {
     }
 }
 
-mod disk_info;
-pub use disk_info::StoragePoolInfo;
-
-#[cfg_attr(feature = "gui", tauri::command)]
-pub async fn get_disk_info() -> Result<Vec<StoragePoolInfo>, ()> {
-    disk_info::local_storage_pools().await
-}
-
-#[cfg_attr(feature = "gui", tauri::command)]
+#[cfg_attr(not(test), tauri::command)]
 pub async fn console_log(_state: state_type!(), level: &str, message: &str) -> Result<(), ()> {
     match level {
         "error" => log::error!("[frontend] {message}"),
@@ -347,33 +314,10 @@ fn disk_info_of(target: &std::path::Path) -> DiskInfo {
     disk_info
 }
 
-#[cfg(feature = "gui")]
-#[tauri::command]
-pub async fn export_to_file(
-    _state: state_type!(),
-    file_name: &str,
-    content: &str,
-) -> Result<(), String> {
-    let mut file = OpenOptions::new()
-        .create(true)
-        .write(true)
-        .truncate(true)
-        .open(file_name)
-        .await
-        .map_err(|e| format!("Open file failed: {e}"))?;
-    if let Err(e) = file.write_all(content.as_bytes()).await {
-        return Err(format!("Write file failed: {e}"));
-    }
-    if let Err(e) = file.flush().await {
-        return Err(format!("Flush file failed: {e}"));
-    }
-    Ok(())
-}
-
-#[cfg(feature = "gui")]
+#[cfg(not(test))]
 #[tauri::command]
 pub async fn open_log_folder(state: state_type!()) -> Result<(), String> {
-    #[cfg(feature = "gui")]
+    #[cfg(not(test))]
     {
         let log_dir = state
             .app_handle
@@ -386,7 +330,7 @@ pub async fn open_log_folder(state: state_type!()) -> Result<(), String> {
 }
 
 /// Open the configured material directory itself, rather than reveal it in its parent.
-#[cfg(feature = "gui")]
+#[cfg(not(test))]
 #[tauri::command]
 pub async fn open_material_folder(state: state_type!()) -> Result<(), String> {
     let output = state.config.read().await.output.clone();
@@ -413,7 +357,7 @@ pub async fn open_material_folder(state: state_type!()) -> Result<(), String> {
 /// Preview windows draw their own title bar (`TitleBar.svelte`): on macOS it
 /// sits under the native traffic lights, elsewhere it replaces the decorations.
 /// Keep the traffic light position in sync with `tauri.macos.conf.json`.
-#[cfg(feature = "gui")]
+#[cfg(not(test))]
 fn with_custom_titlebar<'a, R: tauri::Runtime, M: Manager<R>>(
     builder: tauri::WebviewWindowBuilder<'a, R, M>,
 ) -> tauri::WebviewWindowBuilder<'a, R, M> {
@@ -434,7 +378,7 @@ fn with_custom_titlebar<'a, R: tauri::Runtime, M: Manager<R>>(
 /// again on every title change, which moves the traffic lights back to their
 /// default position. Marking the content view dirty in the same main-thread
 /// turn makes wry re-apply the custom position when it redraws after that.
-#[cfg(feature = "gui")]
+#[cfg(not(test))]
 #[tauri::command]
 pub fn set_window_title(window: tauri::WebviewWindow, title: String) -> Result<(), String> {
     #[cfg(target_os = "macos")]
@@ -468,7 +412,6 @@ pub fn set_window_title(window: tauri::WebviewWindow, title: String) -> Result<(
     }
 }
 
-#[cfg(feature = "gui")]
 struct PreviewWindow {
     label: String,
     url: String,
@@ -479,24 +422,7 @@ struct PreviewWindow {
     error_name: &'static str,
 }
 
-#[cfg(feature = "gui")]
 impl PreviewWindow {
-    fn live(platform: PlatformType, room_id: &str, live_id: &str) -> Self {
-        // Only the Tauri label strips @. The player needs the original room ID.
-        Self {
-            label: format!("Live:{}:{live_id}", room_id.trim_start_matches('@')),
-            url: format!(
-                "index_live.html?platform={}&room_id={room_id}&live_id={live_id}",
-                platform.as_str()
-            ),
-            title: format!("Live[{room_id}] {live_id}"),
-            size: (1200.0, 800.0),
-            min_size: None,
-            html5_drag_drop: false,
-            error_name: "直播窗口",
-        }
-    }
-
     fn material(video_id: i64) -> Self {
         Self {
             label: format!("Clip:{video_id}"),
@@ -515,7 +441,7 @@ impl PreviewWindow {
             url: format!("index_clip.html?project={project_id}"),
             title: format!("Project window:{project_id}"),
             size: (1360.0, 860.0),
-            // Material library, preview and side panel stay side by side.
+            // Keep the material bin and preview usable side by side.
             min_size: Some((1100.0, 680.0)),
             html5_drag_drop: true,
             error_name: "窗口",
@@ -523,7 +449,7 @@ impl PreviewWindow {
     }
 }
 
-#[cfg(feature = "gui")]
+#[cfg(not(test))]
 fn open_or_focus_window(state: &State, preview: PreviewWindow) -> Result<(), String> {
     // 窗口已存在时 build 会直接失败，这里改为聚焦到已有窗口，
     // 否则用户重复点击时没有任何反应。
@@ -568,21 +494,8 @@ fn open_or_focus_window(state: &State, preview: PreviewWindow) -> Result<(), Str
     Ok(())
 }
 
-#[cfg(feature = "gui")]
-#[tauri::command]
-pub async fn open_live(
-    state: state_type!(),
-    platform: String,
-    room_id: String,
-    live_id: String,
-) -> Result<(), String> {
-    log::info!("Open player window: {room_id} {live_id}");
-    let preview = PreviewWindow::live(platform.parse()?, &room_id, &live_id);
-    open_or_focus_window(&state, preview)
-}
-
 /// Preview a material.
-#[cfg(feature = "gui")]
+#[cfg(not(test))]
 #[tauri::command]
 pub async fn open_clip(state: state_type!(), video_id: i64) -> Result<(), String> {
     log::info!("Open material window: {video_id}");
@@ -590,101 +503,15 @@ pub async fn open_clip(state: state_type!(), video_id: i64) -> Result<(), String
 }
 
 /// Edit a project.
-#[cfg(feature = "gui")]
+#[cfg(not(test))]
 #[tauri::command]
 pub async fn open_project(state: state_type!(), project_id: i64) -> Result<(), String> {
     log::info!("Open project window: {project_id}");
     open_or_focus_window(&state, PreviewWindow::project(project_id))
 }
 
-#[cfg_attr(feature = "gui", tauri::command)]
-pub async fn list_folder(_state: state_type!(), path: String) -> Result<Vec<String>, String> {
-    let path = PathBuf::from(path);
-    let entries = std::fs::read_dir(path).map_err(|e| format!("Read directory failed: {e}"))?;
-    let mut files = Vec::new();
-    for entry in entries.flatten() {
-        files.push(entry.path().to_string_lossy().into_owned());
-    }
-    Ok(files)
-}
-
-/// 高级文件名清理函数，全面处理各种危险字符和控制字符
-///
-/// 适用于需要严格文件名清理的场景，支持中文字符
-///
-/// # 参数
-/// - `name`: 需要清理的文件名
-/// - `max_length`: 最大长度限制（默认100字符）
-///
-/// # 返回
-/// 经过全面清理的安全文件名
-#[cfg(feature = "headless")]
-pub fn sanitize_filename_advanced(name: &str, max_length: Option<usize>) -> String {
-    let max_len = max_length.unwrap_or(100);
-
-    // 每个输入字符恰好映射为一个字符，且点号不变。先选取要保留的部分，
-    // 仅在扩展名含点号不超过 10 个字符且能留出主文件名空间时保留它。
-    let (stem, extension) = name
-        .char_indices()
-        .rev()
-        .take(10)
-        .find(|&(_, c)| c == '.')
-        .map(|(dot, _)| name.split_at(dot))
-        .filter(|(_, ext)| ext.chars().count() < max_len)
-        .unwrap_or((name, ""));
-
-    stem.chars()
-        .take(max_len - extension.chars().count())
-        .chain(extension.chars())
-        .map(|c| match c {
-            // 文件系统危险字符
-            '\\' | '/' | ':' | '*' | '?' | '"' | '<' | '>' | '|' => '_',
-            // 控制字符和不可见字符
-            c if c.is_control() => '_',
-            // 保留安全的字符（白名单）
-            c if c.is_alphanumeric()
-                || c == ' '
-                || c == '.'
-                || c == '-'
-                || c == '_'
-                || c == '('
-                || c == ')'
-                || c == '['
-                || c == ']'
-                || c == '《'
-                || c == '》'
-                || c == '（'
-                || c == '）' =>
-            {
-                c
-            }
-            // 其他字符替换为下划线
-            _ => '_',
-        })
-        .collect()
-}
-
 #[cfg(test)]
 mod tests {
-    #[cfg(feature = "gui")]
-    #[test]
-    fn live_window_only_strips_at_signs_from_the_label() {
-        use super::{PlatformType, PreviewWindow};
-
-        let live = PreviewWindow::live(PlatformType::TikTok, "@creator", "42");
-        assert_eq!(live.label, "Live:creator:42");
-        assert_eq!(
-            live.url,
-            "index_live.html?platform=tiktok&room_id=@creator&live_id=42"
-        );
-        assert_eq!(live.title, "Live[@creator] 42");
-        assert_eq!(live.size, (1200.0, 800.0));
-        assert_eq!(live.min_size, None);
-        assert!(!live.html5_drag_drop);
-        assert_eq!(live.error_name, "直播窗口");
-    }
-
-    #[cfg(feature = "gui")]
     #[test]
     fn material_and_project_windows_keep_distinct_routes_and_drag_handling() {
         use super::PreviewWindow;
@@ -713,75 +540,6 @@ mod tests {
         );
         assert!(decode_data_url("data:image/png,hello").is_err());
         assert!(decode_data_url("data:image/png;base64,invalid!").is_err());
-    }
-
-    #[test]
-    #[cfg(feature = "headless")]
-    fn test_sanitize_filename_advanced() {
-        use super::sanitize_filename_advanced;
-
-        assert_eq!(
-            sanitize_filename_advanced("test<>file.txt", None),
-            "test__file.txt"
-        );
-        assert_eq!(sanitize_filename_advanced("文件名.txt", None), "文件名.txt");
-        assert_eq!(
-            sanitize_filename_advanced("《视频》（高清）.mp4", None),
-            "《视频》（高清）.mp4"
-        );
-        assert_eq!(
-            sanitize_filename_advanced("file\x00with\x01control.txt", None),
-            "file_with_control.txt"
-        );
-
-        // 测试空白字符处理（函数不自动移除空白字符）
-        assert_eq!(
-            sanitize_filename_advanced("   .hidden_file.txt   ", None),
-            "   .hidden_file.txt   "
-        );
-        assert_eq!(
-            sanitize_filename_advanced("  normal_file.mp4  ", None),
-            "  normal_file.mp4  "
-        );
-
-        // 测试特殊字符替换
-        assert_eq!(
-            sanitize_filename_advanced("file@#$%^&.txt", None),
-            "file______.txt"
-        );
-
-        // 测试长度限制 - 无扩展名
-        let long_name = "测试".repeat(60);
-        let result = sanitize_filename_advanced(&long_name, Some(10));
-        assert_eq!(result.chars().count(), 10);
-
-        // 测试长度限制 - 有扩展名
-        let long_name_with_ext = format!("{}.txt", "测试".repeat(60));
-        let result = sanitize_filename_advanced(&long_name_with_ext, Some(10));
-        assert!(result.ends_with(".txt"));
-        assert_eq!(result.chars().count(), 10); // 6个测试字符 + .txt (4个字符)
-
-        // 测试短文件名不被截断
-        let short_name = "test.mp4";
-        let result = sanitize_filename_advanced(short_name, Some(50));
-        assert_eq!(result, "test.mp4");
-    }
-
-    #[test]
-    #[cfg(feature = "headless")]
-    fn upload_filename_preserves_only_short_extensions_that_leave_stem_space() {
-        use super::sanitize_filename_advanced;
-
-        for (name, limit, expected) in [
-            ("片段.mp4", 0, ""),
-            ("片段.mp4", 4, "片段.m"),
-            ("片段.mp4", 5, "片.mp4"),
-            ("片段.旧.新?", 4, "片.新_"),
-            ("片段.123456789", 11, "片.123456789"),
-            ("片段.1234567890", 11, "片段.12345678"),
-        ] {
-            assert_eq!(sanitize_filename_advanced(name, Some(limit)), expected);
-        }
     }
 }
 
@@ -824,23 +582,6 @@ mod disk_info_tests {
         let child = output_disk_info(&missing).await.unwrap().unwrap();
         assert_eq!(child.disk, parent.disk);
         assert!(!missing.exists());
-    }
-
-    #[tokio::test]
-    async fn host_disk_info_requires_no_storage_configuration() {
-        let disks = get_disk_info().await.unwrap();
-        assert!(disks
-            .windows(2)
-            .all(|pair| pair[0].mount_points[0] < pair[1].mount_points[0]));
-        assert!(disks.iter().all(|disk| !disk.id.is_empty()
-            && !disk.name.is_empty()
-            && !disk.mount_points.is_empty()
-            && disk.total > 0
-            && disk.free <= disk.total));
-        // Also verifies the same array shape returned by desktop and HTTP.
-        let value = serde_json::to_value(&disks).unwrap();
-        assert!(value.is_array());
-        println!("Local disk snapshot: {value}");
     }
 
     #[cfg(target_os = "macos")]

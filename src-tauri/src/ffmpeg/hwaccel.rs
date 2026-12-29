@@ -286,7 +286,7 @@ pub fn project_quality_args(
     with_output_gop(args)
 }
 
-/// Choose and probe an encoder for project/overlay exports, whose native plans
+/// Choose and probe an encoder for project exports, whose native plans
 /// can bind the Vulkan frame processor. Ordinary conversion callers use
 /// `material_encoder` and retain their existing composition path.
 pub async fn get_render_pipeline(settings: &crate::project::RenderSettings) -> RenderPipeline {
@@ -397,15 +397,6 @@ pub async fn material_encoder(settings: Option<&crate::project::RenderSettings>)
     match settings {
         Some(settings) => get_cpu_render_encoder(settings).await,
         None => get_x264_encoder().await,
-    }
-}
-
-pub(super) async fn material_overlay_pipeline(
-    settings: Option<&crate::project::RenderSettings>,
-) -> RenderPipeline {
-    match settings {
-        Some(settings) => get_render_pipeline(settings).await,
-        None => RenderPipeline::cpu(get_x264_encoder().await),
     }
 }
 

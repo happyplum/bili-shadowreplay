@@ -16,7 +16,7 @@ async function transpile(path) {
 const plain = (value) => JSON.parse(JSON.stringify(value));
 
 const row = (id, status, created_at, metadata = "{}") =>
-  ({ id, task_type: "clip_range", status, message: "", metadata, created_at });
+  ({ id, task_type: "export_project", status, message: "", metadata, created_at });
 
 async function fixture() {
   // With `manual`, each snapshot waits for the test to resolve it with rows.
@@ -202,17 +202,17 @@ test("progress updates preserve order and stay with their task across snapshots"
 
 test("an announced task shows before the backend lists it and hands over to the backend row", async () => {
   const f = await fixture();
-  f.store.announceTask({ id: "clip-1", task_type: "clip_range", metadata: "{}" });
+  f.store.announceTask({ id: "clip-1", task_type: "export_project", metadata: "{}" });
   await f.settle();
   assert.deepEqual(plain(f.tasks.map((task) => [task.id, task.status])), [["clip-1", "pending"]]);
   assert.ok(f.listeners.has("progress-update:clip-1"));
 
   f.listeners.get("progress-update:clip-1")({
-    payload: { id: "clip-1", content: "压制弹幕 40%", progress: { stage: "压制弹幕", processed: 12, total: 30 } },
+    payload: { id: "clip-1", content: "视频补帧 40%", progress: { stage: "视频补帧", processed: 12, total: 30 } },
   });
   assert.equal(f.tasks[0].update.progress.processed, 12);
 
-  f.backend.rows = [{ ...row("clip-1", "processing", "2026-10-18T12:00:00+00:00"), message: "压制弹幕 40%" }];
+  f.backend.rows = [{ ...row("clip-1", "processing", "2026-10-18T12:00:00+00:00"), message: "视频补帧 40%" }];
   await f.refresh();
   assert.equal(f.tasks.length, 1);
   assert.equal(f.tasks[0].status, "processing");
@@ -228,7 +228,7 @@ test("an announced task shows before the backend lists it and hands over to the 
 
 test("settling an announced task the backend never recorded removes it", async () => {
   const f = await fixture();
-  f.store.announceTask({ id: "clip-1", task_type: "clip_range", metadata: "{}" });
+  f.store.announceTask({ id: "clip-1", task_type: "export_project", metadata: "{}" });
   await f.settle();
   f.store.settleTask("clip-1");
   await f.settle();
@@ -238,7 +238,7 @@ test("settling an announced task the backend never recorded removes it", async (
 
 test("a queued task stays listed when its submission settles", async () => {
   const f = await fixture();
-  f.store.announceTask({ id: "encode-1", task_type: "encode_video_subtitle", metadata: "{}" });
+  f.store.announceTask({ id: "encode-1", task_type: "export_project_materials", metadata: "{}" });
   await f.settle();
   // The backend recorded the task before the submission returned.
   f.backend.rows = [row("encode-1", "pending", "2026-10-18T12:00:00+00:00")];
@@ -249,7 +249,7 @@ test("a queued task stays listed when its submission settles", async () => {
 
 test("a snapshot taken before settling cannot drop the announcement", async () => {
   const f = await fixture();
-  f.store.announceTask({ id: "encode-1", task_type: "encode_video_subtitle", metadata: "{}" });
+  f.store.announceTask({ id: "encode-1", task_type: "export_project_materials", metadata: "{}" });
   await f.settle();
   f.backend.manual = true;
   const early = f.startRefresh();
@@ -268,17 +268,13 @@ test("a snapshot taken before settling cannot drop the announcement", async () =
   assert.deepEqual(plain(f.tasks.map((task) => [task.id, task.status])), [["encode-1", "processing"]]);
 });
 
-test("cancellation is remembered only when the cancel request succeeds", async () => {
+test("the task center forwards cancellation and surfaces rejected requests", async () => {
   const f = await fixture();
   await f.store.cancelTask("clip-1");
   assert.equal(f.backend.cancelled, "clip-1");
-  assert.equal(f.store.wasCancelled("clip-1"), true);
-  f.store.settleTask("clip-1");
-  assert.equal(f.store.wasCancelled("clip-1"), false);
 
   f.backend.cancel = new Error("任务尚未进入队列或不支持取消，请稍后重试");
   await assert.rejects(f.store.cancelTask("clip-2"), /稍后重试/);
-  assert.equal(f.store.wasCancelled("clip-2"), false);
 });
 
 test("opening the task center can highlight a task and closing clears it", async () => {

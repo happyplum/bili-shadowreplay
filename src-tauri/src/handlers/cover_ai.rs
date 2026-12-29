@@ -4,16 +4,16 @@
 
 use base64::Engine;
 
-use crate::agent::{llm_prompt, llm_prompt_with_images, LlmImage};
 use crate::config::LlmConfig;
 use crate::database::upload::UploadRow;
 use crate::handlers::upload::{ensure_editable, frame_video_path};
 use crate::handlers::utils::parse_json_response;
+use crate::llm::{llm_prompt, llm_prompt_with_images, LlmImage};
 use crate::project::Timeline;
 use crate::state::State;
 use crate::state_type;
 
-#[cfg(feature = "gui")]
+#[cfg(not(test))]
 use tauri::State as TauriState;
 
 // The style ids in the prompt are the ones `TEXT_STYLES` in
@@ -95,7 +95,7 @@ async fn frame_clip_ranges(state: &State, upload: &UploadRow) -> Option<Vec<(f64
         return None;
     }
     let project = state.db.get_project(upload.source_id).await.ok()?;
-    let timeline = Timeline::parse(&project.timeline).unwrap_or_default();
+    let timeline = Timeline::parse(&project.timeline).ok()?;
     // `frame_video_path` samples the first clip's material, so only the
     // clips cut from that same material can be shown as candidates: on a
     // multi-material timeline the other materials get no candidates. The
@@ -153,7 +153,7 @@ async fn request_frame_suggestion(
 /// model, which picks one plus the title's style and position. A failed or
 /// unparsable answer falls back to a default frame and layout, reported in
 /// `warning`; the frontend composes the title over the returned frame.
-#[cfg_attr(feature = "gui", tauri::command)]
+#[cfg_attr(not(test), tauri::command)]
 pub async fn suggest_upload_cover(
     state: state_type!(),
     id: i64,
@@ -168,7 +168,7 @@ pub async fn suggest_upload_cover(
     } else {
         state.db.get_upload(id).await?
     };
-    ensure_editable(&upload)?;
+    ensure_editable(&state, &upload).await?;
     let video = frame_video_path(&state, &upload)
         .await
         .ok_or_else(|| "没有可用于生成封面的视频画面".to_string())?;
@@ -279,7 +279,7 @@ pub struct CoverDesign {
 }
 
 /// Return an unsaved design, usable by both a human editor and unattended clients.
-#[cfg_attr(feature = "gui", tauri::command)]
+#[cfg_attr(not(test), tauri::command)]
 pub async fn design_upload_cover(
     state: state_type!(),
     id: i64,

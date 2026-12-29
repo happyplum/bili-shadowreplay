@@ -1,6 +1,6 @@
 import { tick } from "svelte";
 import { handleFontPickerKeydown } from "./font-picker";
-import type { SubtitleFontFamily } from "./subtitle-fonts";
+import type { CoverFontFamily } from "./cover-fonts";
 
 /** Shared combobox interaction; each picker decides when to open and what to select. */
 export class FontPicker {
@@ -11,7 +11,7 @@ export class FontPicker {
 
   constructor(
     private readonly show: () => void,
-    private readonly choose: (font: SubtitleFontFamily) => void,
+    private readonly choose: (font: CoverFontFamily) => void,
   ) {}
 
   openAt(index: number) {
@@ -37,7 +37,7 @@ export class FontPicker {
     this.list?.querySelector(`[data-index="${this.active}"]`)?.scrollIntoView({ block: "nearest" });
   };
 
-  keydown(event: KeyboardEvent, filtered: SubtitleFontFamily[]) {
+  keydown(event: KeyboardEvent, filtered: CoverFontFamily[]) {
     handleFontPickerKeydown(event, {
       open: this.open,
       active: this.active,

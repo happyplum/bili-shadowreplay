@@ -56,8 +56,7 @@
   aria-valuetext={update?.content ?? placeholder}
   title={[stage, position, remaining].filter(Boolean).join(" · ")}
 >
-  <!-- Measured stages align their columns. Preparation messages need room for
-       file/byte counts rather than truncating everything after "准备录播". -->
+  <!-- Preparation messages can include long file and byte counts. -->
   <span class="{progress ? 'w-[5.5rem] shrink-0 truncate' : 'min-w-0 flex-1 break-words'} text-fg-secondary">{stage}</span>
   <div class="h-1 min-w-[3rem] {progress ? 'flex-1' : 'w-16 shrink-0'} overflow-hidden rounded-full bg-fg/10">
     {#key barKey}

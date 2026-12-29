@@ -5,11 +5,6 @@
 //! using it, so uploads survive a request and queued work can still read them.
 use std::{io, path::Path, sync::Arc};
 
-/// Public compatibility URL namespaces. Processing scratch is never served.
-pub fn public_namespace(namespace: &str) -> bool {
-    matches!(namespace, "uploads" | "preview_audio" | "exports")
-}
-
 #[derive(Clone, Debug)]
 pub struct TempStorage {
     directory: Arc<tempfile::TempDir>,

@@ -5,29 +5,20 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use async_trait::async_trait;
 
-use crate::danmu2ass::ImageDanmu;
 use crate::progress::progress_reporter::{ProgressReporterTrait, StageProgress};
-use crate::project::{motion_frame, ArtworkAnimation};
 
 use super::super::{
     hwaccel,
-    native_overlay::{image_events, run_overlay_plan_with_sources, OverlaySpec},
     project_plan::{Segment, SAMPLE_RATE},
     runner::{
-        first_stream_graph_inputs, run_native_media_with_sources, ProgressMode, ProgressTotal,
-        TempArtifact,
+        first_stream_graph_inputs, run_native_media, ProgressMode, ProgressTotal, TempArtifact,
     },
 };
-use super::cache::{digest, overlay_image_name, segment_sound_name, segment_video_name};
-use super::filter::{
-    artwork_scale, concat_filter_for_canvas, mix_filter, native_overlay_filter,
-    overlay_filter_for_canvas, part_input, segment_danmaku, shown_in_segment, volume_filter,
-    SegmentOverlay,
-};
-use super::PREROLL;
+use super::cache::{digest, segment_sound_name, segment_video_name};
+use super::filter::{concat_filter_for_canvas, part_input, volume_filter};
 use super::{
-    interpolation, motion, OverlayLayer, ProjectRender, EPSILON, INTERPOLATION_VERSION,
-    RENDER_STAGE, RENDER_VERSION,
+    interpolation, motion, ProjectRender, INTERPOLATION_VERSION, PREROLL, RENDER_STAGE,
+    RENDER_VERSION,
 };
 
 // The command-based path formatted input times to six decimal places before
@@ -145,182 +136,6 @@ impl<R: ProgressReporterTrait> ProgressReporterTrait for SegmentProgress<'_, R> 
     async fn finish(&self, _success: bool, _message: &str) {}
 }
 
-/// An ASS document: its events with their times, and the rest of it.
-pub(super) struct AssDocument {
-    /// Everything but the events, in order.
-    header: String,
-    pub(super) events: Vec<AssEvent>,
-}
-
-pub(super) struct AssEvent {
-    pub(super) start: f64,
-    pub(super) end: f64,
-    /// The line as written.
-    line: String,
-    /// The line without its times: what it shows.
-    pub(super) content: String,
-}
-
-/// Seconds of an ASS time, `H:MM:SS.CC`.
-fn ass_time(value: &str) -> Option<f64> {
-    let mut parts = value.trim().split(':');
-    let (hours, minutes, seconds) = (parts.next()?, parts.next()?, parts.next()?);
-    let hours: f64 = hours.parse().ok()?;
-    let minutes: f64 = minutes.parse().ok()?;
-    let seconds: f64 = seconds.parse().ok()?;
-    Some(hours * 3600.0 + minutes * 60.0 + seconds)
-}
-
-impl AssDocument {
-    pub(super) fn parse(text: &str) -> Self {
-        let mut header = String::new();
-        let mut events = Vec::new();
-        let mut in_events = false;
-        // Where Start and End are among an event's fields, and how many there are.
-        let mut fields: Option<(usize, usize, usize)> = None;
-        for line in text.lines() {
-            let trimmed = line.trim();
-            if trimmed.starts_with('[') {
-                in_events = trimmed.eq_ignore_ascii_case("[Events]");
-            } else if in_events {
-                if let Some(format) = trimmed.strip_prefix("Format:") {
-                    let names: Vec<&str> = format.split(',').map(str::trim).collect();
-                    let position = |name: &str| {
-                        names
-                            .iter()
-                            .position(|field| field.eq_ignore_ascii_case(name))
-                    };
-                    fields = position("Start")
-                        .zip(position("End"))
-                        .map(|(start, end)| (start, end, names.len()));
-                } else if let (Some(dialogue), Some((start, end, count))) =
-                    (trimmed.strip_prefix("Dialogue:"), fields)
-                {
-                    let values: Vec<&str> = dialogue.trim_start().splitn(count, ',').collect();
-                    let time = |index: usize| values.get(index).and_then(|value| ass_time(value));
-                    if let (Some(from), Some(to)) = (time(start), time(end)) {
-                        let content: Vec<&str> = values
-                            .iter()
-                            .enumerate()
-                            .filter(|(index, _)| *index != start && *index != end)
-                            .map(|(_, value)| *value)
-                            .collect();
-                        events.push(AssEvent {
-                            start: from,
-                            end: to,
-                            line: line.to_string(),
-                            content: content.join(","),
-                        });
-                        continue;
-                    }
-                }
-            }
-            header.push_str(line);
-            header.push('\n');
-        }
-        Self { header, events }
-    }
-
-    /// The events shown during project time `start..end`.
-    pub(super) fn during(&self, start: f64, end: f64) -> impl Iterator<Item = &AssEvent> {
-        self.events
-            .iter()
-            .filter(move |event| event.start < end && event.end > start)
-    }
-
-    /// The document with only the events shown during `start..end`.
-    pub(super) fn excerpt(&self, start: f64, end: f64) -> String {
-        let mut text = self.header.clone();
-        for event in self.during(start, end) {
-            text.push_str(&event.line);
-            text.push('\n');
-        }
-        text
-    }
-
-    /// Note in `key` what the document shows on `frames` frames from project
-    /// time `start`: for each event what it shows on which of them, and the
-    /// header with the styles they use, if any is shown.
-    pub(super) fn describe(&self, key: &mut String, start: f64, fps: f64, frames: u64) {
-        // The first frame at or after `time`.
-        let frame = |time: f64| {
-            let frame = ((time - start) * fps - EPSILON).ceil().max(0.0) as u64;
-            frame.min(frames)
-        };
-        let mut shown = String::new();
-        for event in self.during(start, start + frames as f64 / fps) {
-            let (first, last) = (frame(event.start), frame(event.end));
-            if first < last {
-                let _ = writeln!(shown, "{first} {last} {}", event.content);
-            }
-        }
-        if !shown.is_empty() {
-            key.push_str(&self.header);
-            key.push_str(&shown);
-        }
-    }
-}
-
-pub(super) struct Subtitles {
-    pub(super) document: AssDocument,
-}
-
-pub(super) struct Danmaku {
-    pub(super) document: AssDocument,
-    /// Image danmaku of the whole project.
-    pub(super) images: Vec<ImageDanmu>,
-    /// A digest of each image's file.
-    pub(super) pictures: HashMap<PathBuf, String>,
-}
-
-/// What the system font files of the generated subtitles' family are now.
-/// They are drawn through the system font manager, as the preview draws them;
-/// the files only tell when an installed font changes, so that cached
-/// segments are rendered again.
-#[derive(Default)]
-pub(super) struct NativeFonts {
-    pub(super) identity: String,
-}
-
-impl NativeFonts {
-    pub(super) async fn load(directory: Option<&Path>) -> Result<Self, String> {
-        let Some(directory) = directory else {
-            return Ok(Self::default());
-        };
-        let mut entries = tokio::fs::read_dir(directory)
-            .await
-            .map_err(|error| error.to_string())?;
-        let mut paths = Vec::new();
-        while let Some(entry) = entries
-            .next_entry()
-            .await
-            .map_err(|error| error.to_string())?
-        {
-            let path = entry.path();
-            let extension = path
-                .extension()
-                .and_then(|value| value.to_str())
-                .unwrap_or_default();
-            if matches!(
-                extension.to_ascii_lowercase().as_str(),
-                "ttf" | "otf" | "ttc" | "otc"
-            ) {
-                paths.push(std::path::absolute(path).map_err(|error| error.to_string())?);
-            }
-        }
-        paths.sort();
-        let mut identity = String::new();
-        for path in &paths {
-            let bytes = tokio::fs::read(path)
-                .await
-                .map_err(|error| error.to_string())?;
-            // Temporary font directories can change between otherwise identical renders.
-            let _ = writeln!(identity, "{}", digest(&bytes));
-        }
-        Ok(Self { identity })
-    }
-}
-
 /// What the segments of one render share.
 pub(super) struct Render<'a> {
     pub(super) job: &'a ProjectRender<'a>,
@@ -333,11 +148,6 @@ pub(super) struct Render<'a> {
     pub(super) motion_key: Option<String>,
     /// What each input file is now, by path.
     pub(super) files: HashMap<PathBuf, String>,
-    /// A digest of each overlay's picture, by its index.
-    pub(super) pictures: Vec<Option<String>>,
-    pub(super) subtitles: Option<Subtitles>,
-    pub(super) danmaku: Option<Danmaku>,
-    pub(super) native_fonts: NativeFonts,
 }
 
 impl Render<'_> {
@@ -348,9 +158,8 @@ impl Render<'_> {
     /// The key of `segment`: everything its files are made of, with times
     /// from its first frame, so that it is the same for the segment moved by
     /// whole frames and its files are used again.
-    pub(super) fn key(&self, segment: &Segment, overlays: &[SegmentOverlay]) -> String {
+    pub(super) fn key(&self, segment: &Segment) -> String {
         let (job, fps) = (self.job, self.job.render_fps());
-        let start = segment.start(fps);
         let mut key = format!(
             "{RENDER_VERSION} {fps} {} {}\n{} {}\n",
             self.pipeline.encoder,
@@ -364,12 +173,7 @@ impl Render<'_> {
             serde_json::to_string(&job.render_settings).unwrap()
         );
         let _ = writeln!(key, "canvas {} {}", self.canvas.0, self.canvas.1);
-        let _ = writeln!(
-            key,
-            "native {} {}",
-            ::native_overlay::RENDERER_VERSION,
-            self.pipeline.cache_identity(),
-        );
+        let _ = writeln!(key, "pipeline {}", self.pipeline.cache_identity());
         for part in &segment.parts {
             let clip = &job.clips[part.clip];
             let _ = write!(
@@ -382,8 +186,7 @@ impl Render<'_> {
                 part.frames,
                 part.samples,
             );
-            // Only when turned down, so keys from before clips had a volume
-            // stay the same.
+            // Match the gain precision used by the audio filter.
             if clip.volume != 1.0 {
                 let _ = write!(key, " {}", volume_filter(clip.volume));
             }
@@ -409,192 +212,7 @@ impl Render<'_> {
             }
             key.push('\n');
         }
-        for shown in overlays {
-            let (from, to) = (shown.start - start, shown.end - start);
-            let _ = match &shown.overlay.layer {
-                OverlayLayer::Motion { element, skip } => {
-                    let frames = shown.frames(fps);
-                    let first = segment.first_frame as i64;
-                    writeln!(
-                        key,
-                        "motion-bgra-v2 {} {} {} {}",
-                        serde_json::to_string(element).unwrap(),
-                        shown.motion_phase(*skip, fps),
-                        frames.start - first,
-                        frames.end - first,
-                    )
-                }
-                OverlayLayer::Effect { effect, skip } => {
-                    let first = motion_frame(start, fps);
-                    writeln!(
-                        key,
-                        "effect-v1 {effect:?} {} {} {} {}",
-                        motion_frame(shown.overlay.start - skip, fps) - first,
-                        motion_frame(shown.overlay.end, fps) - first,
-                        motion_frame(shown.start, fps) - first,
-                        motion_frame(shown.end, fps) - first,
-                    )
-                }
-                OverlayLayer::Image {
-                    x,
-                    y,
-                    animation,
-                    keyframes,
-                    skip,
-                    ..
-                } => {
-                    let _ = write!(
-                        key,
-                        "picture {from:.6} {to:.6} {} {x} {y}",
-                        self.pictures[shown.index].as_deref().unwrap_or_default(),
-                    );
-                    if !keyframes.is_empty() {
-                        let _ = write!(key, " keyframes-v2 {keyframes:?}");
-                    }
-                    if !keyframes.is_empty() || *animation != ArtworkAnimation::None {
-                        let first = motion_frame(start, fps);
-                        let _ = write!(
-                            key,
-                            " artwork-v1 {animation:?} {} {} {} {}",
-                            motion_frame(shown.overlay.start - skip, fps) - first,
-                            motion_frame(shown.overlay.end, fps) - first,
-                            motion_frame(shown.start, fps) - first,
-                            motion_frame(shown.end, fps) - first,
-                        );
-                    }
-                    writeln!(key)
-                }
-                OverlayLayer::Video(layer) => {
-                    let _ = write!(
-                        key,
-                        "video {from:.6} {to:.6} {} {:.6} {:.6} {} {} {} {} {} {}",
-                        self.file(&layer.path),
-                        shown.source_start(layer),
-                        layer.duration,
-                        layer.has_audio,
-                        layer.x,
-                        layer.y,
-                        layer.width,
-                        layer.rotation,
-                        layer.volume,
-                    );
-                    if let Some(rate) = layer.playback_rate {
-                        let _ = write!(
-                            key,
-                            " replay-v1 {rate} {:?} {} {}",
-                            layer.crop,
-                            motion_frame(from, fps),
-                            motion_frame(to, fps)
-                        );
-                    }
-                    // Only when see-through, so keys from before overlays had
-                    // an opacity stay as they were.
-                    if layer.opacity != 1.0 {
-                        let _ = write!(key, " opacity {}", layer.opacity);
-                    }
-                    if let Some((motion, origin)) = layer.motion {
-                        // Even a segment entirely inside the span needs its
-                        // distance to both original edges, not the clipped ones.
-                        let _ = write!(
-                            key,
-                            " motion {motion:?} {} {}",
-                            motion_frame(origin - start, fps),
-                            motion_frame(shown.overlay.end - start, fps),
-                        );
-                    }
-                    writeln!(key)
-                }
-            };
-        }
-        // Only the generated subtitles' family is known; danmaku text is
-        // drawn with the system fonts the same way and needs no files here.
-        let native_text = self.subtitles.as_ref().is_some_and(|subtitles| {
-            subtitles
-                .document
-                .during(start, segment.end(fps))
-                .next()
-                .is_some()
-        });
-        if native_text {
-            key.push_str(&self.native_fonts.identity);
-        }
-        if let Some(subtitles) = &self.subtitles {
-            key.push_str("subtitles\n");
-            subtitles
-                .document
-                .describe(&mut key, start, fps, segment.frames);
-        }
-        if let Some(danmaku) = &self.danmaku {
-            let options = &job.danmu_options;
-            let _ = writeln!(key, "danmaku {} {}", options.font_size, options.opacity);
-            danmaku
-                .document
-                .describe(&mut key, start, fps, segment.frames);
-            for image in segment_danmaku(&danmaku.images, start, segment.end(fps)) {
-                // By its first frame, like the text: its time is rounded to
-                // the millisecond.
-                let frame = ((image.start - start) * fps - EPSILON).ceil();
-                let _ = writeln!(
-                    key,
-                    "{frame} {:.3} {:.3} {:.3} {:.3} {:.3} {:.3} {}",
-                    image.end - image.start,
-                    image.from,
-                    image.to,
-                    image.top,
-                    image.image.width,
-                    image.image.height,
-                    danmaku
-                        .pictures
-                        .get(&image.image.path)
-                        .map_or("", String::as_str),
-                );
-            }
-        }
         digest(key.as_bytes())
-    }
-
-    /// A single native stream for generated subtitles and all danmaku. Excerpts
-    /// keep project timestamps, including movement already in progress at a cut.
-    pub(super) fn native_overlay(&self, segment: &Segment) -> Option<OverlaySpec> {
-        use ::native_overlay::{AssSource, RenderInput, SourceKind};
-
-        let (start, end) = (
-            segment.start(self.job.render_fps()),
-            segment.end(self.job.render_fps()),
-        );
-        let mut input = RenderInput::default();
-        if let Some(subtitles) = &self.subtitles {
-            if subtitles.document.during(start, end).next().is_some() {
-                input.documents.push(AssSource {
-                    text: subtitles.document.excerpt(start, end),
-                    kind: SourceKind::Subtitle,
-                });
-            }
-        }
-        if let Some(danmaku) = &self.danmaku {
-            if danmaku.document.during(start, end).next().is_some() {
-                input.documents.push(AssSource {
-                    text: danmaku.document.excerpt(start, end),
-                    kind: SourceKind::Danmaku,
-                });
-            }
-            input.images = image_events(
-                &segment_danmaku(&danmaku.images, start, end),
-                self.job.danmu_options.opacity,
-                crate::danmu2ass::DanmuCanvas::new(self.canvas),
-            );
-        }
-        if input.documents.is_empty() && input.images.is_empty() {
-            return None;
-        }
-        Some(OverlaySpec {
-            input,
-            width: self.canvas.0,
-            height: self.canvas.1,
-            fps: self.job.render_fps(),
-            start,
-            duration: end - start,
-        })
     }
 
     /// Render segment `index` into the video and sound files named by `key`.
@@ -608,7 +226,6 @@ impl Render<'_> {
     ) -> Result<(), String> {
         let (job, fps) = (self.job, self.job.render_fps());
         let (start, end) = (segment.start(fps), segment.end(fps));
-        let overlays = shown_in_segment(job, segment);
         // picture_grid groups at most one eligible motion part in a segment.
         let staged = if let Some((at, part)) = segment
             .parts
@@ -632,65 +249,29 @@ impl Render<'_> {
         } else {
             None
         };
-        let overlay_input = segment.parts.len() + usize::from(staged.is_some());
-        let graph = overlay_filter_for_canvas(
-            &overlays,
-            overlay_input,
-            fps,
-            (start, segment.samples),
-            "joined",
-            self.canvas,
-        );
-        let joined_audio = if graph.audio.is_empty() {
-            "outa"
-        } else {
-            "maina"
-        };
         let interpolate = job.render_settings.frame_interpolation;
         let mut filter = concat_filter_for_canvas(
             &job.clips,
             segment,
             fps,
-            joined_audio,
             self.canvas,
             (interpolate, staged.as_ref()),
             original.is_some(),
         );
-        filter.push_str(&graph.filter);
-        if !graph.audio.is_empty() {
-            filter.push_str(&mix_filter(joined_audio, &graph.audio));
-        }
-        let mut current = graph.video;
-        let native = self.native_overlay(segment);
         let gpu = self.pipeline.uses_gpu();
-        if !gpu && native.is_some() {
-            filter.push_str(&native_overlay_filter(
-                &current,
-                overlay_input + overlays.len(),
-                start,
-            ));
-            current = "native_overlaid".to_string();
-        }
         let format = if gpu {
             "scale=out_color_matrix=bt709:out_range=tv,format=nv12"
         } else {
             hwaccel::output_format_filter(self.pipeline.encoder)
         };
-        // Exactly as many frames as planned: `overlay` goes on as long as any
-        // of its inputs does, and a file ending well before its clip has no
-        // frames for the parts after its end. Then back to the segment's own
-        // time.
+        // Bound the output to the planned segment even when the file ends
+        // early and its last frame must be held. Reset PTS for the segment.
         filter.push_str(&format!(
-            "[{current}]tpad=stop_mode=clone:stop_duration={:.6},trim=end_frame={},\
+            "[joined]tpad=stop_mode=clone:stop_duration={:.6},trim=end_frame={},\
              setpts=PTS-STARTPTS,{format}[outv]\n",
             end - start,
             segment.frames,
         ));
-        let filter_name = format!("segment{index}.txt");
-        tokio::fs::write(self.directory.join(&filter_name), &filter)
-            .await
-            .map_err(|error| error.to_string())?;
-
         let mut inputs = Vec::new();
         let (frame_rate_num, frame_rate_den) =
             ffmpeg_utils::parse_frame_rate(fps).map_err(|error| error.to_string())?;
@@ -698,19 +279,6 @@ impl Render<'_> {
             let clip = &job.clips[part.clip];
             let (seek, preroll) = part_input(clip, part.skip);
             let length = (part.frames as f64 / fps).max(part.samples as f64 / SAMPLE_RATE);
-            if clip.is_blank() {
-                let mut input =
-                    ffmpeg_utils::MediaInput::generated_video(ffmpeg_utils::ColorSource {
-                        color: "black".into(),
-                        width: self.canvas.0,
-                        height: self.canvas.1,
-                        frame_rate_num,
-                        frame_rate_den,
-                    });
-                input.duration = Some(input_time(length)?);
-                inputs.push(input);
-                continue;
-            }
             let cpu_motion = interpolate && !staged.as_ref().is_some_and(|(index, _)| *index == at);
             let duration = if let Some(window) = interpolation::window(cpu_motion, clip, part) {
                 (preroll + length).max(window.end)
@@ -743,46 +311,7 @@ impl Render<'_> {
         if let Some((_, staged)) = &staged {
             inputs.push(staged.input.clone());
         }
-        let mut raw_video = Vec::new();
-        let mut motion_pixels = 0_u64;
-        for shown in &overlays {
-            match &shown.overlay.layer {
-                OverlayLayer::Motion { element, skip } => {
-                    let input = shown.motion_input(element, *skip, fps)?;
-                    let spec = input.spec();
-                    // Framesync may hold a lookahead even for a layer that
-                    // starts late. Bound the aggregate, not just each raster.
-                    let scale = artwork_scale(self.canvas).2.max(1.0);
-                    let scaled = |side| (f64::from(side) * scale).ceil() as u64;
-                    motion_pixels += scaled(spec.width) * scaled(spec.height);
-                    if motion_pixels > 32 * 1024 * 1024 {
-                        return Err("单段动态图形总像素过多，请缩小图形或减少图层".into());
-                    }
-                    raw_video.push((inputs.len(), input));
-                    inputs.push(ffmpeg_utils::MediaInput::raw_video(spec));
-                }
-                OverlayLayer::Image { .. } | OverlayLayer::Effect { .. } => {
-                    let mut input = ffmpeg_utils::MediaInput::file(
-                        self.directory.join(overlay_image_name(shown.index)),
-                    );
-                    input.decoder_threads = Some(1);
-                    inputs.push(input);
-                }
-                OverlayLayer::Video(layer) => {
-                    let (seek, skip) = shown.seek(layer);
-                    inputs.push(seeked_input(
-                        &layer.path,
-                        Some(seek),
-                        shown.input_duration(layer, skip),
-                    )?);
-                }
-            }
-        }
-        let native_input = inputs.len();
-        let graph_inputs = first_stream_graph_inputs(
-            &filter,
-            inputs.len() + usize::from(!gpu && native.is_some()),
-        );
+        let graph_inputs = first_stream_graph_inputs(&filter, inputs.len());
         let mut video_options =
             self.pipeline
                 .video_options(None, None, Some(&job.render_settings))?;
@@ -860,38 +389,22 @@ impl Render<'_> {
         log::info!("Render project segment {index}: {plan:?}");
         log::debug!("Project segment {index} filter graph:\n{filter}");
         let progress = ProgressMode::stage(RENDER_STAGE, ProgressTotal::Known(end - start));
-        let rendered = if let Some(spec) = native.or_else(|| {
-            gpu.then(|| OverlaySpec {
-                input: ::native_overlay::RenderInput::default(),
-                width: self.canvas.0,
-                height: self.canvas.1,
-                fps,
-                start,
-                duration: end - start,
-            })
-        }) {
-            run_overlay_plan_with_sources(
-                plan,
-                spec,
-                native_input,
-                raw_video,
-                progress,
-                "Render project segment",
-                Some(reporter),
-            )
-            .await
+        let rendered = if gpu {
+            #[cfg(any(target_os = "windows", target_os = "macos"))]
+            {
+                super::super::native_gpu::run_video_plan(
+                    plan,
+                    self.canvas,
+                    progress,
+                    "Render project segment",
+                    Some(reporter),
+                )
+                .await
+            }
+            #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+            return Err("Vulkan video export is unavailable on this platform".into());
         } else {
-            run_native_media_with_sources(
-                plan,
-                ffmpeg_utils::MediaBindings {
-                    raw_video,
-                    ..Default::default()
-                },
-                progress,
-                "Render project segment",
-                Some(reporter),
-            )
-            .await
+            run_native_media(plan, progress, "Render project segment", Some(reporter)).await
         };
         let result = rendered.map_err(|error| {
             if filter.contains("minterpolate=") && error.contains("解析共享滤镜图失败") {

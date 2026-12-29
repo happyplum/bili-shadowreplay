@@ -1,4 +1,4 @@
-import type { SubtitleFontFamily } from "./subtitle-fonts";
+import type { CoverFontFamily } from "./cover-fonts";
 
 /** Keyboard navigation shared by the font combobox inputs. */
 export function handleFontPickerKeydown(
@@ -6,13 +6,13 @@ export function handleFontPickerKeydown(
   picker: {
     active: number;
     open: boolean;
-    filtered: SubtitleFontFamily[];
+    filtered: CoverFontFamily[];
     /** Open the list, resetting the query and highlighting the current value. */
     show: () => void;
     close: () => void;
     /** Highlight the option at this index and keep it in view. */
     move: (index: number) => void;
-    choose: (font: SubtitleFontFamily) => void;
+    choose: (font: CoverFontFamily) => void;
   },
 ) {
   const { key } = event;

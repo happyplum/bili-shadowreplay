@@ -1,56 +1,27 @@
 use rand::prelude::*;
 use reqwest::header::{HeaderMap, HeaderValue, USER_AGENT};
 
-use crate::errors::RecorderError;
-
-/// A freshly generated random `User-Agent` header value for one request.
-///
-/// `mobile` selects the mobile pool, matching what each platform's web player
-/// sends. Generated values are always ASCII, but the fallible signature lets
-/// callers that propagate header errors keep doing so.
-pub(crate) fn random_user_agent_value(mobile: bool) -> Result<HeaderValue, RecorderError> {
-    let user_agent = UserAgentGenerator::new().generate(mobile);
-    crate::utils::header_value(USER_AGENT.as_str(), &user_agent)
-}
-
-/// Headers carrying only a freshly generated random `User-Agent`.
-pub(crate) fn random_user_agent_headers(mobile: bool) -> HeaderMap {
+/// Headers for Bilibili's desktop account and creator endpoints.
+pub(crate) fn random_user_agent_headers() -> HeaderMap {
+    let user_agent = UserAgentGenerator::new().generate();
     let mut headers = HeaderMap::new();
     headers.insert(
         USER_AGENT,
-        random_user_agent_value(mobile).expect("generated user agent is a valid header value"),
+        HeaderValue::from_str(&user_agent).expect("generated user agent is a valid header value"),
     );
     headers
 }
 
-pub struct UserAgentGenerator {
+struct UserAgentGenerator {
     rng: ThreadRng,
 }
 
-impl Default for UserAgentGenerator {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
 impl UserAgentGenerator {
-    pub fn new() -> Self {
+    fn new() -> Self {
         Self { rng: rand::rng() }
     }
 
-    /// Generate a user agent
-    ///
-    /// # Arguments
-    ///
-    /// * `mobile` - Whether to generate a mobile user agent
-    ///
-    /// # Returns
-    ///
-    /// A string representing the user agent
-    pub fn generate(&mut self, mobile: bool) -> String {
-        if mobile {
-            return self.generate_mobile();
-        }
+    fn generate(&mut self) -> String {
         let browser_type = self.rng.random_range(0..4);
 
         match browser_type {
@@ -67,49 +38,6 @@ impl UserAgentGenerator {
     /// generator panic-free if that ever stops being true.
     fn pick<'a>(&mut self, items: &[&'a str]) -> &'a str {
         items.choose(&mut self.rng).copied().unwrap_or_default()
-    }
-
-    fn generate_mobile(&mut self) -> String {
-        let mobile_versions = [
-            "120.0.0.0",
-            "119.0.0.0",
-            "118.0.0.0",
-            "117.0.0.0",
-            "116.0.0.0",
-            "115.0.0.0",
-            "114.0.0.0",
-        ];
-        let mobile_version = self.pick(&mobile_versions);
-
-        // 随机选择 Android 或 iOS
-        if self.rng.random_bool(0.7) {
-            // Android User-Agent
-            let android_versions = ["13", "12", "11", "10", "9"];
-            let android_version = self.pick(&android_versions);
-            let device_models = [
-                "SM-G991B",
-                "SM-G996B",
-                "SM-G998B",
-                "SM-A525F",
-                "SM-A725F",
-                "Pixel 6",
-                "Pixel 7",
-                "Pixel 8",
-                "OnePlus 9",
-                "OnePlus 10",
-            ];
-            let device_model = self.pick(&device_models);
-
-            format!("Mozilla/5.0 (Linux; Android {android_version}; {device_model}) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/{mobile_version} Mobile Safari/537.36")
-        } else {
-            // iOS User-Agent
-            let ios_versions = ["17_1", "16_7", "16_6", "15_7", "14_8"];
-            let ios_version = self.pick(&ios_versions);
-            let device_types = ["iPhone; CPU iPhone OS", "iPad; CPU OS"];
-            let device_type = self.pick(&device_types);
-
-            format!("Mozilla/5.0 ({device_type} {ios_version} like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.1 Mobile/15E148 Safari/604.1")
-        }
     }
 
     fn generate_chrome(&mut self) -> String {
@@ -218,7 +146,7 @@ mod tests {
         let mut generator = UserAgentGenerator::new();
 
         for _ in 0..100 {
-            let ua = generator.generate(false);
+            let ua = generator.generate();
             assert!(!ua.is_empty());
             assert!(ua.starts_with("Mozilla/5.0"));
 
@@ -243,8 +171,8 @@ mod tests {
     }
 
     #[test]
-    fn random_user_agent_headers_use_the_requested_pool() {
-        let desktop = random_user_agent_headers(false);
+    fn desktop_requests_send_a_single_user_agent() {
+        let desktop = random_user_agent_headers();
         let desktop_ua = desktop
             .get(USER_AGENT)
             .expect("desktop headers carry a user agent")
@@ -252,40 +180,5 @@ mod tests {
             .unwrap();
         assert_eq!(desktop.len(), 1);
         assert!(desktop_ua.starts_with("Mozilla/5.0"));
-
-        let mobile = random_user_agent_headers(true);
-        let mobile_ua = mobile
-            .get(USER_AGENT)
-            .expect("mobile headers carry a user agent")
-            .to_str()
-            .unwrap();
-        assert_eq!(mobile.len(), 1);
-        assert!(
-            mobile_ua.contains("Android")
-                || mobile_ua.contains("iPhone")
-                || mobile_ua.contains("iPad")
-        );
-
-        let value = random_user_agent_value(false).expect("generated user agent is a header value");
-        assert!(value.to_str().unwrap().starts_with("Mozilla/5.0"));
-    }
-
-    #[test]
-    fn test_mobile_user_agent_format() {
-        let mut generator = UserAgentGenerator::new();
-
-        for _ in 0..50 {
-            let ua = generator.generate(true);
-            assert!(!ua.is_empty());
-            assert!(ua.starts_with("Mozilla/5.0"));
-
-            // 验证是否包含移动设备标识
-            assert!(ua.contains("Android") || ua.contains("iPhone") || ua.contains("iPad"));
-
-            // 验证是否包含移动浏览器标识
-            // Android 包含 Chrome 和 Mobile Safari
-            // iOS 包含 Safari
-            assert!(ua.contains("Mobile Safari") || ua.contains("Chrome") || ua.contains("Safari"));
-        }
     }
 }

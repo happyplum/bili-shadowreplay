@@ -15,7 +15,7 @@ async function loadModule() {
   return module.namespace;
 }
 
-const stage = (fields) => ({ stage: "压制弹幕", processed: 0, ...fields });
+const stage = (fields) => ({ stage: "视频补帧", processed: 0, ...fields });
 
 test("percent is floored, clamped, and unknown without a total", async () => {
   const { progressPercent } = await loadModule();
@@ -67,27 +67,8 @@ test("history aliases share a badge and count without changing active task statu
 
 test("tasks are described from their metadata", async () => {
   const { describeTask, taskTypeName } = await loadModule();
-  const clip = {
-    params: {
-      title: "晚间直播",
-      ranges: [
-        { start: 10, end: 40 },
-        { start: 100, end: 160 },
-        { start: 200, end: 260, activated: false },
-      ],
-    },
-  };
-  assert.equal(describeTask({ metadata: JSON.stringify(clip) }), "晚间直播 · 2 个选区 · 01:30");
-  assert.equal(
-    describeTask({ metadata: JSON.stringify({ ...clip, merge: true }) }),
-    "晚间直播 · 2 个选区合并为一个 · 01:30",
-  );
-  assert.equal(describeTask({ metadata: JSON.stringify({ clip_title: "高光" }) }), "高光");
-  assert.equal(
-    describeTask({ metadata: JSON.stringify({ clip_title: "高光", start_time: 10, end_time: 75 }) }),
-    "高光 · 01:05",
-  );
-  assert.equal(describeTask({ metadata: JSON.stringify({ video_id: 7, profile: { title: "投稿标题" } }) }), "投稿标题");
+  assert.equal(describeTask({ metadata: JSON.stringify({ title: "投稿标题", upload_id: 7 }) }), "投稿标题");
+  assert.equal(describeTask({ metadata: JSON.stringify({ project_id: 3, title: "集锦", range_count: 2 }) }), "集锦 · 2 个选区");
   assert.equal(describeTask({ metadata: JSON.stringify({ video_id: 7 }) }), "素材 #7");
   assert.equal(describeTask({ metadata: JSON.stringify({ project_id: 3, title: "精彩集锦" }) }), "精彩集锦");
   assert.equal(describeTask({ metadata: JSON.stringify({ project_id: 3 }) }), "切片 #3");
@@ -102,10 +83,10 @@ test("tasks are described from their metadata", async () => {
 
 test("only queued task types offer cancellation", async () => {
   const { isCancellableTask } = await loadModule();
-  for (const type of ["clip_range", "generate_materials", "export_project", "render_material_danmu", "encode_video_subtitle", "generate_whole_clip", "generate_archive_summary"]) {
+  for (const type of ["export_project", "export_project_materials", "export_project_quick_cut"]) {
     assert.equal(isCancellableTask(type), true, type);
   }
-  for (const type of ["clip_video", "generate_video_subtitle", "upload", "upload_procedure", "upload_project"]) {
+  for (const type of ["clip_range", "generate_materials", "render_material_danmu", "upload", "upload_procedure", "upload_project"]) {
     assert.equal(isCancellableTask(type), false, type);
   }
 });

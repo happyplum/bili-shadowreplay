@@ -3,7 +3,7 @@
   "identifier": "cn.vjoi.bilishadowreplay",
   "build": {
     "beforeBuildCommand": "node scripts/prepare_windows_runtime.cjs && yarn build",
-    "beforeBundleCommand": "node scripts/copy_sherpa_runtime.cjs"
+    "beforeBundleCommand": "node scripts/bundle-windows-runtime.cjs"
   },
   "app": {
     "windows": [
@@ -21,10 +21,7 @@
   },
   "bundle": {
     "resources": {
-      "silero_vad.onnx": "silero_vad.onnx",
-      "windows-runtime": ".",
-      "crates/native-overlay/assets/EMOJI-OFL.txt": "licenses/Noto-Emoji-OFL.txt",
-      "crates/native-overlay/assets/UNICODE-LICENSE.txt": "licenses/Unicode.txt"
+      "windows-runtime": "."
     }
   }
 }

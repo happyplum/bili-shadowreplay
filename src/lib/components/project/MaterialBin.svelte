@@ -3,7 +3,6 @@
     id: number;
     name: string;
     note: string;
-    roomId: string;
     coverUrl: string;
     duration: number;
     createdAt: string;
@@ -17,22 +16,17 @@
 
   interface Props {
     materials: BinMaterial[];
-    roomId: string;
-    /** Add it at the playhead. */
     onAdd: (material: BinMaterial) => void;
     onPreview: (material: BinMaterial) => void;
   }
 
-  let { materials, roomId, onAdd, onPreview }: Props = $props();
+  let { materials, onAdd, onPreview }: Props = $props();
 
-  // Without a room (a new empty project) "room" shows every material.
-  let scope: "room" | "all" = $state("room");
   let search = $state("");
 
   let shown = $derived.by(() => {
     const keyword = search.trim().toLowerCase();
     return materials
-      .filter((material) => scope === "all" || !roomId || material.roomId === roomId)
       .filter(
         (material) =>
           !keyword ||
@@ -51,12 +45,6 @@
 <aside class="bin" aria-label="素材库">
   <div class="bin-head">
     <h2>素材库</h2>
-    <div class="scope" role="tablist">
-      <button type="button" class:active={scope === "room"} disabled={!roomId} onclick={() => (scope = "room")}>
-        本直播间
-      </button>
-      <button type="button" class:active={scope === "all"} onclick={() => (scope = "all")}>全部</button>
-    </div>
     <label class="search">
       <Search class="h-3.5 w-3.5 shrink-0 text-[#6f7b8d]" />
       <input bind:value={search} placeholder="搜索素材" data-hotkey-block />
@@ -70,7 +58,7 @@
         role="listitem"
         draggable="true"
         ondragstart={(event) => dragStart(event, material)}
-        title="拖到已有画面上按落点时间叠加，拖到主轨末尾追加，拖到音频轨道上只用它的声音；点击 ＋ 在播放头处添加"
+        title="拖到时间轴可插入片段，点击 ＋ 追加到末尾"
       >
         <button type="button" class="thumb" onclick={() => onPreview(material)} title="预览素材">
           {#if material.coverUrl}
@@ -82,15 +70,15 @@
         </button>
         <div class="meta">
           <span class="name" title={material.name}>{material.name}</span>
-          <span class="note" title={material.note}>{material.note || material.roomId}</span>
+          {#if material.note}<span class="note" title={material.note}>{material.note}</span>{/if}
         </div>
-        <button type="button" class="add" title="在播放头处添加" onclick={() => onAdd(material)}>
+        <button type="button" class="add" title="追加到时间轴末尾" onclick={() => onAdd(material)}>
           <Plus class="h-3.5 w-3.5" />
         </button>
       </div>
     {:else}
       <div class="empty">
-        {materials.length === 0 ? "还没有素材，请先从录播生成或导入视频" : "没有匹配的素材"}
+        {materials.length === 0 ? "还没有素材，请先导入视频" : "没有匹配的素材"}
       </div>
     {/each}
   </div>
@@ -119,31 +107,6 @@
     margin: 0;
     font-size: 12px;
     font-weight: 600;
-  }
-
-  .scope {
-    display: grid;
-    grid-template-columns: 1fr 1fr;
-    gap: 4px;
-    border-radius: 8px;
-    background: #0f131a;
-    padding: 3px;
-  }
-
-  .scope button {
-    border-radius: 6px;
-    padding: 3px 0;
-    color: #8c98aa;
-    font-size: 11px;
-  }
-
-  .scope button.active {
-    background: #283244;
-    color: #edf4ff;
-  }
-
-  .scope button:disabled {
-    opacity: 0.4;
   }
 
   .search {
