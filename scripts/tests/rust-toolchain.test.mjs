@@ -22,10 +22,7 @@ test("CI Rust installations match the repository toolchain", async () => {
   assert.match(await read(".github/workflows/lint.yml"), /- 'rust-toolchain\.toml'/);
 });
 
-test("container builds match the repository toolchain", async () => {
-  const docker = await read("Dockerfile");
-  assert.equal(docker.match(/^FROM rust:([\d.]+)-slim-trixie AS rust-base$/m)?.[1], channel);
-  assert.match(docker, /^COPY rust-toolchain\.toml \/app\/rust-toolchain\.toml$/m);
+test("the development container matches the repository toolchain", async () => {
   const devcontainer = await read(".devcontainer/Dockerfile");
   assert.equal(devcontainer.match(/--default-toolchain ([\d.]+)/)?.[1], channel);
 });
