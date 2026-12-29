@@ -27,13 +27,11 @@ jobs:
         run: |
           node <<'NODE'
           const fs = require('node:fs');
-          // CUDA 13.1 supports VS 2019-2022; windows-latest uses VS 2026.
           const matrix = [
             { platform: 'macos-15-intel', args: '--target x86_64-apple-darwin', target: 'x86_64-apple-darwin', 'updater-target': 'darwin-x86_64' },
             { platform: 'macos-15', args: '--target aarch64-apple-darwin', target: 'aarch64-apple-darwin', 'updater-target': 'darwin-aarch64' },
             { platform: 'ubuntu-24.04', args: '', target: '', 'updater-target': 'linux-x86_64' },
-            { platform: 'windows-2022', args: '--features cuda', features: 'cuda', target: '', 'updater-target': 'windows-x86_64-cuda' },
-            { platform: 'windows-latest', args: '', features: 'cpu', target: '', 'updater-target': 'windows-x86_64-cpu' },
+            { platform: 'windows-latest', args: '', target: '', 'updater-target': 'windows-x86_64-cpu' },
           ];
           const selection = process.env.BUILD_PLATFORMS;
           if (!['all', 'macos', 'macos-intel', 'macos-apple-silicon'].includes(selection)) throw new Error(`Unknown platform selection: ${selection}`);
@@ -58,8 +56,6 @@ jobs:
     runs-on: ${{ matrix.platform }}
     steps:
       - uses: actions/checkout@v6
-        with:
-          submodules: recursive
 
       - name: Check macOS release credentials
         if: runner.os == 'macOS'
@@ -127,36 +123,19 @@ jobs:
 
       - name: Prepare Vulkan Skia without V8 ICU/STL symbol clashes (Windows only)
         if: runner.os == 'Windows'
-        # Windows exports use Vulkan in both CPU and CUDA app variants.
         # The helper defaults to Vulkan and sets SKIA_BINARIES_URL.
         run: node scripts/prepare-windows-skia.mjs "${{ runner.temp }}/skia-binaries"
 
       - name: Setup Rust compiler cache
         uses: ./.github/actions/setup-kache
         with:
-          key: release-${{ matrix.target || matrix.features || 'native' }}
+          key: release-${{ matrix.updater-target }}
 
       - name: Cache Rust dependencies
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: src-tauri -> target
-          # Native libraries outside Cargo's profile directories are pruned
-          # before saving this cache; the next step restores them when needed.
-          key: ${{ matrix.target || matrix.features || 'native' }}-sherpa-prebuilt
-
-      - name: Repair sherpa-onnx prebuilt libraries after cache restore
-        shell: bash
-        env:
-          RUST_TARGET: ${{ matrix.target }}
-        run: |
-          library=libsherpa-onnx-c-api.a
-          if [ "$RUNNER_OS" = Windows ]; then library=sherpa-onnx-c-api.lib; fi
-          if ! find src-tauri/target/sherpa-onnx-prebuilt -type f -name "$library" -size +0c 2>/dev/null | grep -q .; then
-            rm -rf src-tauri/target/sherpa-onnx-prebuilt
-            target_args=()
-            if [ -n "$RUST_TARGET" ]; then target_args+=(--target "$RUST_TARGET"); fi
-            cargo clean -p sherpa-onnx-sys --release --manifest-path src-tauri/Cargo.toml "${target_args[@]}"
-          fi
+          key: ${{ matrix.updater-target }}
 
       - name: Reset pruned macOS runtime staging after cache restore
         if: runner.os == 'macOS'
@@ -164,32 +143,6 @@ jobs:
           # rust-cache strips non-Cargo files such as runtime.json but retains
           # their directories. Recreate and verify the pinned runtime normally.
           rm -rf src-tauri/target/macos-runtime
-
-      - name: Install CUDA toolkit (Windows CUDA only)
-        if: matrix.features == 'cuda'
-        uses: Jimver/cuda-toolkit@v0.2.24
-
-      - name: Configure CUDA CMake generator (Windows CUDA only)
-        if: matrix.features == 'cuda'
-        shell: pwsh
-        run: |
-          if (-not (Get-Command ninja -ErrorAction SilentlyContinue)) {
-            choco install ninja -y --no-progress
-          }
-
-          $cudaBin = Join-Path $env:CUDA_PATH "bin"
-          $nvcc = Join-Path $cudaBin "nvcc.exe"
-          if (-not (Test-Path $nvcc)) {
-            throw "nvcc.exe not found at $nvcc"
-          }
-
-          $env:PATH = "$cudaBin;$env:PATH"
-          $cudaBin | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
-          "CMAKE_GENERATOR=Ninja" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
-          "CUDACXX=$nvcc" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
-
-          ninja --version
-          & $nvcc --version
 
       - name: Setup native FFmpeg SDK
         if: runner.os == 'Windows'
@@ -217,17 +170,6 @@ jobs:
             echo "::error::Set the TAURI_SIGNING_PRIVATE_KEY repository secret before publishing signed updates. See docs/development/updater.md."
             exit 1
           fi
-
-      - name: Copy CUDA DLLs (Windows CUDA only)
-        if: matrix.features == 'cuda'
-        shell: pwsh
-        run: |
-          $cudaPath = "$env:CUDA_PATH\bin"
-          $targetPath = "src-tauri/windows-runtime"
-          New-Item -ItemType Directory -Force -Path $targetPath
-          Copy-Item "$cudaPath\cudart64*.dll" -Destination $targetPath
-          Copy-Item "$cudaPath\cublas64*.dll" -Destination $targetPath
-          Copy-Item "$cudaPath\cublasLt64*.dll" -Destination $targetPath
 
       - name: Get previous tag
         id: get_previous_tag
@@ -268,8 +210,6 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           RUST_TARGET: ${{ matrix.target }}
           CMAKE_OSX_DEPLOYMENT_TARGET: "13.3"
-          CMAKE_CUDA_ARCHITECTURES: "75"
-          WHISPER_BACKEND: ${{ matrix.features }}
           # Sentry DSN baked into the binary at build time (option_env! in main.rs).
           # When unset, Sentry is disabled in the build instead of using a default.
           SENTRY_ENDPOINT: ${{ secrets.SENTRY_ENDPOINT }}
@@ -285,9 +225,9 @@ jobs:
           releaseBody: "> [!NOTE]\n> 如果你是第一次下载安装，请参考 [安装准备](https://bsr.powerlive.io/getting-started/installation/desktop.html) 选择合适的版本。\n> macOS 桌面版最低支持 macOS 15.8.1，Intel 和 Apple Silicon 版本均适用。\n> Linux 桌面版最低支持 Ubuntu 24.04；Ubuntu 22.04 不再受支持，AppImage 同样需要兼容的系统运行库。\n> Changelog: https://github.com/${{ github.repository }}/compare/${{ steps.get_previous_tag.outputs.previous_tag }}...${{ steps.get_previous_tag.outputs.current_tag }}"
           releaseDraft: true
           prerelease: ${{ steps.release_info.outputs.prerelease }}
-          # Merge once after all builds to avoid CPU/CUDA collisions and upload races.
+          # Merge once after all builds to avoid concurrent uploads to the same updater index.
           includeUpdaterJson: false
-          args: ${{ matrix.args }} ${{ matrix.features == 'cuda' && '--config src-tauri/tauri.windows.cuda.conf.json' || '' }} ${{ runner.os == 'macOS' && '--config src-tauri/tauri.macos.hdiffpatch.conf.json' || '' }}
+          args: ${{ matrix.args }} ${{ runner.os == 'macOS' && '--config src-tauri/tauri.macos.hdiffpatch.conf.json' || '' }}
 
       - name: Verify Linux packaged runtime without the build SDK
         if: runner.os == 'Linux'

@@ -74,12 +74,10 @@ Record each command and its result for the pull-request body.
   `pre-commit` is installed. If it is unavailable, record that local lint was not run;
   do not claim it passed or install packages into the user's environment without an
   explicit request.
-- From `src-tauri`, run the two test commands used by the PR workflow, from
-  `.github/workflows/test.yml` lines 32-46:
+- From `src-tauri`, run the workspace tests used by `.github/workflows/test.yml`.
 
   ```sh
-  cargo test --workspace --lib --exclude whisper-cpp-rs
-  cargo test --package recorder --tests
+  cargo test --workspace --locked
   ```
 
   Preserve the workflow's `PKG_CONFIG_PATH` and `RUST_BACKTRACE` environment settings

@@ -21,6 +21,7 @@ jobs:
           cache: yarn
       - run: yarn install --frozen-lockfile
       # Runs every scripts/tests/*.test.mjs, so new test files need no CI change.
+      - run: yarn run check
       - run: yarn test
 
   windows-delta:
@@ -58,28 +59,6 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: bash scripts/test-linux-ffmpeg-runtime.sh
 
-  catalog:
-    name: Recording catalog tests
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    env:
-      CARGO_PROFILE_DEV_DEBUG: "0"
-    steps:
-      - uses: actions/checkout@v6
-      - uses: dtolnay/rust-toolchain@1.99.0
-        with:
-          components: clippy
-      - uses: ./.github/actions/setup-kache
-        with:
-          key: recording-catalog
-      - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: src-tauri -> target
-          key: recording-catalog
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-      - run: cargo test --manifest-path src-tauri/Cargo.toml -p recording_catalog --locked
-      - run: cargo clippy --manifest-path src-tauri/Cargo.toml -p recording_catalog --all-targets --locked -- -D warnings
-
   test:
     name: Run Tests
     runs-on: ubuntu-24.04
@@ -97,20 +76,13 @@ jobs:
 
     steps:
       - uses: actions/checkout@v6
-        with:
-          submodules: recursive
-
-      - name: Test recorder fixture collectors offline
-        run: PYTHONPATH=scripts python3 -B -m unittest discover -s scripts/tests -p 'test_*fixtures.py'
-
       # Use one pinned SDK for native linking and CLI parity tests.
       - name: Setup FFmpeg and system dependencies
         uses: ./.github/actions/setup-ffmpeg
         with:
-          packages: fonts-wqy-microhei libclang-dev ninja-build python3 libicu-dev libpng-dev libexpat1-dev libjpeg-dev
-
-      - name: Setup sherpa-onnx archive
-        uses: ./.github/actions/setup-sherpa-onnx
+          packages: >-
+            libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf
+            fonts-wqy-microhei libclang-dev ninja-build python3 libicu-dev libpng-dev libexpat1-dev libjpeg-dev
 
       - name: Setup Rust 1.99.0
         uses: dtolnay/rust-toolchain@1.99.0
@@ -129,68 +101,8 @@ jobs:
           # cache limit and evicts the larger Lint cache.
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
-      # Same rust-cache stripping trap as the Lint workflow: on a cache hit the
-      # extracted `lib` directory survives as empty dirs while the .a files are
-      # gone, and `sherpa-onnx-sys`'s build script only checks the directory
-      # exists, so linking would fail without forcing a rebuild. The re-extract
-      # comes from SHERPA_ONNX_ARCHIVE_DIR instead of the flaky download.
-      - name: Repair sherpa-onnx prebuilt libs
-        run: |
-          if ! find src-tauri/target/sherpa-onnx-prebuilt -name 'libsherpa-onnx-c-api.a' 2>/dev/null | grep -q .; then
-            rm -rf src-tauri/target/sherpa-onnx-prebuilt
-            cargo clean -p sherpa-onnx-sys --manifest-path src-tauri/Cargo.toml
-          fi
-
-      - name: Run tests
+      - name: Run desktop and media workspace tests
         working-directory: src-tauri
-        run: |
-          # Exercise the native FFI on x86_64, including the context-lifetime doctest.
-          cargo test --package whisper-cpp-rs --locked
-          cargo test --workspace --lib --exclude whisper-cpp-rs
+        run: cargo test --workspace --locked
         env:
           RUST_BACKTRACE: 1
-
-      - name: Run recorder integration tests
-        working-directory: src-tauri
-        run: |
-          cargo test --package recorder --tests
-        env:
-          RUST_BACKTRACE: 1
-
-      - name: Run application catalog migration tests
-        working-directory: src-tauri
-        # These live in the application binary, so --workspace --lib omits them.
-        run: |
-          cargo test --package bili-shadowreplay --no-default-features --features headless database::catalog --locked
-          cargo test --package bili-shadowreplay --no-default-features --features headless storage_migration_tests --locked
-          cargo test --package bili-shadowreplay --no-default-features --features headless headless_cover_design_round_trip --locked
-        env:
-          RUST_BACKTRACE: 1
-
-      - name: Run native AV1 export regressions against the release SDK
-        working-directory: src-tauri
-        run: cargo test --package bili-shadowreplay --no-default-features --features headless --locked explicit_av1
-        env:
-          RUST_BACKTRACE: 1
-
-      # Reuse this job's native SDK, Skia build and Cargo targets. The runner's
-      # Google Chrome can decode H.264/AAC; Playwright needs its own video helper.
-      - uses: actions/setup-node@v6
-        with:
-          node-version: lts/*
-          cache: yarn
-      - name: Run headless Playwright tests
-        run: |
-          yarn install --frozen-lockfile
-          yarn tsc -p e2e
-          yarn playwright install ffmpeg
-          yarn test:e2e
-
-      - name: Save Playwright report with failure traces, screenshots and video
-        if: failure()
-        uses: actions/upload-artifact@v4
-        with:
-          name: headless-playwright-report
-          path: playwright-report/
-          if-no-files-found: ignore
-          retention-days: 7

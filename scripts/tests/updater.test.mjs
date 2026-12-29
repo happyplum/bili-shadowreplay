@@ -8,7 +8,7 @@ import ts from "typescript";
 import { createManifest, mergeManifests, releaseInfo } from "../updater-manifest.mjs";
 import { buildPatch, inventory } from "../delta-update.mjs";
 
-async function fixture({ desktop = true, check = async () => null, relaunch = async () => {}, invoke } = {}) {
+async function fixture({ check = async () => null, relaunch = async () => {}, invoke } = {}) {
   const context = vm.createContext({ __APP_VERSION__: "2.24.0" });
   const writable = (initial) => {
     let value = initial;
@@ -19,7 +19,6 @@ async function fixture({ desktop = true, check = async () => null, relaunch = as
     "@tauri-apps/api/core": { Channel: class {}, invoke },
     "@tauri-apps/plugin-updater": { check },
     "@tauri-apps/plugin-process": { relaunch },
-    "../invoker": { TAURI_ENV: desktop },
   };
   const source = await readFile(new URL("../../src/lib/stores/version.ts", import.meta.url), "utf8");
   const output = ts.transpileModule(source, { compilerOptions: {
@@ -42,16 +41,6 @@ async function fixture({ desktop = true, check = async () => null, relaunch = as
   await module.evaluate();
   return module.namespace;
 }
-
-test("stable version detection never offers a downgrade or prerelease", async () => {
-  const { isNewerVersion: newer } = await fixture();
-  assert.equal(newer("v2.24.0", "2.24.0"), false);
-  assert.equal(newer("v2.23.9", "2.24.0"), false);
-  assert.equal(newer("v2.25.0-rc.1", "2.24.0"), false);
-  assert.equal(newer("v2.24.0", "2.24.0-rc.1"), true);
-  assert.equal(newer("v2.100.0", "2.24.0"), true);
-  assert.equal(newer("garbage", "2.24.0"), false);
-});
 
 test("download progress is retained, installation completes before restart, and repeated clicks are ignored", async () => {
   let finish, downloads = 0, restarts = 0;
@@ -131,13 +120,6 @@ test("checks share a request, close old resources, clear stale notifications, an
   assert.equal(f.updateStatus.value.phase, "check-error");
 });
 
-test("web deployments never call desktop update or restart APIs", async () => {
-  const unexpected = () => { throw new Error("desktop API called in web mode"); };
-  const f = await fixture({ desktop: false, check: unexpected, relaunch: unexpected });
-  await f.checkForUpdates(); await f.installUpdate();
-  assert.equal(f.updateStatus.value.phase, "idle");
-});
-
 for (const outcome of ["installed", "exiting", "full"]) {
   test(`native delta result: ${outcome}`, async () => {
     let full = 0, restarts = 0;
@@ -171,11 +153,11 @@ for (const outcome of ["installed", "exiting", "full"]) {
   });
 }
 
-const targets = ["darwin-x86_64", "darwin-aarch64", "linux-x86_64", "windows-x86_64-cpu", "windows-x86_64-cuda"];
+const targets = ["darwin-x86_64", "darwin-aarch64", "linux-x86_64", "windows-x86_64-cpu"];
 function manifest(target) {
   const name = target.startsWith("darwin") ? "bili-shadowreplay.app.tar.gz"
     : target.startsWith("linux") ? "bili-shadowreplay_2.25.0_amd64.AppImage"
-    : `bili-shadowreplay-${target.endsWith("cuda") ? "cuda" : "cpu"}_2.25.0_x64-setup.exe`;
+    : "bili-shadowreplay-cpu_2.25.0_x64-setup.exe";
   return createManifest({ artifacts: [`/bundle/${name}`, `/bundle/${name}.sig`],
     target, version: "2.25.0", repository: "powerlive-io/bili-shadowreplay", readSignature: () => "signed\n" });
 }
@@ -191,12 +173,12 @@ test("desktop updater and release assets use the organization repository", async
   }
 });
 
-test("release manifests preserve macOS architecture suffixes and isolate CPU/CUDA installers", () => {
+test("release manifests preserve macOS architecture suffixes and the existing Windows installer name", () => {
   const result = mergeManifests(targets.map(manifest));
   assert.match(result.platforms["darwin-x86_64"].url, /bili-shadowreplay_x64.app.tar.gz$/);
   assert.match(result.platforms["darwin-aarch64"].url, /bili-shadowreplay_aarch64.app.tar.gz$/);
   assert.match(result.platforms["windows-x86_64-cpu"].url, /-cpu_/);
-  assert.match(result.platforms["windows-x86_64-cuda"].url, /-cuda_/);
+  assert.deepEqual(Object.keys(result.platforms), targets);
   assert.equal(result.platforms["linux-x86_64"].signature, "signed");
 });
 

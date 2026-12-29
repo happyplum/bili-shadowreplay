@@ -54,7 +54,7 @@ export function mergeManifests(manifests) {
     }
   }
   // A partial build must never replace the manifest for a complete release.
-  for (const target of ["darwin-x86_64", "darwin-aarch64", "linux-x86_64", "windows-x86_64-cpu", "windows-x86_64-cuda"]) {
+  for (const target of ["darwin-x86_64", "darwin-aarch64", "linux-x86_64", "windows-x86_64-cpu"]) {
     if (!platforms[target]) throw new Error(`Missing updater target: ${target}`);
   }
   return { version, platforms };

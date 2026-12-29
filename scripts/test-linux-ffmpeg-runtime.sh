@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Execute the real HLS tests from the installed layout with no SDK loader path.
-# This covers object recording, resume, failures and cancellation, not just ldd.
+# Exercise the native image decoder and encoder from the installed layout,
+# with no SDK loader path and no FFmpeg command-line dependencies.
 root=$(mktemp -d)
 trap 'rm -rf "$root"' EXIT
 cargo test --manifest-path src-tauri/Cargo.toml -p ffmpeg_utils --lib --locked \
@@ -16,15 +16,15 @@ console.log(artifacts[0].executable);
 NODE
 )
 mkdir -p "$root/usr/bin"
-cp "$binary" "$root/usr/bin/hls-tests"
+cp "$binary" "$root/usr/bin/media-tests"
 runtime="$root/usr/lib/bili-shadowreplay/ffmpeg-runtime"
-node scripts/bundle-linux-ffmpeg.mjs --binary "$root/usr/bin/hls-tests" --runtime "$runtime"
-node scripts/bundle-linux-ffmpeg.mjs --verify --binary "$root/usr/bin/hls-tests" --runtime "$runtime"
+node scripts/bundle-linux-ffmpeg.mjs --binary "$root/usr/bin/media-tests" --runtime "$runtime"
+node scripts/bundle-linux-ffmpeg.mjs --verify --binary "$root/usr/bin/media-tests" --runtime "$runtime"
 # libaom is a distro shared library outside the SDK prefix. The bundler must
 # have copied it; registration is checked by the probe below.
 libaom=$(find "$runtime" -name 'libaom.so.*' -type f -print -quit)
 test -n "$libaom"
-env -u LD_LIBRARY_PATH -u LD_PRELOAD "$root/usr/bin/hls-tests" hls::
+env -u LD_LIBRARY_PATH -u LD_PRELOAD "$root/usr/bin/media-tests" image::tests:: --skip matches_cli
 
 # Model GTK loading a shared dependency before FFmpeg. With only RUNPATH,
 # this indirect edge selects the system FriBidi even though we bundled it.

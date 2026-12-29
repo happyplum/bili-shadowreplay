@@ -12,7 +12,7 @@ runs:
         version: v2.1.1
         cache-key-prefix: kache-${{ inputs.key }}
         cache-dir: ${{ runner.temp }}/kache
-        # Leave room for rust-cache and the FFmpeg/sherpa SDK caches.
+        # Leave room for rust-cache and the FFmpeg SDK cache.
         max-size: 1GiB
         save-cache: ${{ github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v') }}
         # Keep reports in the job summary without posting PR comments.
