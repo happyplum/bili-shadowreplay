@@ -68,7 +68,7 @@
     if (inPoint === null || outPoint === null) return "移到另一端按 M 完成选区，原位再按可取消打点。";
     if (outPoint <= inPoint) return "出点必须晚于入点，请在入点之后重新设出点。";
     if (outPoint > duration) return "出点超出了切片长度，请重新设出点。";
-    return `选中 ${formatTimecode(outPoint - inPoint, 2)} · 按 M 调整较近的一端。主轨上的标记线可拖动，点击后按 M 取消该点。`;
+    return `选中 ${formatTimecode(outPoint - inPoint, 2)} · 按 M 调整较近的一端，拖动标记可微调，点击标记后按 M 取消。`;
   });
 
   function currentPosition() {
@@ -267,6 +267,19 @@
         </button>
       {/if}
     </div>
+    <div class="range-result" aria-live="polite">
+      {#if error}
+        <p class="range-error">{error}</p>
+      {:else if createdId !== null}
+        <p>已保存到「切片」。<button type="button" class="text-[#55b9ff] hover:underline" onclick={openCut}>打开切片</button></p>
+      {:else if preparing}
+        <p>正在处理选区…</p>
+      {:else if taskId || result}
+        <p>{taskId ? "正在导出…" : result}</p>
+      {:else}
+        <p class="truncate" title={hint}>{hint}</p>
+      {/if}
+    </div>
     <div class="range-actions">
       {#if taskId}
         <button type="button" class="tool-button" onclick={() => openTaskCenter(taskId)}>
@@ -297,19 +310,6 @@
         </button>
       {/if}
     </div>
-  </div>
-  <div class="range-result" aria-live="polite">
-    {#if error}
-      <p class="range-error">{error}</p>
-    {:else if createdId !== null}
-      <p>已保存到「切片」。<button type="button" class="text-[#55b9ff] hover:underline" onclick={openCut}>打开切片</button></p>
-    {:else if preparing}
-      <p>正在处理选区…</p>
-    {:else if taskId || result}
-      <p>{taskId ? "正在导出…" : result}</p>
-    {:else}
-      <p>{hint}</p>
-    {/if}
   </div>
 </section>
 
@@ -387,8 +387,7 @@
 
   .create-cut:hover:not(:disabled) { background: #1b425e; }
 
-  .range-result { min-height: 20px; }
-  .range-result p { padding: 0 12px 5px; }
+  .range-result { flex: 1 1 12em; min-width: 0; }
   .range-error { color: #ffadab; overflow-wrap: anywhere; }
 
   button:focus-visible { outline: 2px solid #55b9ff; outline-offset: 1px; }
