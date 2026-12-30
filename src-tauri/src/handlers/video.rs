@@ -286,6 +286,49 @@ mod copy_tests {
     }
 
     #[tokio::test]
+    async fn reimporting_a_finished_recording_reuses_its_id_and_enables_editing() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = crate::state::test_state(dir.path()).await;
+        let source = dir.path().join("OBS.mp4");
+        let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("crates/ffmpeg_utils/src/video_frame/fixtures/seek.mp4");
+        let original = state
+            .db
+            .add_video(&VideoRow {
+                id: 0,
+                title: "OBS".into(),
+                file: "ref-recording.mp4".into(),
+                external_path: source.to_string_lossy().into_owned(),
+                cover: String::new(),
+                note: String::new(),
+                duration: 0.0,
+                size: 0,
+                status: 1,
+                bvid: String::new(),
+                created_at: Utc::now().to_rfc3339(),
+            })
+            .await
+            .unwrap();
+
+        let size = std::fs::copy(fixture, &source).unwrap();
+        let refreshed = import_external_video(
+            state.clone(),
+            "reimport".into(),
+            original.external_path,
+            "重复".into(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(refreshed.id, original.id);
+        assert_eq!(refreshed.title, original.title);
+        assert!(refreshed.duration > 0.0);
+        assert_eq!(refreshed.size, size as i64);
+        crate::handlers::project::create_project(state, String::new(), vec![original.id])
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
     async fn concurrent_imports_share_one_row_but_matching_names_in_other_folders_stay_separate() {
         let dir = tempfile::tempdir().unwrap();
         let state = crate::state::test_state(dir.path()).await;
@@ -810,7 +853,22 @@ pub async fn import_external_video(
     let mode = VideoImport::for_source(&source);
     let external_path = if matches!(mode, VideoImport::Reference(_)) {
         let path = source.to_str().ok_or("视频路径无效")?;
-        if let Some(existing) = state.db.referenced_video(path).await? {
+        if let Some(mut existing) = state.db.referenced_video(path).await? {
+            // OBS may finalize the duration only when recording stops. A
+            // still-incomplete file can continue to use its preview entry.
+            if existing.duration <= 0.0 {
+                let metadata = ffmpeg_utils::extract_video_metadata(&source)
+                    .await
+                    .ok()
+                    .filter(|m| m.duration.is_finite() && m.duration > 0.0);
+                if let Some(metadata) = metadata {
+                    let size = i64::try_from(metadata.file_size).map_err(|_| "素材文件过大")?;
+                    existing = state
+                        .db
+                        .refresh_recording_metadata(existing.id, metadata.duration, size)
+                        .await?;
+                }
+            }
             reporter.finish(true, "素材已在库中").await;
             return Ok(existing);
         }

@@ -81,6 +81,23 @@ impl Database {
         )
     }
 
+    pub(crate) async fn refresh_recording_metadata(
+        &self,
+        id: i64,
+        duration: f64,
+        size: i64,
+    ) -> Result<VideoRow, DatabaseError> {
+        let video =
+            sqlx::query_as("UPDATE videos SET duration = ?, size = ? WHERE id = ? RETURNING *")
+                .bind(duration)
+                .bind(size)
+                .bind(id)
+                .fetch_one(&self.pool)
+                .await?;
+        self.notify_change(DataChange::Videos);
+        Ok(video)
+    }
+
     pub async fn update_video_note(&self, id: i64, note: &str) -> Result<(), DatabaseError> {
         let result = sqlx::query("UPDATE videos SET note = ? WHERE id = ?")
             .bind(note)
