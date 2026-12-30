@@ -346,6 +346,7 @@
             <tbody class="divide-y divide-line">
               {#each filtered as upload (upload.id)}
                 {@const editable = isUploadEditable(upload)}
+                {@const previewBlocked = upload.source_state === "missing" ? "来源已不存在" : upload.source_state === "unsupported" ? "旧版来源无法预览" : ""}
                 <tr class="group transition-colors hover:bg-control-hover/50 {selectedUploads.has(upload.id) ? 'bg-accent-soft/40' : ''}">
                   <td class="w-12 px-4 py-2.5">
                     <input
@@ -359,28 +360,41 @@
                     />
                   </td>
                   <td class="px-4 py-2.5">
-                    <button
-                      class="flex w-full items-center gap-3 text-left"
-                      title={editable ? "编辑投稿" : "查看投稿"}
-                      onclick={() => editUpload(upload)}
-                    >
-                      <div class="flex h-10 w-16 flex-shrink-0 items-center justify-center overflow-hidden rounded-[6px] border border-line bg-sunken">
+                    <div class="flex items-center gap-3">
+                      <button
+                        type="button"
+                        class="group/cover relative flex h-10 w-16 shrink-0 items-center justify-center overflow-hidden rounded-[6px] border border-line bg-sunken focus-visible:outline-accent"
+                        title={previewBlocked || "播放预览"}
+                        aria-label={`封面预览「${upload.title}」`}
+                        disabled={!!previewBlocked}
+                        onclick={() => (playback = upload)}
+                      >
                         {#if upload.coverUrl}
                           <img src={upload.coverUrl} alt="封面" class="h-full w-full object-cover" />
-                        {:else}
+                        {:else if previewBlocked}
                           <Upload class="h-4 w-4 text-fg-faint" />
                         {/if}
-                      </div>
-                      <div class="min-w-0 flex-1">
-                        <p class="truncate text-[12px] font-medium text-fg" title={upload.title}>{upload.title}</p>
-                        <p class="flex min-w-0 items-center gap-1.5 text-[11px] text-fg-muted">
+                        {#if !previewBlocked}
+                          <span class="absolute grid h-5 w-5 place-items-center rounded-full bg-black/55 text-white transition-colors group-hover/cover:bg-black/75 group-focus-visible/cover:bg-black/75">
+                            <Play class="ml-px h-3 w-3" fill="currentColor" />
+                          </span>
+                        {/if}
+                      </button>
+                      <button
+                        type="button"
+                        class="min-w-0 flex-1 text-left"
+                        title={editable ? "编辑投稿" : "查看投稿"}
+                        onclick={() => editUpload(upload)}
+                      >
+                        <span class="block truncate text-[12px] font-medium text-fg" title={upload.title}>{upload.title}</span>
+                        <span class="flex min-w-0 items-center gap-1.5 text-[11px] text-fg-muted">
                           <span class="ui-badge shrink-0">{sourceLabels[upload.source]}</span>
                           <span class="truncate" title={upload.source_title}>
                             {upload.source_title || (upload.source_state === "unsupported" ? "旧版来源" : "来源已删除")}
                           </span>
-                        </p>
-                      </div>
-                    </button>
+                        </span>
+                      </button>
+                    </div>
                   </td>
                   <td class="px-4 py-2.5">
                     <div class="flex flex-col items-start gap-1 text-[11px]">
@@ -431,9 +445,9 @@
                       <button
                         type="button"
                         class="action-button hover:bg-accent-soft disabled:opacity-40"
-                        title={upload.source_state === "missing" ? "来源已不存在" : upload.source_state === "unsupported" ? "旧版来源无法预览" : "预览"}
+                        title={previewBlocked || "预览"}
                         aria-label={`预览「${upload.title}」`}
-                        disabled={upload.source_state === "missing" || upload.source_state === "unsupported"}
+                        disabled={!!previewBlocked}
                         onclick={() => (playback = upload)}
                       >
                         <Play class="h-3.5 w-3.5 text-accent-fg" />
