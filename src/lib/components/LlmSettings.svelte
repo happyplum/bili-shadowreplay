@@ -42,7 +42,7 @@
   let dirty = $derived(
     !sameConnection || apiKey !== undefined || saved.model !== next.model,
   );
-  let provider = $derived(providers[draft.provider] ?? providers.custom);
+  let provider = $derived(providers[draft.provider]);
   let missing = $derived([
     next.provider === "custom" && !next.endpoint && "API Endpoint",
     llmMissingApiKey(next) && "API Key",

@@ -13,8 +13,7 @@ pub struct LlmConfig {
     pub model: String,
 }
 
-/// Keep the original `api_key` field on disk (even when empty). Client
-/// responses carry the status instead, never both the status and the key.
+/// The file contains the key. Client responses expose only its status.
 #[derive(Deserialize, Serialize, Clone)]
 #[serde(rename_all = "snake_case")]
 enum LlmCredential {
@@ -123,8 +122,7 @@ impl LlmConfig {
             model: model.trim().to_owned(),
             ..Self::default()
         };
-        next.normalize();
-        let provider = next.provider()?;
+        let provider = next.normalize()?;
         let endpoint = provider.endpoint(&next.endpoint)?;
         if provider == LlmProvider::Ollama {
             return Ok(next);
@@ -143,33 +141,35 @@ impl LlmConfig {
         Ok(next)
     }
 
-    pub fn provider(&self) -> Result<LlmProvider, String> {
-        let endpoint = clean_endpoint(&self.endpoint);
-        Ok(match self.provider.as_str() {
+    fn provider(&self) -> Result<LlmProvider, String> {
+        let provider = match self.provider.as_str() {
             "glm" => LlmProvider::Glm,
             "kimi" => LlmProvider::Kimi,
             "deepseek" => LlmProvider::DeepSeek,
             "openrouter" => LlmProvider::OpenRouter,
-            "openai" if endpoint.is_empty() || endpoint == OPENAI_ENDPOINT => LlmProvider::OpenAi,
-            // Before presets, "openai" meant any compatible API. Keep the same
-            // destination for its existing key, including for older API clients.
-            "openai" | "custom" => LlmProvider::Custom,
+            "openai" => LlmProvider::OpenAi,
+            "custom" => LlmProvider::Custom,
             "ollama" => LlmProvider::Ollama,
             _ => return Err("不支持的 AI 模型提供商".into()),
-        })
-    }
-
-    pub(super) fn normalize(&mut self) {
-        if let Ok(provider) = self.provider() {
-            if provider == LlmProvider::Custom {
-                self.provider = "custom".into();
-            }
-            if provider.preset_endpoint().is_some() {
-                self.endpoint.clear();
-            } else {
-                self.endpoint = clean_endpoint(&self.endpoint).to_owned();
+        };
+        if let Some(preset) = provider.preset_endpoint() {
+            // Never redirect a key supplied for a different address to the preset.
+            let endpoint = clean_endpoint(&self.endpoint);
+            if !endpoint.is_empty() && endpoint != preset {
+                return Err("使用其他 API 地址时，请选择自定义提供商".into());
             }
         }
+        Ok(provider)
+    }
+
+    pub(super) fn normalize(&mut self) -> Result<LlmProvider, String> {
+        let provider = self.provider()?;
+        if provider.preset_endpoint().is_some() {
+            self.endpoint.clear();
+        } else {
+            self.endpoint = clean_endpoint(&self.endpoint).to_owned();
+        }
+        Ok(provider)
     }
 
     pub fn connection(&self) -> Result<LlmConnection<'_>, String> {
@@ -215,6 +215,7 @@ mod tests {
     #[test]
     fn llm_key_reuse_is_bound_to_the_provider_and_normalized_endpoint() {
         let saved = LlmConfig {
+            provider: "custom".into(),
             endpoint: "https://proxy.test/v1/".into(),
             credential: LlmCredential::ApiKey("fixture".into()),
             ..LlmConfig::default()
@@ -231,7 +232,7 @@ mod tests {
         assert_eq!(same.connection().unwrap().api_key, "fixture");
         assert!(settings("openai", "", None).is_err());
         assert!(settings("custom", "https://proxy.test/v2", None).is_err());
-        assert!(settings("openai", "https://other.test/v1", None).is_err());
+        assert!(settings("openai", "https://other.test/v1", Some("new-key")).is_err());
         let changed = settings("kimi", "", Some(" replacement ")).unwrap();
         assert_eq!(changed.connection().unwrap().api_key, "replacement");
         assert!(changed
@@ -265,29 +266,6 @@ mod tests {
     }
 
     #[test]
-    fn llm_legacy_openai_keeps_its_custom_destination_and_credentials() {
-        let mut config = LlmConfig {
-            endpoint: " https://example.test/compatible/v1/ ".into(),
-            credential: LlmCredential::ApiKey("original-key".into()),
-            model: "original-model".into(),
-            ..LlmConfig::default()
-        };
-        config.normalize();
-        let connection = config.model_connection().unwrap();
-        assert_eq!(config.provider, "custom");
-        assert_eq!(connection.endpoint, "https://example.test/compatible/v1");
-        assert_eq!(connection.api_key, "original-key");
-        assert_eq!(config.model, "original-model");
-
-        config.provider = "openai".into();
-        config.endpoint = format!("{OPENAI_ENDPOINT}/");
-        config.normalize();
-        assert_eq!(config.provider, "openai");
-        assert!(config.endpoint.is_empty());
-        assert_eq!(config.connection().unwrap().endpoint, OPENAI_ENDPOINT);
-    }
-
-    #[test]
     fn llm_custom_and_ollama_use_only_their_own_endpoint_rules() {
         let mut config = LlmConfig {
             provider: "ollama".into(),
@@ -307,6 +285,8 @@ mod tests {
         assert!(config.connection().is_err());
         config.provider = "deepseek".into();
         config.credential = LlmCredential::ApiKey("test-key".into());
+        assert!(config.connection().is_err());
+        config.endpoint.clear();
         assert_eq!(
             config.connection().unwrap().endpoint,
             "https://api.deepseek.com"

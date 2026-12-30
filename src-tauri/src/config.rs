@@ -26,11 +26,17 @@ fn default_mcp_port() -> u16 {
     DEFAULT_MCP_PORT
 }
 
-fn read_settings(path: &str) -> Result<Option<toml::Table>, String> {
+fn read_settings(path: &str) -> Result<Option<Config>, String> {
     match std::fs::read_to_string(path) {
-        Ok(content) => toml::from_str(&content)
-            .map(Some)
-            .map_err(|error| format!("Invalid config {path}: {}", error.message())),
+        Ok(content) => {
+            let mut config: Config = toml::from_str(&content)
+                .map_err(|error| format!("Invalid config {path}: {}", error.message()))?;
+            config
+                .llm
+                .normalize()
+                .map_err(|error| format!("Invalid config {path}: {error}"))?;
+            Ok(Some(config))
+        }
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
         Err(error) => Err(format!("Failed to read config {path}: {error}")),
     }
@@ -42,12 +48,8 @@ impl Config {
             .to_str()
             .ok_or_else(|| format!("Config path is not valid UTF-8: {}", config_path.display()))?
             .to_string();
-        if let Some(settings) = read_settings(&config_path_str)? {
-            let mut config: Config = settings.try_into().map_err(|error| {
-                format!("Invalid config {config_path_str}: {}", error.message())
-            })?;
+        if let Some(mut config) = read_settings(&config_path_str)? {
             config.config_path = config_path_str;
-            config.llm.normalize();
             return Ok(config);
         }
 
@@ -98,14 +100,9 @@ impl Config {
             &Path,
         ) -> Result<std::fs::File, tempfile::PersistError>,
     ) -> Result<(), String> {
-        // Only the active settings enter Config or desktop IPC. Preserve unused
-        // keys on disk so editing a preference does not erase older data.
-        let mut settings = read_settings(&self.config_path)?.unwrap_or_default();
-        settings.extend(
-            toml::Table::try_from(self)
-                .map_err(|error| format!("Failed to serialize config: {error}"))?,
-        );
-        let content = toml::to_string(&settings)
+        // Don't overwrite a file that became unreadable or invalid after startup.
+        let _ = read_settings(&self.config_path)?;
+        let content = toml::to_string(self)
             .map_err(|error| format!("Failed to serialize config: {error}"))?;
         // Follow existing symlinks and replace the file only after a complete
         // write, so a failed settings change cannot truncate the old config.
@@ -136,21 +133,17 @@ mod tests {
     use super::*;
 
     #[test]
-    fn preserve_unused_settings_only_on_disk() {
+    fn saving_preferences_keeps_the_model_key_private_and_writes_only_current_settings() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("config.toml");
         let original = r#"
 output = "original"
 clip_notify = false
 post_notify = true
-cache = "old-recordings"
-openai_api_key = "old-transcription-key"
-
-[transcribe.tencent]
-secret_key = "old-cloud-key"
+unused = "extra"
 
 [llm]
-provider = "openai"
+provider = "custom"
 endpoint = "https://example.test/v1/"
 api_key = "cover-key"
 model = "cover-model"
@@ -164,24 +157,14 @@ model = "cover-model"
         config.try_save().unwrap();
 
         let saved: toml::Table = toml::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
-        assert_eq!(saved["cache"].as_str(), Some("old-recordings"));
-        assert_eq!(
-            saved["openai_api_key"].as_str(),
-            Some("old-transcription-key")
-        );
-        assert_eq!(
-            saved["transcribe"]["tencent"]["secret_key"].as_str(),
-            Some("old-cloud-key")
-        );
+        assert!(!saved.contains_key("unused"));
         assert_eq!(saved["llm"]["api_key"].as_str(), Some("cover-key"));
         let view = serde_json::to_value(Config::load(&path, directory.path()).unwrap().redacted())
             .unwrap();
         assert_eq!(view["clip_notify"], true);
         assert_eq!(view["llm"]["api_key_configured"], true);
         assert!(view["llm"].get("api_key").is_none());
-        for key in ["cache", "openai_api_key", "transcribe", "config_path"] {
-            assert!(view.get(key).is_none(), "{key}");
-        }
+        assert!(view.get("config_path").is_none());
     }
 
     #[test]
@@ -189,21 +172,23 @@ model = "cover-model"
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("config.toml");
         let config = Config::load(&path, directory.path()).unwrap();
-        let broken = "output = [";
-        std::fs::write(&path, broken).unwrap();
-        assert!(Config::load(&path, directory.path()).is_err());
-        assert!(config.try_save().is_err());
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), broken);
+        let wrong_destination = format!(
+            "{}\nendpoint = 'https://other.test/v1'",
+            include_str!("../config.example.toml")
+        );
+        for broken in ["output = [", &wrong_destination] {
+            std::fs::write(&path, broken).unwrap();
+            assert!(Config::load(&path, directory.path()).is_err());
+            assert!(config.try_save().is_err());
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), broken);
+        }
     }
 
     #[test]
-    fn mcp_is_disabled_for_existing_and_new_configs() {
-        let mut old: toml::Table = toml::from_str(include_str!("../config.example.toml")).unwrap();
-        old.remove("mcp_enabled");
-        old.remove("mcp_port");
-        let old: Config = old.try_into().unwrap();
-        assert!(!old.mcp_enabled);
-        assert_eq!(old.mcp_port, DEFAULT_MCP_PORT);
+    fn mcp_is_disabled_by_default() {
+        let example: Config = toml::from_str(include_str!("../config.example.toml")).unwrap();
+        assert!(!example.mcp_enabled);
+        assert_eq!(example.mcp_port, DEFAULT_MCP_PORT);
         let directory = tempfile::tempdir().unwrap();
         let config = Config::load(&directory.path().join("config.toml"), directory.path()).unwrap();
         assert!(!config.mcp_enabled);
