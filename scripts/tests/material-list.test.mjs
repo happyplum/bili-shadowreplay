@@ -58,6 +58,7 @@ async function materialPage(t, snapshot = videos => videos, page = "material") {
   });
   t.after(() => window.close());
   window.page = page;
+  window.__TAURI_OS_PLUGIN_INTERNALS__ = { platform: "windows" };
   window.ResizeObserver = class { observe() {} unobserve() {} disconnect() {} };
   const videos = ["", "shared #1.jpg", "shared #1.jpg"].map((cover, id) => Object.freeze({
     id, cover, file: `${id}.mp4`, title: `clip ${id}`,

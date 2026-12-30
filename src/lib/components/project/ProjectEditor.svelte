@@ -23,7 +23,7 @@
   import { trapFocus } from "../../focus-trap";
   import RenderSettingsFields from "../RenderSettingsFields.svelte";
   import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
-  import { get_preview_audio_url, get_static_url, invoke } from "../../invoker";
+  import { get_static_url, invoke } from "../../invoker";
   import type { ProjectItem, RenderResolution, UploadItem, VideoItem } from "../../interface";
   import {
     clipAt,
@@ -44,8 +44,9 @@
   import { createProjectMaterialData } from "../../project-material-data";
   import { ProjectDocument } from "./project-editor-document.svelte";
   import { ProjectExport } from "./project-editor-export.svelte";
-  import { ProjectPlayer, type PlayerSegment } from "../../project-player";
-  import { PreviewAudio, SAMPLE_RATE, type Voice } from "../../preview-audio";
+  import { ProjectPlayer } from "../../project-player";
+  import type { PreviewAudio } from "../../preview-audio";
+  import { createPreviewAudio, playbackTracks } from "../../project-playback";
   import { formatTimecode } from "../../time-format";
   import type { TaskRow } from "../../db";
   import { createStateRefresh, watchStateChanges } from "../../state-refresh";
@@ -143,29 +144,7 @@
   let currentClip = $derived(clipAt(timeline, time)?.clip);
 
   // Video playback is muted. The original sound follows the same clip boundaries via Web Audio.
-  let voices: Voice[] = $derived.by(() => {
-    const result: Voice[] = [];
-    for (const item of placed) {
-      const file = materials.get(item.clip.material_id)?.file;
-      if (!file) continue;
-      const { clip, offset, duration } = item;
-      result.push({ id: clip.id, file, start: offset, end: offset + duration, from: clip.start, volume: clip.volume ?? 1 });
-    }
-    return result;
-  });
-
-  let segments: PlayerSegment[] = $derived(
-    placed
-      .filter((item) => materials.has(item.clip.material_id))
-      .map((item) => ({
-        clipId: item.clip.id,
-        materialId: item.clip.material_id,
-        url: materials.get(item.clip.material_id).url,
-        start: item.clip.start,
-        end: item.clip.end,
-        offset: item.offset,
-      })),
-  );
+  const { voices, segments } = $derived(playbackTracks(placed, materials));
   // Avoid restarting the preview on changes to output settings.
   let segmentKey = $derived(segments.map((s) => `${s.clipId}:${s.url}:${s.start}:${s.end}`).join("|"));
 
@@ -259,13 +238,7 @@
   onMount(() => watchStateChanges(materialRefresh, ["videos-changed"]));
 
   onMount(() => {
-    previewAudio = new PreviewAudio(new AudioContext({ sampleRate: SAMPLE_RATE }), async (file, chunk) => {
-      const response = await fetch(await get_preview_audio_url(file, chunk));
-      // Not found: the file is gone, or has no sound there.
-      if (response.status === 404) return null;
-      if (!response.ok) throw new Error(`${response.status} ${await response.text()}`);
-      return response.arrayBuffer();
-    });
+    previewAudio = createPreviewAudio();
     previewAudio.volume = volume;
     previewAudio.muted = muted;
     previewAudio.setVoices(voices);
@@ -467,6 +440,7 @@
   /** Edit this project's unposted draft, starting one if it has none. */
   async function openUpload() {
     if (openingUpload || exporter.pendingResolution) return;
+    player?.pause();
     openingUpload = true;
     try {
       // The draft takes its title and form from the saved project.

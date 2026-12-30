@@ -7,6 +7,7 @@
     Eye,
     Loader2,
     Pencil,
+    Play,
     Plus,
     RefreshCw,
     Search,
@@ -17,6 +18,7 @@
   import BatchActionLayout from "../lib/components/BatchActionLayout.svelte";
   import DeleteConfirmModal from "../lib/components/DeleteConfirmModal.svelte";
   import UploadEditor from "../lib/components/upload/UploadEditor.svelte";
+  import UploadPreview from "../lib/components/upload/UploadPreview.svelte";
   import UploadSourceDialog from "../lib/components/upload/UploadSourceDialog.svelte";
   import { invoke, withOutputCovers } from "../lib/invoker";
   import { loadBilibiliAccountOptions, type AccountOption } from "../lib/account-options";
@@ -71,6 +73,7 @@
   let showSourceDialog = $state(false);
   let editingId: number | null = $state(null);
   let preview: UploadItem | null = $state(null);
+  let playback = $state.raw<UploadItem | null>(null);
   let draftRequest = 0;
   const selectedUploads = new SvelteSet<number>();
   let uploadsToDelete: UploadRow[] | null = $state(null);
@@ -337,7 +340,7 @@
                 <th class="w-44 px-4 py-2.5 text-left text-[11px] font-medium text-fg-muted">状态</th>
                 <th class="w-32 px-4 py-2.5 text-left text-[11px] font-medium text-fg-muted">账号</th>
                 <th class="w-44 px-4 py-2.5 text-left text-[11px] font-medium text-fg-muted">更新时间</th>
-                <th class="w-28 px-4 py-2.5 text-left text-[11px] font-medium text-fg-muted">操作</th>
+                <th class="w-40 px-4 py-2.5 text-left text-[11px] font-medium text-fg-muted">操作</th>
               </tr>
             </thead>
             <tbody class="divide-y divide-line">
@@ -426,6 +429,16 @@
                   <td class="px-4 py-2.5">
                     <div class="flex items-center gap-1">
                       <button
+                        type="button"
+                        class="action-button hover:bg-accent-soft disabled:opacity-40"
+                        title={upload.source_state === "missing" ? "来源已不存在" : upload.source_state === "unsupported" ? "旧版来源无法预览" : "预览"}
+                        aria-label={`预览「${upload.title}」`}
+                        disabled={upload.source_state === "missing" || upload.source_state === "unsupported"}
+                        onclick={() => (playback = upload)}
+                      >
+                        <Play class="h-3.5 w-3.5 text-accent-fg" />
+                      </button>
+                      <button
                         class="action-button hover:bg-accent-soft"
                         title={editable ? "编辑" : "查看"}
                         onclick={() => editUpload(upload)}
@@ -466,6 +479,10 @@
     </div>
   </div>
 </BatchActionLayout>
+
+{#if playback}
+  <UploadPreview upload={playback} onClose={() => (playback = null)} />
+{/if}
 
 {#if showSourceDialog}
   <UploadSourceDialog onPick={createDraft} onClose={() => setSourceDialog(false)} />

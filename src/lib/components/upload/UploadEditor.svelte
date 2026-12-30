@@ -15,13 +15,13 @@
     Loader2,
     Megaphone,
     Pen,
+    Play,
     SlidersHorizontal,
     Sparkles,
     Upload,
     X,
   } from "lucide-svelte";
   import { tick, untrack } from "svelte";
-  import { convertFileSrc } from "@tauri-apps/api/core";
   import { mountToViewport } from "../../actions/mountToViewport";
   import { pageVisibility } from "../../page-visibility";
   import BilibiliIcon from "../BilibiliIcon.svelte";
@@ -47,6 +47,8 @@
   import TagInput from "../TagInput.svelte";
   import RenderSettingsFields from "../RenderSettingsFields.svelte";
   import UploadDestination from "./UploadDestination.svelte";
+  import UploadPreview from "./UploadPreview.svelte";
+  import { sourceVideoUrl } from "./upload-media";
 
   interface Props {
     upload: UploadItem;
@@ -75,6 +77,7 @@
   let editorProject: CoverProject | null = $state.raw(null);
   let openingCover = $state(false);
   let showCoverEditor = $state(false);
+  let showPlayback = $state(false);
   let coverUrl = $state("");
   let coverFailed = $state(false);
   let videoUrl = $state("");
@@ -128,14 +131,10 @@
   });
 
   $effect(() => {
-    const video = upload.video;
-    if (!video) {
-      // A direct file may live outside the material directory served over localhost.
-      videoUrl = upload.source === "file" && upload.source_state === "file" ? convertFileSrc(upload.file) : "";
-      return;
-    }
     let current = true;
-    void get_static_url(video.base, video.path).then((url) => { if (current) videoUrl = url; });
+    videoUrl = "";
+    void sourceVideoUrl(upload).then((url) => { if (current) videoUrl = url; })
+      .catch((cause) => console.warn("读取封面选帧视频失败", cause));
     return () => { current = false; };
   });
 
@@ -289,7 +288,7 @@
 
 <svelte:window
   onkeydown={(event) => {
-    if (pageVisible() && event.key === "Escape" && !event.defaultPrevented && !event.isComposing && !showCoverEditor) {
+    if (pageVisible() && event.key === "Escape" && !event.defaultPrevented && !event.isComposing && !showCoverEditor && !showPlayback) {
       event.preventDefault();
       if (confirmClose) void continueEditing();
       else {
@@ -307,6 +306,7 @@
   <div
     use:trapFocus={{ active: pageVisible(), initial: () => (editable ? titleInput : closeButton) }}
     class="ui-modal upload-sheet"
+    inert={showPlayback}
     role="dialog"
     aria-modal="true"
     aria-labelledby="upload-editor-title"
@@ -422,7 +422,14 @@
           </section>
 
           <section class="source-block">
-            <h4 class="field-label"><SourceIcon size={15} />{sourceLabels[upload.source]}来源</h4>
+            <div class="mb-2 flex items-center justify-between gap-2">
+              <h4 class="field-label"><SourceIcon size={15} />{sourceLabels[upload.source]}来源</h4>
+              <button type="button" class="ui-btn ui-btn-sm"
+                disabled={busy || upload.source_state === "missing" || upload.source_state === "unsupported"}
+                onclick={() => (showPlayback = true)}>
+                <Play size={13} class="text-accent-fg" />预览
+              </button>
+            </div>
             <p class="break-words text-sm font-semibold" title={upload.source_title}>
               {upload.source_title || (upload.source_state === "unsupported" ? "旧版来源" : "已删除")}
             </p>
@@ -553,6 +560,9 @@
   </div>
 </div>
 
+{#if showPlayback}
+  <UploadPreview {upload} resolution={renderSettings.resolution} onClose={() => (showPlayback = false)} />
+{/if}
 {#if showCoverEditor}
   <CoverEditor
     bind:show={showCoverEditor}
@@ -623,6 +633,7 @@
   }
   .cover-tools { display: flex; justify-content: space-between; gap: 4px; padding-top: 6px; }
   .source-block, .media-options { border-top: 1px solid rgb(var(--c-line-strong)); padding-top: 16px; margin-top: 16px; }
+  .source-block .field-label { margin: 0; }
   .source-block > p + p { margin-top: 5px; }
   summary { width: 100%; cursor: pointer; font-size: 13px; font-weight: 600; list-style: none; }
   summary::-webkit-details-marker { display: none; }

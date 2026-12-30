@@ -6,8 +6,12 @@
   import { PLAYBACK_RATES } from "../playback-rates";
   import { formatTimecode } from "../time-format";
 
+  type Playback = EventTarget & Pick<HTMLMediaElement,
+    "currentTime" | "duration" | "paused" | "ended" | "muted" | "volume" | "error" | "play" | "pause"
+  > & { playbackRate?: number };
+
   interface Props {
-    video: HTMLVideoElement | undefined;
+    video: Playback | undefined;
     container: HTMLElement | undefined;
     fullscreen?: boolean;
   }
@@ -45,7 +49,7 @@
       duration = Number.isFinite(media.duration) && media.duration > 0 ? media.duration : 0;
       volume = media.volume;
       muted = media.muted;
-      playbackRate = media.playbackRate;
+      playbackRate = media.playbackRate ?? 1;
       mediaError = media.error ? "无法播放此素材，请检查文件是否存在及视频编码是否受支持。" : "";
     };
     const onWaiting = () => { waiting = true; };
@@ -229,10 +233,12 @@
           style:--progress={`${(isMuted ? 0 : volume) * 100}%`}
           oninput={(event) => setVolume(Number(event.currentTarget.value))} />
       </div>
-      <select aria-label="播放速度" title="播放速度" value={playbackRate}
-        onchange={(event) => { if (video) video.playbackRate = Number(event.currentTarget.value); }}>
-        {#each PLAYBACK_RATES as rate}<option value={rate}>{rate}×</option>{/each}
-      </select>
+      {#if video?.playbackRate !== undefined}
+        <select aria-label="播放速度" title="播放速度" value={playbackRate}
+          onchange={(event) => { if (video) video.playbackRate = Number(event.currentTarget.value); }}>
+          {#each PLAYBACK_RATES as rate}<option value={rate}>{rate}×</option>{/each}
+        </select>
+      {/if}
       <button class="control-button" type="button" aria-label={fullscreen ? "退出全屏" : "全屏"}
         title={`${fullscreen ? "退出全屏" : "全屏"} (F)`} disabled={fullscreenBusy} onclick={toggleFullscreen}>
         {#if fullscreen}<Minimize size={17} />{:else}<Maximize size={17} />{/if}
