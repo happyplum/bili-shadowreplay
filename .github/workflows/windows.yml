@@ -1,0 +1,105 @@
+name: Windows x64
+
+on:
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: 发布正式版（自动递增补丁版本并创建 GitHub Release，取消勾选则仅构建）
+        type: boolean
+        default: true
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-release
+  cancel-in-progress: false
+
+jobs:
+  build:
+    if: github.ref == 'refs/heads/main'
+    runs-on: windows-latest
+    timeout-minutes: 90
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    env:
+      RUSTC_WRAPPER: ''
+      CARGO_PROFILE_RELEASE_DEBUG: '0'
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          cache: yarn
+      - name: Select Windows version
+        id: version
+        run: node scripts/windows-release.mjs "${{ inputs.publish }}"
+      - uses: dtolnay/rust-toolchain@1.99.0
+        with:
+          components: llvm-tools
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri -> target
+          key: windows-nsis
+      - name: Install dependencies and check updater
+        run: |
+          yarn install --frozen-lockfile
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          node --experimental-vm-modules --test scripts/tests/updater.test.mjs scripts/tests/windows-release.test.mjs
+      - name: Build Windows installer
+        run: |
+          # The Rust cache may prune SDK headers from target. Always prepare a clean SDK.
+          $sdk = [IO.Path]::GetFullPath((Join-Path $env:GITHUB_WORKSPACE 'src-tauri/target/ffmpeg-sdk'))
+          if (!$sdk.StartsWith("$env:GITHUB_WORKSPACE\")) { throw 'Unexpected SDK path' }
+          if (Test-Path -LiteralPath $sdk) { Remove-Item -LiteralPath $sdk -Recurse -Force }
+          $config = Join-Path $env:RUNNER_TEMP 'nsis.conf.json'
+          '{"bundle":{"createUpdaterArtifacts":false}}' | Set-Content -LiteralPath $config -Encoding utf8
+          node scripts/tauri.mjs build --ci --bundles nsis --config $config -- --locked
+      - name: Sign installer and generate latest.json
+        env:
+          TAURI_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          UPDATER_TARGET: windows-x86_64-cpu
+          UPDATER_VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          if (!$env:TAURI_PRIVATE_KEY) { throw 'Missing TAURI_SIGNING_PRIVATE_KEY' }
+          $name = "bili-shadowreplay-cpu_$($env:UPDATER_VERSION)_x64-setup.exe"
+          New-Item -ItemType Directory -Path release | Out-Null
+          Copy-Item -LiteralPath "src-tauri/target/release/bundle/nsis/$name" -Destination release
+          $exe = "release/$name"
+          node node_modules/@tauri-apps/cli/tauri.js signer sign $exe
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $env:UPDATER_ARTIFACTS = ConvertTo-Json -Compress -InputObject @($exe, "$exe.sig")
+          node scripts/updater-manifest.mjs create release/latest.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Windows-x64-${{ steps.version.outputs.version }}
+          path: release/
+          if-no-files-found: error
+          compression-level: 0
+
+  publish:
+    needs: build
+    if: inputs.publish
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      VERSION: ${{ needs.build.outputs.version }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: Windows-x64-${{ needs.build.outputs.version }}
+          path: release
+      - name: Publish signed Windows release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          exe="release/bili-shadowreplay-cpu_${VERSION}_x64-setup.exe"
+          gh release create "v$VERSION" "$exe" "$exe.sig" release/latest.json \
+            --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --latest \
+            --title "ShadowReplay v$VERSION · Windows x64" \
+            --notes "首次使用请下载并运行下方的 setup.exe。后续版本可在「关于」中点击「检查更新」。"

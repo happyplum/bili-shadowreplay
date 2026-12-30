@@ -3,11 +3,20 @@ title: "桌面应用内更新"
 ---
 
 
-关于页在启动时读取 GitHub 最新正式 Release 的 `latest.json`。如果有适配当前系统和架构的新版本，页面会显示「更新至」按钮。请先保存工程并等待后台任务完成，再安装更新。应用会依次下载更新、验证签名、安装并自动重启。下载或安装失败可以重试；如果只有重启失败，单独重试重启即可。
+客户端只在点击「关于 → 检查更新」或执行命令面板的「检查更新」时请求 [最新正式版更新清单](https://github.com/happyplum/bili-shadowreplay/releases/latest/download/latest.json)。启动和进入关于页都不会请求版本或更新日志。首次正式发布前还没有清单，检查会提示暂时无法检查更新。
 
-Windows 桌面包使用 `windows-x86_64-cpu` 更新键。Linux 应用内更新适用于 AppImage，deb 和 rpm 安装请使用对应的软件包升级。
+Windows x64 安装版使用 `windows-x86_64-cpu` 更新键。点击更新并重启后，Tauri 下载完整安装包、验证签名，再静默退出、更新并启动。若剪辑器仍打开或有任务排队、执行，处理完后点「继续更新并重启」，同一次运行中无需重新下载。Windows 系统安全提示仍可能出现。首次从便携版或其他发布源切换时，手动安装一次并改用开始菜单里的安装版。
 
-## 差分更新
+## 手动发布 Windows x64
+
+1. 在 [Windows x64 工作流](https://github.com/happyplum/bili-shadowreplay/actions/workflows/windows.yml) 选择 **Run workflow**，分支选 `main`。
+2. 保持勾选「发布正式版」即可构建并发布。取消勾选只生成带签名的 Actions 构建产物，不建标签，也不会推送给客户端。普通提交和推送标签都不会触发发布。
+3. 正式版取 `package.json` 和已有稳定标签中较大的版本，将最后一位加一。例如基础版本为 `2.30.1`，没有更高的稳定标签时，首次正式发布为 `v2.30.2`。仅构建时沿用基础版本或已有最高稳定版本。
+4. 工作流只在构建机同步前端、Rust 和锁文件的版本，不回写 `main`。标签指向所选源码提交。发布任务将安装包、`.sig` 签名和 `latest.json` 一起上传到 GitHub Release。日常发布无需本地构建、改版本号或推标签。
+
+仅 Windows 工作流不需要 Apple 凭据，不生成差分补丁。另有手动的 **Multi-platform release (draft)** 工作流供多平台打包使用。GitHub 的最新正式版是共用入口，Windows 单平台发布的清单只包含 Windows。
+
+## 多平台草稿的差分更新
 
 macOS（Apple Silicon、Intel）和 Windows（当前用户 NSIS 安装）优先使用 HDiffPatch。Linux、Windows MSI、提权运行及不适合差分的安装使用 Tauri 的全量更新。
 
@@ -20,7 +29,7 @@ macOS（Apple Silicon、Intel）和 Windows（当前用户 NSIS 安装）优先�
 
 ## 首次配置发布签名
 
-已生成的私钥保存在本机项目目录的 `.updater/bili-shadowreplay.key`，该目录被 Git 忽略，权限仅限当前用户。对应公钥已写入 `src-tauri/tauri.conf.json`。
+签名机的私钥放在 Git 忽略的 `.updater/bili-shadowreplay.key`，限制为当前用户可读。客户端信任的公钥位于 `src-tauri/tauri.conf.json`。更新签名用于验证安装包，不提供 Windows Authenticode 代码签名。
 
 1. 将私钥文件的完整内容存入 GitHub 仓库的 Actions Secret `TAURI_SIGNING_PRIVATE_KEY`。不要将私钥提交到仓库、写入日志或发布到 Release。
 2. 当前私钥未设密码，`TAURI_SIGNING_PRIVATE_KEY_PASSWORD` 可留空。若替换成有密码的密钥，将密码保存为同名 Secret。
@@ -53,9 +62,9 @@ Intel 和 Apple Silicon 发布任务还需要以下 Actions Secrets。这些凭�
 
 本地未指定身份时使用 ad-hoc 签名。它没有 Team ID，因此打包钩子只为这种本机测试包增加库校验例外；Hardened Runtime 仍然开启。Developer ID 构建使用原始发布权限，不继承该例外。不要将 ad-hoc 包作为正式安装包分发。
 
-## 发布流程
+## 多平台草稿发布流程
 
-Release workflow 为各个桌面目标生成签名安装包和独立 manifest，再统一合并 `latest.json` 上传到 Release 草稿。所有平台成功后才会生成完整更新索引，避免不同目标并发覆盖索引。检查草稿中的安装包、`.sig` 与 `latest.json` 后发布正式 Release，客户端即可检测。
+多平台工作流为各个桌面目标生成签名安装包和独立清单，再统一合并 `latest.json` 上传到 Release 草稿。所有平台成功后才会生成完整更新索引，避免不同目标并发覆盖索引。检查草稿中的安装包、`.sig` 与 `latest.json` 后发布正式 Release，客户端即可检测。
 
 完整正式版构建还会执行以下步骤：
 

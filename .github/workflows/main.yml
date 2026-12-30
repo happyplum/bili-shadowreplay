@@ -1,4 +1,4 @@
-name: Release
+name: Multi-platform release (draft)
 on:
   workflow_dispatch:
     inputs:
@@ -11,9 +11,6 @@ on:
           - macos
           - macos-intel
           - macos-apple-silicon
-  push:
-    tags:
-      - "v*"
 jobs:
   prepare-matrix:
     runs-on: ubuntu-latest
