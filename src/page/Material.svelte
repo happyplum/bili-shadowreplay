@@ -45,6 +45,13 @@
   let loading = $state(false);
   let sortBy = $state<SortField>("created_at");
   let sortOrder = $state<"asc" | "desc">("desc");
+  const lastClickKey = "material:last-clicked-id";
+  let lastClickedId = $state(localStorage.getItem(lastClickKey));
+
+  function rememberClick(id: number) {
+    lastClickedId = String(id);
+    localStorage.setItem(lastClickKey, lastClickedId);
+  }
 
   let filteredVideos = $derived.by(() => {
     const keyword = search.trim().toLowerCase();
@@ -87,6 +94,10 @@
   const stateRefresh = createStateRefresh(async () => {
     const list = await invoke<VideoItem[]>("get_all_videos");
     videos = await withOutputCovers(list);
+    if (lastClickedId !== null && !list.some((video) => String(video.id) === lastClickedId)) {
+      lastClickedId = null;
+      localStorage.removeItem(lastClickKey);
+    }
     // Reconcile against the full library, including selections outside the search.
     const missing = new Set(selectedVideos);
     for (const video of videos) missing.delete(video.id);
@@ -398,11 +409,12 @@
             <tbody class="divide-y divide-line">
               {#each filteredVideos as video (video.id)}
                 <tr
-                  class="group transition-colors hover:bg-control-hover/50 {selectedVideos.has(
-                    video.id
-                  )
-                    ? 'bg-accent-soft/40'
-                    : ''}"
+                  onclickcapture={() => rememberClick(video.id)}
+                  class="group transition-colors {lastClickedId === String(video.id)
+                    ? 'bg-accent-soft'
+                    : selectedVideos.has(video.id)
+                      ? 'bg-control/60 hover:bg-control-hover/50'
+                      : 'hover:bg-control-hover/50'}"
                 >
                   <td class="w-12 px-4 py-2.5">
                     <input
