@@ -4,6 +4,7 @@
     Download,
     Film,
     Loader2,
+    PanelRightOpen,
     Pause,
     Play,
     Redo2,
@@ -18,7 +19,7 @@
     VolumeX,
     X,
   } from "lucide-svelte";
-  import { onDestroy, onMount, untrack } from "svelte";
+  import { onDestroy, onMount, tick, untrack } from "svelte";
   import { trapFocus } from "../../focus-trap";
   import RenderSettingsFields from "../RenderSettingsFields.svelte";
   import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
@@ -55,12 +56,15 @@
   import { loadBilibiliAccountOptions, type AccountOption } from "../../account-options";
   import { draftFromRequest } from "../../uploads";
   import MaterialBin, { type BinMaterial } from "./MaterialBin.svelte";
+  import MaterialCuts from "./MaterialCuts.svelte";
   import ProjectRangeExport from "./ProjectRangeExport.svelte";
   import ProjectTimelineView, { type MaterialInfo } from "./ProjectTimeline.svelte";
   import "./project-editor.css";
 
   let { projectId }: { projectId: number } = $props();
   let rangeExport: ReturnType<typeof ProjectRangeExport> | undefined = $state();
+  let cutList: ReturnType<typeof MaterialCuts> | undefined = $state();
+  let showCuts = $state(true);
   let inPoint: number | null = $state(null);
   let outPoint: number | null = $state(null);
   // Stream copy has stricter limits than saving a new editable cut.
@@ -136,6 +140,7 @@
 
   let duration = $derived(timelineDuration(doc.timeline));
   let placed = $derived(placeClips(timeline));
+  let currentClip = $derived(clipAt(timeline, time)?.clip);
 
   // Video playback is muted. The original sound follows the same clip boundaries via Web Audio.
   let voices: Voice[] = $derived.by(() => {
@@ -452,7 +457,11 @@
   }
 
   async function quickCutProject(range: { start: number; end: number }) {
-    return invoke<ProjectItem>("create_project_from_range", { id: projectId, timeline, range });
+    const project = await invoke<ProjectItem>("create_project_from_range", { id: projectId, timeline, range });
+    showCuts = true;
+    await tick();
+    void cutList?.revealCreated(project.id);
+    return project;
   }
 
   /** Edit this project's unposted draft, starting one if it has none. */
@@ -649,6 +658,11 @@
           <span class="tabular-nums text-fg-muted" title="原分辨率取主轨首个素材尺寸，预设使用固定尺寸。主画面等比缩放，不裁切，可能留黑边。">
             {outputDimensions.width} × {outputDimensions.height}
           </span>
+          {#if !showCuts}
+            <button type="button" class="icon-button ml-auto" title="展开切片列表" onclick={() => (showCuts = true)}>
+              <PanelRightOpen class="h-3.5 w-3.5" />切片列表
+            </button>
+          {/if}
         </div>
         <!-- Distinguish the exported black bars from the space outside the canvas. -->
         <div class="relative min-h-0 flex-1 bg-[#11151c]">
@@ -669,6 +683,17 @@
           </div>
         </div>
       </div>
+      {#if showCuts}
+        <MaterialCuts
+          bind:this={cutList}
+          {projectId}
+          {currentClip}
+          {placed}
+          {materials}
+          onJump={(position) => { player?.pause(); seek(position); }}
+          onCollapse={() => (showCuts = false)}
+        />
+      {/if}
     </div>
 
     <div class="transport">
@@ -676,7 +701,7 @@
         <button
           class="icon-button"
           title="在播放头处分割片段 (Ctrl/⌘+B)"
-          disabled={!clipAt(timeline, time)}
+          disabled={!currentClip}
           onclick={splitAtPlayhead}
         >
           <Scissors class="h-4 w-4" />

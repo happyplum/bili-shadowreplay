@@ -25,6 +25,20 @@ function timeline(clips) {
 
 const clip = (id, material_id, start, end) => ({ id, material_id, start, end });
 
+test("sidebar seeks use source offsets, clip boundaries and the current repeat of a recording", () => {
+  const placed = api.placeClips(timeline([
+    clip("intro", 9, 0, 4), clip("a", 1, 20, 30), clip("b", 1, 45, 50), clip("repeat", 1, 25, 33),
+  ]));
+  const start = (at, current) => api.cutStartInTimeline(placed, clip("cut", 1, at, at + 1), current);
+  assert.equal(start(22), 6);
+  assert.equal(start(26, "repeat"), 20);
+  assert.equal(start(26, "intro"), 10);
+  assert.equal(start(30), 24);
+  assert.equal(start(45), 14);
+  assert.equal(start(35), null);
+  assert.equal(start(2), null);
+});
+
 test("output settings default for old projects and merge without losing local edits", () => {
   const base = api.parseTimeline('{"clips":[{"id":"a","material_id":1,"start":0,"end":30}]}');
   assert.deepEqual(plain(base.render_settings), { codec: "hevc", priority: "speed", bitrate_kbps: 10000, resolution: "original" });

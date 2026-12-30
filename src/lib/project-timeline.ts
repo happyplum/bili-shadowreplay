@@ -109,6 +109,20 @@ export function clipAt(timeline: ProjectTimeline, time: number): PlacedClip | nu
   return placed[placed.length - 1] ?? null;
 }
 
+/** Translate a saved cut's first source frame into the open editor's clock.
+ * If footage is repeated, prefer the occurrence under the playhead. */
+export function cutStartInTimeline(placed: PlacedClip[], first: TimelineClip, currentClipId?: string): number | null {
+  let earliest: number | null = null;
+  for (const { clip, offset } of placed) {
+    if (clip.material_id !== first.material_id) continue;
+    if (first.start < clip.start - EPSILON || first.start >= clip.end - EPSILON) continue;
+    const position = offset + Math.max(0, first.start - clip.start);
+    if (clip.id === currentClipId) return position;
+    earliest ??= position;
+  }
+  return earliest;
+}
+
 /**
  * A length this close to whole frames is them: material lengths are rounded,
  * as is the frame rate, so a file of 360 frames at 30000/1001 FPS lasts
