@@ -83,6 +83,108 @@ async fn material_library_and_main_track_edits_round_trip() {
 }
 
 #[tokio::test]
+async fn local_material_references_allow_reading_by_id_without_disclosing_the_path() {
+    let root = tempfile::tempdir().unwrap();
+    let state = crate::state::test_state(root.path()).await;
+    let source = root.path().join("OBS original.mp4");
+    fs::write(
+        &source,
+        include_bytes!("../../../tests/video/subtitle-black.mp4"),
+    )
+    .unwrap();
+    fs::write(source.with_extension("jpg"), b"private photo").unwrap();
+    let video = handlers::video::import_external_video(
+        state.clone(),
+        "import".into(),
+        source.to_string_lossy().into_owned(),
+        "Clip".into(),
+    )
+    .await
+    .unwrap();
+    let id = video.id;
+    assert!(video.is_external());
+    let library = call(&state, "get_all_videos", json!({})).await.unwrap();
+    let one = call(&state, "get_video", json!({"id": id})).await.unwrap();
+    for item in [&one["video"], &library["videos"][0]] {
+        assert_eq!(item["file"], video.file);
+        assert!(item.get("external_path").is_none());
+    }
+    let info = call(&state, "get_video_metadata", json!({"video_id":id}))
+        .await
+        .unwrap();
+    assert_eq!(info["width"], 160);
+    let project = call(&state, "create_project", json!({"material_ids":[id]}))
+        .await
+        .unwrap();
+    let project_id = &project["project"]["id"];
+    let composition = call(&state, "get_project_composition", json!({"id":project_id}))
+        .await
+        .unwrap();
+    assert_eq!(composition["clips"][0]["material_id"], id);
+
+    let draft = call(
+        &state,
+        "create_upload_draft",
+        json!({
+            "source":"material", "source_id":id, "title":"Local reference"
+        }),
+    )
+    .await
+    .unwrap();
+    let project_draft = call(
+        &state,
+        "create_upload_draft",
+        json!({
+            "source":"project", "source_id":project_id, "title":"Local cut"
+        }),
+    )
+    .await
+    .unwrap();
+    for upload in [&draft["upload"], &project_draft["upload"]] {
+        assert_eq!(upload["video"]["path"], video.file);
+        let row = state
+            .db
+            .get_upload(upload["id"].as_i64().unwrap())
+            .await
+            .unwrap();
+        assert_eq!(
+            handlers::upload::frame_video_path(&state, &row)
+                .await
+                .as_deref(),
+            Some(source.as_path())
+        );
+    }
+    let draft_id = &draft["upload"]["id"];
+    let preview = call(
+        &state,
+        "design_upload_cover",
+        json!({
+            "id": draft_id, "material_id": id, "timestamp":0.1
+        }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(preview["parts"].as_array().unwrap().len(), 2);
+    assert_eq!(
+        fs::read(source.with_extension("jpg")).unwrap(),
+        b"private photo"
+    );
+
+    // A cached preview must not make a missing original usable again.
+    fs::remove_file(&source).unwrap();
+    assert!(call(&state, "get_video_metadata", json!({"video_id":id}))
+        .await
+        .is_err());
+    let drafts = call(&state, "get_uploads", json!({})).await.unwrap();
+    let drafts = drafts["uploads"].as_array().unwrap();
+    assert_eq!(drafts.len(), 2);
+    for draft in drafts {
+        assert_eq!(draft["source_state"], "missing");
+        assert!(draft["video"].is_null());
+    }
+}
+
+#[tokio::test]
 async fn draft_render_edits_use_the_latest_project_interpolation_settings() {
     let root = tempfile::tempdir().unwrap();
     let (state, id) = low_fps_project(root.path()).await;

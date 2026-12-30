@@ -55,7 +55,7 @@
   <div class="contents" inert={fullscreen}>
     <TitleBar tone="dark" title={material ? material.title || material.file : "素材预览"}>
       {#if material}
-        <span class="truncate text-[12px] text-slate-400" title={material.note || material.file}>
+        <span class="truncate text-[12px] text-slate-400" title={material.external_path || material.note || material.file}>
           {formatTimecode(material.duration || material.length, 0)} · {formatSize(material.size)}
           · {new Date(material.created_at).toLocaleString()}
           {#if material.note} · {material.note}{/if}

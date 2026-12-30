@@ -1,16 +1,33 @@
+import { renameSync } from "node:fs";
 import { test, expect } from "./fixtures";
 import { bvid, title } from "./submission";
 
-for (const code of [0, 21001]) {
-  test(`submit a video file through the local creator API (code ${code})`, async ({ page, bsr }) => {
+for (const [source, code] of [["file", 0], ["file", 21001], ["material", 0]] as const) {
+  test(`submit a ${source} through the local creator API (code ${code})`, async ({ page, bsr }) => {
     await bsr.invoke("add_account", {
       platform: "bilibili",
       cookies: "DedeUserID=12345; SESSDATA=e2e; bili_jct=e2e",
     });
-    // Start an actual file draft without clicking the OS file picker.
-    await bsr.invoke("create_upload", {
-      source: "file", sourceId: 0, file: bsr.media, profile: { title: "E2E local draft" },
+    const material = source === "material"
+      ? await bsr.invoke<{ id: number }>("import_external_video", {
+          eventId: "submit-original", filePath: bsr.media, title: "OBS",
+        })
+      : null;
+    const draft = await bsr.invoke<{ id: number }>("create_upload", {
+      source, sourceId: material?.id ?? 0, file: material ? "" : bsr.media,
+      profile: { title: "E2E local draft" },
     });
+    if (material) {
+      const getDraft = () => bsr.invoke("get_upload", { id: draft.id });
+      const moved = bsr.media + ".offline";
+      renameSync(bsr.media, moved);
+      try {
+        expect(await getDraft()).toMatchObject({ source_state: "missing" });
+      } finally {
+        renameSync(moved, bsr.media);
+      }
+      expect(await getDraft()).toMatchObject({ source_state: "material" });
+    }
     await page.getByRole("navigation", { name: "主导航" }).getByRole("button", { name: "投稿" }).click();
     await page.getByRole("row").filter({ hasText: "E2E local draft" }).getByTitle("编辑投稿").click();
 
@@ -34,7 +51,7 @@ for (const code of [0, 21001]) {
 
     await expect.poll(() => bsr.submission.received).toBe(true);
     const [upload] = await uploads();
-    expect(upload).toMatchObject({ source: "file", uid: "12345", status: "submitting" });
+    expect(upload).toMatchObject({ source, uid: "12345", status: "submitting" });
     const [task] = await uploadTasks();
     expect(task).toMatchObject({ status: "processing", metadata: { upload_id: upload.id, title } });
     bsr.submission.reply(code);

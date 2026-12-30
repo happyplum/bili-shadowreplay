@@ -79,7 +79,7 @@ fn samples(timeline: &Timeline, frames: &[u64], fps: f64) -> Result<Vec<Sample>,
 }
 
 struct Source {
-    path: PathBuf,
+    material: VideoRow,
     probe: ffmpeg_utils::MediaProbe,
 }
 
@@ -102,7 +102,7 @@ async fn load_source(
         .get_video(id)
         .await
         .map_err(|_| format!("Unknown material {id}"))?;
-    let path = saved_export::local_path(output, &row.file)?;
+    let path = checked_material_path(output, &row)?;
     let probe = ffmpeg_utils::probe_local_media_details(&path)
         .await
         .map_err(|_| format!("Cannot probe local material {id}"))?;
@@ -117,7 +117,13 @@ async fn load_source(
             "Unsupported video dimensions or duration for material {id}"
         ));
     }
-    sources.insert(id, Source { path, probe });
+    sources.insert(
+        id,
+        Source {
+            material: row,
+            probe,
+        },
+    );
     Ok(())
 }
 
@@ -138,10 +144,10 @@ async fn decode(
         let last = (crate::ffmpeg::project::picture_end(&source.probe) - 0.001).max(0.);
         // Preserve request order even when several clips share a source.
         for batch in group.chunks_mut(10) {
-            saved_export::check_file(output, &source.path)?;
+            let path = checked_material_path(output, &source.material)?;
             let times: Vec<_> = batch.iter().map(|s| s.time.min(last)).collect();
             let pictures =
-                ffmpeg_utils::extract_local_jpeg_previews(&source.path, &times, Some(3), max_edge)
+                ffmpeg_utils::extract_local_jpeg_previews(&path, &times, Some(3), max_edge)
                     .await
                     .map_err(|e| format!("Cannot sample material {id}: {e}"))?;
             for (sample, jpeg) in batch.iter_mut().zip(pictures) {

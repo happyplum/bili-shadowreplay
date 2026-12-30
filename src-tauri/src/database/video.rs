@@ -1,6 +1,7 @@
 use super::Database;
 use super::DatabaseError;
 use crate::events::DataChange;
+use std::path::{Path, PathBuf};
 
 /// A video in the local material library. Existing rows also retain source
 /// identifiers and submission history from previous versions.
@@ -9,7 +10,13 @@ pub struct VideoRow {
     pub id: i64,
     pub room_id: String,
     pub cover: String,
+    /// A library-relative key, also used for previews and generated sidecars.
     pub file: String,
+    /// Only a file selected for reference has a source outside our ownership.
+    /// Existing imports and outputs remain managed, regardless of platform.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    #[sqlx(default)]
+    pub external_path: String,
     pub note: String,
     pub length: i64,
     pub size: i64,
@@ -39,7 +46,55 @@ pub struct VideoRow {
     pub danmu_embedded: bool,
 }
 
+impl VideoRow {
+    pub(crate) fn is_external(&self) -> bool {
+        !self.external_path.is_empty()
+    }
+
+    /// Read-only input. Never derive an output or a deletion target from this path.
+    pub(crate) fn source_path(&self, output: &Path) -> PathBuf {
+        if self.is_external() {
+            PathBuf::from(&self.external_path)
+        } else {
+            output.join(&self.file)
+        }
+    }
+}
+
 impl Database {
+    pub(crate) async fn managed_video(&self, key: &str) -> Result<Option<VideoRow>, DatabaseError> {
+        Ok(
+            sqlx::query_as("SELECT * FROM videos WHERE external_path = '' AND file = ?")
+                .bind(key)
+                .fetch_optional(&self.pool)
+                .await?,
+        )
+    }
+
+    pub(crate) async fn referenced_video(
+        &self,
+        path: &str,
+    ) -> Result<Option<VideoRow>, DatabaseError> {
+        Ok(
+            sqlx::query_as("SELECT * FROM videos WHERE external_path <> '' AND external_path = ?")
+                .bind(path)
+                .fetch_optional(&self.pool)
+                .await?,
+        )
+    }
+
+    pub(crate) async fn referenced_source(
+        &self,
+        key: &str,
+    ) -> Result<Option<String>, DatabaseError> {
+        Ok(sqlx::query_scalar(
+            "SELECT external_path FROM videos WHERE external_path <> '' AND file = ?",
+        )
+        .bind(key)
+        .fetch_optional(&self.pool)
+        .await?)
+    }
+
     pub async fn get_video(&self, id: i64) -> Result<VideoRow, DatabaseError> {
         Ok(
             sqlx::query_as::<_, VideoRow>("SELECT * FROM videos WHERE id = $1")
@@ -185,7 +240,7 @@ impl Database {
 fn insert_video(
     video: &VideoRow,
 ) -> sqlx::query::Query<'_, sqlx::Sqlite, sqlx::sqlite::SqliteArguments<'_>> {
-    sqlx::query("INSERT INTO videos (room_id, cover, file, note, length, size, status, bvid, title, desc, tags, area, created_at, platform, live_id, source, duration, danmu_embedded) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18)")
+    sqlx::query("INSERT INTO videos (room_id, cover, file, note, length, size, status, bvid, title, desc, tags, area, created_at, platform, live_id, source, duration, danmu_embedded, external_path) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19)")
         .bind(&video.room_id)
         .bind(&video.cover)
         .bind(&video.file)
@@ -204,4 +259,5 @@ fn insert_video(
         .bind(&video.source)
         .bind(video.duration)
         .bind(video.danmu_embedded)
+        .bind(&video.external_path)
 }

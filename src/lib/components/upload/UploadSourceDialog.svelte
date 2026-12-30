@@ -40,7 +40,7 @@
       (material) =>
         !keyword ||
         material.title.toLowerCase().includes(keyword) ||
-        material.file.toLowerCase().includes(keyword) ||
+        (material.external_path || material.file).toLowerCase().includes(keyword) ||
         material.note.toLowerCase().includes(keyword),
     ),
   );
@@ -240,7 +240,7 @@
                 selectedMaterial === material.id,
                 () => (selectedMaterial = material.id),
                 material.coverUrl,
-                material.title || fileName(material.file),
+                material.title || fileName(material.external_path || material.file),
                 [formatTimecode(material.duration || material.length, 0), material.note].filter(Boolean).join(" · "),
                 "",
                 material.bvid,

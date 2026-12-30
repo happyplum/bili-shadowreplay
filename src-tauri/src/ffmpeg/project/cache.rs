@@ -22,23 +22,17 @@ pub(super) fn digest(bytes: &[u8]) -> String {
 }
 
 /// A file as it is now: its path, length and when it last changed.
-pub(super) async fn file_identity(path: &Path) -> String {
-    let changed = |metadata: &std::fs::Metadata| {
-        metadata
-            .modified()
-            .ok()
-            .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
-            .map_or(0, |since| since.as_secs())
-    };
-    match tokio::fs::metadata(path).await {
-        Ok(metadata) => format!(
-            "{} {} {}",
-            path.display(),
-            metadata.len(),
-            changed(&metadata)
-        ),
-        Err(_) => path.display().to_string(),
+pub(crate) async fn file_identity(path: &Path) -> std::io::Result<String> {
+    let metadata = tokio::fs::metadata(path).await?;
+    if !metadata.is_file() {
+        return Err(std::io::Error::other("素材不是普通文件"));
     }
+    let changed = metadata
+        .modified()
+        .ok()
+        .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
+        .map_or(0, |since| since.as_nanos());
+    Ok(format!("{} {} {changed}", path.display(), metadata.len()))
 }
 
 fn is_digest(text: &str) -> bool {

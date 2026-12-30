@@ -52,11 +52,10 @@ impl ProjectRender<'_> {
 }
 
 use audio::join_segments;
-use cache::{
-    clean_cache, file_identity, segment_sound_name, segment_video_name, CacheKeep, RenderWorkspace,
-};
+use cache::{clean_cache, segment_sound_name, segment_video_name, CacheKeep, RenderWorkspace};
 use segment::{Render, SegmentProgress};
 
+pub(crate) use cache::file_identity;
 pub use cache::limit_segment_caches;
 
 /// Output frame rate when no clip reports one.
@@ -304,7 +303,10 @@ async fn render_selection<R: ProgressReporterTrait>(
     let mut files = HashMap::new();
     for clip in &job.clips {
         if !files.contains_key(&clip.path) {
-            files.insert(clip.path.clone(), file_identity(&clip.path).await);
+            let identity = file_identity(&clip.path)
+                .await
+                .map_err(|error| format!("无法读取素材 {}：{error}", clip.path.display()))?;
+            files.insert(clip.path.clone(), identity);
         }
     }
     let motion_key = motion.cache_key();

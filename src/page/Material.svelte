@@ -51,7 +51,7 @@
     const direction = sortOrder === "asc" ? 1 : -1;
     // Compute each key once and preserve the backend order for ties.
     return videos
-      .filter((video) => !keyword || [video.title, video.file, video.note]
+      .filter((video) => !keyword || [video.title, video.external_path || video.file, video.note]
         .some((field) => field?.toLowerCase().includes(keyword)))
       .map((video) => ({ video, key: sortKey(video, sortBy) }))
       .sort((a, b) => a.key < b.key ? -direction : a.key > b.key ? direction : 0)
@@ -440,9 +440,9 @@
                         </p>
                         <p
                           class="w-full truncate text-[11px] text-fg-muted"
-                          title={video.file}
+                          title={video.external_path || video.file}
                         >
-                          {video.file}
+                          {video.external_path || video.file}
                         </p>
                         {#if video.bvid}
                           <a
@@ -525,7 +525,7 @@
                       </button>
                       <button
                         class="action-button hover:bg-danger-soft"
-                        title="删除"
+                        title={video.external_path ? "移除素材，保留原文件" : "删除"}
                         onclick={() => confirmDelete(video)}
                       >
                         <Trash2 class="h-3.5 w-3.5 text-danger-fg" />
@@ -551,9 +551,18 @@
   >
     <p class="text-[12px] text-fg-muted">
       {#if pendingDelete.video}
-        确定要删除素材 "{pendingDelete.video.title || pendingDelete.video.file}" 吗？
+        确定要移除素材「{pendingDelete.video.title || pendingDelete.video.file}」吗？
       {:else}
         确定要删除选中的 {pendingDelete.targets.length} 个素材吗？
+      {/if}
+    </p>
+    <p class="break-all text-[12px] text-fg-secondary">
+      {#if pendingDelete.video?.external_path}
+        原文件将保留在 {pendingDelete.video.external_path}
+      {:else if pendingDelete.video}
+        素材目录中的视频文件也会被删除。
+      {:else}
+        引用的原文件会保留，素材库管理的视频文件会一并删除。
       {/if}
     </p>
     {#if affectedProjects.length > 0}

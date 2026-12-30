@@ -1,7 +1,7 @@
 //! Clients review images, never round-trip a project or supply an image source.
 use std::{
     collections::VecDeque,
-    path::{Component, Path, PathBuf},
+    path::{Path, PathBuf},
     sync::{Arc, LazyLock, Mutex, Weak},
     time::{Duration, Instant},
 };
@@ -13,7 +13,7 @@ use serde_json::{json, Value};
 
 use crate::{
     database::{upload::UploadRow, Database},
-    handlers::{cover_ai, upload, upload::draft},
+    handlers::{cover_ai, project::checked_material_path, upload, upload::draft},
     state::State,
 };
 
@@ -76,20 +76,9 @@ async fn source(
         ));
     }
     let material = state.db.get_video(material_id).await?;
-    let path = Path::new(&material.file);
-    let invalid = "Material must be a local file in the output directory";
-    if !path.components().all(|c| matches!(c, Component::Normal(_))) || material.file.contains(':')
-    {
-        return Err(invalid.into());
-    }
     let output = state.config.read().await.output.clone();
-    let root = tokio::fs::canonicalize(output).await.map_err(|_| invalid)?;
-    let file = tokio::fs::canonicalize(root.join(path))
-        .await
-        .map_err(|_| invalid)?;
-    if !file.starts_with(&root) || !tokio::fs::metadata(&file).await.is_ok_and(|m| m.is_file()) {
-        return Err(invalid.into());
-    }
+    let file = checked_material_path(Path::new(&output), &material)
+        .map_err(|_| "Material must be an available local file registered in the library")?;
     Ok(Source {
         upload,
         title: title.trim().into(),

@@ -1,6 +1,110 @@
-import { join } from "node:path";
+import { execFileSync } from "node:child_process";
+import { existsSync, readFileSync, realpathSync, renameSync, writeFileSync } from "node:fs";
+import { isAbsolute, join, parse } from "node:path";
 import { test, expect } from "./fixtures";
 import { expectEditorExport } from "./media";
+
+test("local imports follow the original file and only own the library sidecars", async ({ bsr }) => {
+  const original = readFileSync(bsr.media);
+  const stem = join(bsr.dir, parse(bsr.media).name);
+  const neighbors = [".jpg", ".peaks.json", ".wav", ".srt"].map((ext) => stem + ext);
+  for (const path of neighbors) writeFileSync(path, "keep", { flag: "wx" });
+  const checkOriginal = () => {
+    expect(readFileSync(bsr.media).equals(original)).toBe(true);
+    for (const path of neighbors) expect(readFileSync(path, "utf8")).toBe("keep");
+  };
+
+  type Material = { id: number; external_path: string; file: string; cover: string };
+  const importVideo = (eventId: string) => bsr.invoke<Material>("import_external_video", {
+    eventId, filePath: bsr.media, title: "Original recording",
+  });
+  const { id, external_path, file, cover } = await importVideo("reference");
+  expect(realpathSync.native(external_path)).toBe(realpathSync.native(bsr.media));
+  expect(isAbsolute(file)).toBe(false);
+  expect((await importVideo("reference-again")).id).toBe(id);
+  expect(await bsr.invoke("get_all_videos")).toHaveLength(1);
+
+  const peaks = await bsr.invoke<{ peaks: number[] }>("get_material_peaks", { id });
+  expect(peaks.peaks.length).toBeGreaterThan(0);
+  const key = parse(file);
+  const waveform = join(key.dir, key.name + ".peaks.json");
+  const checkLibrary = (output: string) => {
+    expect(existsSync(join(output, file))).toBe(false);
+    expect(readFileSync(join(output, cover)).length).toBeGreaterThan(0);
+    expect(readFileSync(join(output, waveform)).length).toBeGreaterThan(0);
+    checkOriginal();
+  };
+  checkLibrary(join(bsr.dir, "output"));
+  const moved = join(bsr.dir, "new library");
+  await bsr.invoke("set_output_path", { outputPath: moved });
+  checkLibrary(moved);
+
+  const base = "http://127.0.0.1:" + await bsr.invoke<number>("get_static_port");
+  const url = base + "/output/" + file.split("/").map(encodeURIComponent).join("/");
+  const range = await fetch(url, { headers: { Range: "bytes=128-255" } });
+  expect(range.status).toBe(206);
+  expect(Buffer.from(await range.arrayBuffer()).equals(original.subarray(128, 256))).toBe(true);
+  const audio = await fetch(base + "/preview_audio?file=" + encodeURIComponent(file) + "&chunk=0");
+  expect(audio.ok).toBe(true);
+  expect(Buffer.from(await audio.arrayBuffer()).subarray(0, 4).toString()).toBe("fLaC");
+  for (const invalid of [bsr.media, "../" + parse(bsr.media).base]) {
+    const request = await fetch(base + "/preview_audio?file=" + encodeURIComponent(invalid) + "&chunk=0");
+    expect(request.status).toBe(400);
+  }
+
+  // A missing original cannot silently fall back to a library copy.
+  const offline = join(bsr.dir, "offline.mp4");
+  renameSync(bsr.media, offline);
+  try {
+    expect((await fetch(url)).ok).toBe(false);
+  } finally {
+    renameSync(offline, bsr.media);
+  }
+  await bsr.invoke("delete_video", { id });
+  expect(await bsr.invoke("get_all_videos")).toHaveLength(0);
+  expect((await fetch(url)).status).toBe(404);
+  expect(existsSync(join(moved, cover))).toBe(false);
+  expect(existsSync(join(moved, waveform))).toBe(false);
+  checkOriginal();
+});
+
+test("a quick cut reads a referenced recording and owns only the new clip", async ({ bsr }) => {
+  type Material = { id: number; file: string; external_path?: string; duration: number };
+  // A stream copy needs an exact out point without B-frame reordering.
+  const source = join(bsr.dir, "no-b-frames.mp4");
+  execFileSync("ffmpeg", [
+    "-nostdin", "-v", "error", "-i", bsr.media, "-c:v", "libx264", "-preset", "ultrafast",
+    "-bf", "0", "-g", "30", "-c:a", "copy", source,
+  ], { windowsHide: true });
+  const recording = await bsr.invoke<Material>("import_external_video", {
+    eventId: "quick-import", filePath: source, title: "OBS",
+  });
+  const project = await bsr.invoke<{ id: number; timeline: string }>("create_project", {
+    title: "Quick cut", materialIds: [recording.id],
+  });
+  const task = await bsr.invoke<{ id: string }>("export_project_quick_cut", {
+    id: project.id, eventId: "quick-cut", timeline: JSON.parse(project.timeline),
+    range: { start: 2, end: 5 },
+  });
+  await expect.poll(async () => {
+    const tasks = await bsr.invoke<{ id: string; status: string; message: string }[]>("get_tasks");
+    const current = tasks.find((row) => row.id === task.id);
+    if (current?.status === "failed") throw new Error(current.message);
+    return current?.status;
+  }, { timeout: 30_000 }).toBe("success");
+
+  const rows = await bsr.invoke<Material[]>("get_all_videos");
+  const [clip] = rows.filter((row) => row.id !== recording.id);
+  expect(rows).toHaveLength(2);
+  expect(clip.external_path).toBeFalsy();
+  expect(Math.abs(clip.duration - 3)).toBeLessThan(0.1);
+  const output = join(bsr.dir, "output");
+  expect(existsSync(join(output, recording.file))).toBe(false);
+  expect(existsSync(join(output, clip.file))).toBe(true);
+  await bsr.invoke("delete_video", { id: clip.id });
+  expect(existsSync(join(output, clip.file))).toBe(false);
+  expect(existsSync(source)).toBe(true);
+});
 
 test("import a 30 fps MP4, trim in the editor and export at 60 fps with original audio", async ({
   page,
@@ -8,7 +112,7 @@ test("import a 30 fps MP4, trim in the editor and export at 60 fps with original
 }) => {
   const title = "BSR editor test";
   const editor = await test.step("Import the local video and open a project from its row", async () => {
-    // Bypass only the OS picker. The Rust importer still probes and copies the file.
+    // Bypass only the OS picker. The Rust importer still probes and registers the original.
     await bsr.invoke("import_external_video", { eventId: "test-import", filePath: bsr.media, title });
     const material = page.getByRole("row").filter({ hasText: title });
     await expect(material).toContainText("0:12");

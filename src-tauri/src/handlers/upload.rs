@@ -122,6 +122,13 @@ async fn upload_view(state: &State, upload: UploadRow) -> UploadView {
     upload_view_with_material(state, upload, material.as_ref()).await
 }
 
+async fn missing_reference(material: &VideoRow) -> bool {
+    material.is_external()
+        && !tokio::fs::metadata(&material.external_path)
+            .await
+            .is_ok_and(|metadata| metadata.is_file())
+}
+
 async fn upload_view_with_material(
     state: &State,
     upload: UploadRow,
@@ -140,14 +147,16 @@ async fn upload_view_with_material(
         "material" => {
             if let Some(material) = material {
                 view.source_title = material_title(material);
+                if view.display_cover.is_empty() {
+                    view.display_cover = material.cover.clone();
+                }
                 if view.upload.danmu {
                     view.source_state = "unsupported";
                     view.unavailable_reason = Some(LEGACY_MATERIAL.into());
+                } else if missing_reference(material).await {
+                    return view;
                 } else {
                     view.source_state = "material";
-                }
-                if view.display_cover.is_empty() {
-                    view.display_cover = material.cover.clone();
                 }
                 view.video = Some(StaticFile {
                     base: "output",
@@ -170,15 +179,20 @@ async fn upload_view_with_material(
             };
             let project = project_view(project, &timeline, &materials);
             view.source_title = project.project.title;
+            if view.display_cover.is_empty() {
+                view.display_cover = project.display_cover;
+            }
+            view.render_settings = timeline.render_settings;
+            for material in materials.values() {
+                if missing_reference(material).await {
+                    return view;
+                }
+            }
             view.source_state = if project.needs_render {
                 "render"
             } else {
                 "material"
             };
-            if view.display_cover.is_empty() {
-                view.display_cover = project.display_cover;
-            }
-            view.render_settings = timeline.render_settings;
             // Cover frames come from the first clip's material.
             view.video = timeline
                 .clips
@@ -267,14 +281,14 @@ pub(crate) async fn frame_video_path(state: &State, upload: &UploadRow) -> Optio
     match upload.source.as_str() {
         "material" => {
             let material = state.db.get_video(upload.source_id).await.ok()?;
-            Some(output_dir(state).await.join(material.file))
+            Some(material.source_path(&output_dir(state).await))
         }
         "project" => {
             let project = state.db.get_project(upload.source_id).await.ok()?;
             let timeline = Timeline::parse(&project.timeline).ok()?;
             let clip = timeline.clips.first()?;
             let material = state.db.get_video(clip.material_id).await.ok()?;
-            Some(output_dir(state).await.join(material.file))
+            Some(material.source_path(&output_dir(state).await))
         }
         "file" => {
             let path = PathBuf::from(&upload.file);
@@ -696,8 +710,9 @@ async fn post_upload_inner(
                 .get_video(upload.source_id)
                 .await
                 .map_err(|_| "素材已被删除".to_string())?;
-            let file = output.join(&material.file);
-            let cover = file.with_extension("jpg");
+            let file = material.source_path(&output);
+            // The thumbnail belongs to the library, never to the original's directory.
+            let cover = output.join(&material.file).with_extension("jpg");
             (file, Some(cover))
         }
         "project" => {

@@ -3,7 +3,7 @@
 use super::*;
 
 /// Like output migration, allow a configured root alias but no links below it.
-pub(super) fn check_file(output: &Path, path: &Path) -> Result<(), String> {
+fn check_file(output: &Path, path: &Path) -> Result<(), String> {
     let relative = path
         .strip_prefix(output)
         .map_err(|_| "文件不在素材目录内")?;
@@ -25,11 +25,32 @@ pub(crate) fn local_path(output: &Path, key: &str) -> Result<PathBuf, String> {
     Ok(path)
 }
 
-async fn probe(output: &Path, key: &str) -> Result<ffmpeg_utils::MediaProbe, String> {
-    let path = local_path(output, key)?;
+/// Only an imported material record can grant access outside the library.
+/// Paths from MCP tool arguments still have to pass `local_path`.
+pub(crate) fn checked_material_path(output: &Path, material: &VideoRow) -> Result<PathBuf, String> {
+    if !material.is_external() {
+        return local_path(output, &material.file);
+    }
+    let path = material.source_path(output);
+    if !path.is_absolute() || !path.symlink_metadata().is_ok_and(|meta| meta.is_file()) {
+        return Err(format!(
+            "找不到素材「{}」的原文件，请检查文件位置",
+            material_title(material)
+        ));
+    }
+    Ok(path)
+}
+
+async fn probe(output: &Path, material: &VideoRow) -> Result<ffmpeg_utils::MediaProbe, String> {
+    let path = checked_material_path(output, material)?;
     ffmpeg_utils::probe_local_media_details(&path)
         .await
-        .map_err(|e| format!("无法读取本地素材 {key}，请检查文件或从编辑器导出: {e}"))
+        .map_err(|e| {
+            format!(
+                "无法读取本地素材 {}，请检查文件或从编辑器导出: {e}",
+                material_title(material)
+            )
+        })
 }
 
 pub(super) fn check_structure(timeline: &Timeline) -> Result<(), String> {
@@ -61,7 +82,7 @@ pub(crate) async fn export_saved_project(state: &State, id: i64) -> Result<Expor
             .get_video(id)
             .await
             .map_err(|_| format!("素材 {id} 不存在"))?;
-        let source = probe(&output, &material.file).await?;
+        let source = probe(&output, &material).await?;
         let metadata = &source.metadata;
         if metadata.width == 0 || metadata.height == 0 {
             return Err(format!("素材 {id} 没有可用的视频画面"));

@@ -25,7 +25,7 @@ pub(super) async fn queue(
     for mut material in state.db.project_videos(&timeline.material_ids()).await? {
         if material.duration <= 0.0 {
             if let Ok(probe) =
-                probe_material(&mut probes, &output.join(&material.file), false).await
+                probe_material(&mut probes, &material.source_path(&output), false).await
             {
                 material.duration = probe.metadata.duration;
             }
@@ -156,6 +156,7 @@ async fn render_batch(
             platform: String::new(),
             cover,
             file: name,
+            external_path: String::new(),
             note: String::new(),
             length: duration as i64,
             size,
@@ -425,6 +426,7 @@ mod tests {
                 platform: "bilibili".into(),
                 cover,
                 file,
+                external_path: String::new(),
                 note: String::new(),
                 length: 1,
                 size: 11,

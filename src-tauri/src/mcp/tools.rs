@@ -2,7 +2,7 @@
 //! published schema by the protocol layer before any operation runs.
 
 use super::{jobs, workflow};
-use crate::{handlers, image_signature::ImageFormat, state::State};
+use crate::{database::video::VideoRow, handlers, image_signature::ImageFormat, state::State};
 use base64::Engine;
 use serde::de::DeserializeOwned;
 use serde_json::{json, Value};
@@ -290,6 +290,13 @@ async fn review_frames(state: &State, args: &Value) -> Result<Value, String> {
     handlers::project::preview_project_frames(state, argument(args, "id")?, request).await
 }
 
+// Tools use the material ID and library key. Only the desktop needs the
+// original's absolute path. VideoRow omits empty paths from serialization.
+fn listed_video(mut video: VideoRow) -> VideoRow {
+    video.external_path.clear();
+    video
+}
+
 pub(super) async fn call(state: &State, name: &str, args: Value) -> Result<Value, String> {
     let action = Action::from_name(name).ok_or_else(|| format!("Unknown tool: {name}"))?;
     let command_state = command_state!(state);
@@ -297,9 +304,19 @@ pub(super) async fn call(state: &State, name: &str, args: Value) -> Result<Value
         Action::GetAccounts => Ok(workflow::library::account_result(
             state.db.get_accounts().await?,
         )),
-        Action::GetAllVideos => Ok(json!({ "videos": state.db.get_all_videos().await? })),
+        Action::GetAllVideos => {
+            let videos: Vec<_> = state
+                .db
+                .get_all_videos()
+                .await?
+                .into_iter()
+                .map(listed_video)
+                .collect();
+            Ok(json!({ "videos": videos }))
+        }
         Action::GetVideo => {
-            Ok(json!({ "video": state.db.get_video(argument(&args, "id")?).await? }))
+            let video = state.db.get_video(argument(&args, "id")?).await?;
+            Ok(json!({ "video": listed_video(video) }))
         }
         Action::GetProjects => {
             let offset = args["offset"].as_i64().unwrap_or(0);

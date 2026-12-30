@@ -586,7 +586,7 @@
               <div>
                 <h3 class="ui-label">素材保存路径</h3>
                 <p class="ui-hint mt-0.5">
-                  导入的视频、导出为素材的片段和工程文件保存在这里。
+                  这里保存缩略图、波形、生成的视频和旧版素材。切换目录不会移动引用的原文件。
                 </p>
                 <p class="ui-hint mt-0.5 break-all">{settings.output}</p>
               </div>

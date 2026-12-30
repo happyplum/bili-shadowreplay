@@ -67,7 +67,7 @@ export async function draftUpload(pick: UploadPick, uploads: UploadItem[]): Prom
     file: pick.source === "file" ? pick.file : "" };
   const profile = pick.source === "file" ? { ...default_profile(), title: fileStem(pick.file) }
     : pick.source === "project" ? draftProfile(pick.item.title, pick.item.profile)
-    : draftProfile(pick.item.title || fileStem(pick.item.file));
+    : draftProfile(pick.item.title || fileStem(pick.item.external_path || pick.item.file));
   return invoke<UploadItem>("preview_upload", { source, profile });
 }
 

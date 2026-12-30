@@ -1,7 +1,10 @@
 export interface VideoItem {
   id: number;
   cover: string;
+  /** Library key used by the video and audio preview endpoints. */
   file: string;
+  /** Original recording selected by the user, absent for managed videos. */
+  external_path?: string;
   length: number;
   size: number;
   status: number;

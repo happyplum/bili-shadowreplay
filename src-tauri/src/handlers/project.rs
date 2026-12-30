@@ -17,8 +17,8 @@ use crate::database::video::VideoRow;
 use crate::database::Database;
 use crate::ffmpeg::hwaccel;
 use crate::ffmpeg::project::{
-    limit_segment_caches, output_fps, project_frame_rate, render_project_with_resources,
-    ProjectRender, RenderClip,
+    file_identity, limit_segment_caches, output_fps, project_frame_rate,
+    render_project_with_resources, ProjectRender, RenderClip,
 };
 use crate::ffmpeg::runner::TempArtifact;
 use crate::handlers::utils::{
@@ -673,7 +673,7 @@ pub async fn get_project_frame_rate(
     let mut rates = Vec::with_capacity(materials.len());
     let mut video_starts = HashMap::new();
     for material in materials.values() {
-        let probe = ffmpeg_utils::probe_media(&output.join(&material.file)).await?;
+        let probe = ffmpeg_utils::probe_media(&material.source_path(&output)).await?;
         rates.push(probe.metadata.fps);
         if let (Some(video), Some(origin)) = (probe.video_start_time, probe.container_start_time) {
             if video > origin {
@@ -696,8 +696,9 @@ pub async fn get_project_frame_rate(
 pub async fn get_material_peaks(state: state_type!(), id: i64) -> Result<Peaks, String> {
     let video = state.db.get_video(id).await?;
     let _operation = crate::material::output_operation().await;
-    let path = output_dir(&state).await.join(&video.file);
-    crate::material::peaks(&path).await
+    let output = output_dir(&state).await;
+    let cache = crate::material::peaks_path(&output.join(&video.file));
+    crate::material::peaks(&video.source_path(&output), &cache).await
 }
 
 /// Baseline space budget for video and encoded sound. Higher selected bitrates
@@ -810,7 +811,8 @@ pub(crate) async fn project_upload_video(
     let materials = materials_by_id(state, &timeline.material_ids()).await?;
     validate_timeline(&timeline, &materials)?;
     let pipeline = hwaccel::get_render_pipeline(&timeline.render_settings).await;
-    let hash = upload_render_hash(&timeline, pipeline);
+    let sources = upload_source_identity(&timeline, &materials).await?;
+    let hash = upload_render_hash(&timeline, pipeline, &sources);
     let target = directory.join(format!("{UPLOAD_RENDER_PREFIX}{hash}.mp4"));
     if target.is_file() && !timeline.render_settings.accelerated_interpolation() {
         return Ok((target, None));
@@ -834,11 +836,15 @@ pub(crate) async fn project_upload_video(
 /// A material's title, or its file name without the extension.
 pub(crate) fn material_title(material: &VideoRow) -> String {
     if material.title.is_empty() {
-        Path::new(&material.file)
-            .file_stem()
-            .and_then(|stem| stem.to_str())
-            .unwrap_or_default()
-            .to_string()
+        Path::new(if material.is_external() {
+            &material.external_path
+        } else {
+            &material.file
+        })
+        .file_stem()
+        .and_then(|stem| stem.to_str())
+        .unwrap_or_default()
+        .to_string()
     } else {
         material.title.clone()
     }
@@ -890,6 +896,7 @@ pub(crate) async fn project_cover_file(
         .first()
         .ok_or_else(|| "切片没有片段".to_string())?;
     let material = state.db.get_video(first.material_id).await?;
+    // Linked recordings use their library key for all writable sidecars.
     let path = output.join(&material.file).with_extension("jpg");
     if path.exists() {
         Ok(path)
@@ -916,7 +923,33 @@ impl ExportTarget {
     }
 }
 
-fn upload_render_hash(timeline: &Timeline, pipeline: hwaccel::RenderPipeline) -> String {
+/// A linked recording can change independently of its saved timeline. Use the
+/// same file metadata as the segment cache, without reading the movie again.
+async fn upload_source_identity(
+    timeline: &Timeline,
+    materials: &HashMap<i64, VideoRow>,
+) -> Result<String, String> {
+    let mut identity = String::new();
+    for id in timeline.material_ids() {
+        let Some(video) = materials.get(&id).filter(|v| v.is_external()) else {
+            continue;
+        };
+        let stamp = file_identity(Path::new(&video.external_path))
+            .await
+            .map_err(|error| {
+                format!("无法读取素材「{}」的原文件：{error}", material_title(video))
+            })?;
+        identity.push_str(&stamp);
+        identity.push('\0');
+    }
+    Ok(identity)
+}
+
+fn upload_render_hash(
+    timeline: &Timeline,
+    pipeline: hwaccel::RenderPipeline,
+    sources: &str,
+) -> String {
     let mut extra = format!(
         "encoder:{}\nrenderer:{}\n",
         pipeline.encoder,
@@ -937,6 +970,7 @@ fn upload_render_hash(timeline: &Timeline, pipeline: hwaccel::RenderPipeline) ->
         .unwrap(),
     );
     extra.push('\0');
+    extra.push_str(sources);
     timeline.render_hash(&extra)
 }
 
@@ -953,7 +987,7 @@ struct ExportJob {
 pub(crate) mod review_frames;
 mod saved_export;
 pub(crate) use review_frames::preview_project_frames;
-pub(crate) use saved_export::{export_saved_project, local_path};
+pub(crate) use saved_export::{checked_material_path, export_saved_project, local_path};
 
 /// Render the cut to an MP4 file chosen in the desktop save dialog.
 #[cfg_attr(not(test), tauri::command)]
@@ -1038,7 +1072,7 @@ impl ExportJob {
             timeline,
             files: materials
                 .iter()
-                .map(|(id, material)| (*id, output.join(&material.file)))
+                .map(|(id, material)| (*id, material.source_path(output)))
                 .collect(),
             segment_cache,
         }
@@ -1055,12 +1089,6 @@ async fn queue_export(
     target: ExportTarget,
 ) -> Result<(TaskRow, oneshot::Receiver<Result<(), String>>), String> {
     let output = output_dir(state).await;
-    if materials
-        .values()
-        .any(|material| output.join(&material.file) == target.path())
-    {
-        return Err("不能覆盖切片使用的素材文件".to_string());
-    }
     let cache = state
         .temp_storage
         .root()
@@ -1074,6 +1102,9 @@ async fn queue_export(
     );
     check_free_space(&writes).await?;
     let job = ExportJob::new(&output, timeline, materials, Some(cache));
+    if let ExportTarget::User(path) = &target {
+        job.check_destination(path)?;
+    }
     let mut metadata = json!({ "project_id": project.id, "title": project.title });
     let task = TaskRow::pending(event_id, "export_project", "等待导出", metadata.to_string());
     state.db.add_task(&task).await?;
@@ -1131,8 +1162,13 @@ async fn export_project_inner(
     }
     let managed = matches!(&target, ExportTarget::Managed(_));
     if managed {
-        for path in job.files.values() {
-            saved_export::check_file(output, path)?;
+        // A referenced file is not removed when its library row is deleted.
+        // Recheck the approved path before the queued MCP job opens it.
+        for (&id, path) in &job.files {
+            let row = state.db.get_video(id).await?;
+            if checked_material_path(output, &row)? != *path {
+                return Err("素材路径已改变，请重新导出".into());
+            }
         }
     }
     let path = target.path();
@@ -1156,6 +1192,9 @@ async fn export_project_inner(
     if let Some(segment_cache) = &job.segment_cache {
         let root = state.temp_storage.root().join(SEGMENT_CACHES);
         limit_segment_caches(&root, segment_cache, SEGMENT_CACHE_LIMIT).await;
+    }
+    if matches!(&target, ExportTarget::User(_)) {
+        job.check_destination(path)?;
     }
     staging
         .persist(path)
@@ -1181,6 +1220,32 @@ async fn probe_material<'a>(
 type MaterialProbes = HashMap<PathBuf, ffmpeg_utils::MediaProbe>;
 
 impl ExportJob {
+    /// The save dialog can select a source through a different directory alias.
+    fn check_destination(&self, target: &Path) -> Result<(), String> {
+        let resolved = target.canonicalize().ok();
+        for path in self.files.values() {
+            if path == target
+                || resolved.as_ref().is_some_and(|destination| {
+                    path.canonicalize().is_ok_and(|source| {
+                        #[cfg(windows)]
+                        {
+                            source
+                                .as_os_str()
+                                .eq_ignore_ascii_case(destination.as_os_str())
+                        }
+                        #[cfg(not(windows))]
+                        {
+                            source == *destination
+                        }
+                    })
+                })
+            {
+                return Err("不能覆盖切片使用的素材文件".into());
+            }
+        }
+        Ok(())
+    }
+
     async fn project_render<'a>(
         &'a self,
         output: &'a Path,
@@ -1231,7 +1296,7 @@ pub async fn create_legacy_projects(db: Arc<Database>, output: PathBuf) {
     }
     log::info!("Creating projects for {} existing videos", videos.len());
     for mut video in videos {
-        let path = output.join(&video.file);
+        let path = video.source_path(&output);
         if video.duration <= 0.0 {
             if let Ok(metadata) = ffmpeg_utils::extract_video_metadata(&path).await {
                 if metadata.duration > 0.0 {
@@ -1777,15 +1842,15 @@ mod tests {
     fn a_render_is_identified_by_effective_encoding_and_interpolation() {
         let mut timeline = Timeline::from_materials(&[(1, 10.0)]);
         let pipeline = hwaccel::RenderPipeline::cpu("libx265");
-        let hash = upload_render_hash(&timeline, pipeline);
-        assert_eq!(hash, upload_render_hash(&timeline, pipeline));
+        let hash = upload_render_hash(&timeline, pipeline, "");
+        assert_eq!(hash, upload_render_hash(&timeline, pipeline, ""));
         assert_ne!(
             hash,
-            upload_render_hash(&timeline, hwaccel::RenderPipeline::cpu("hevc_nvenc"))
+            upload_render_hash(&timeline, hwaccel::RenderPipeline::cpu("hevc_nvenc"), "")
         );
         assert_ne!(
             hash,
-            upload_render_hash(&timeline, hwaccel::RenderPipeline::gpu("libx265"))
+            upload_render_hash(&timeline, hwaccel::RenderPipeline::gpu("libx265"), "")
         );
 
         let mut extra = format!("encoder:libx265\nrenderer:{}\n", pipeline.cache_identity());
@@ -1803,7 +1868,7 @@ mod tests {
         assert_eq!(hash, timeline.render_hash(&extra));
 
         timeline.render_settings.frame_interpolation = true;
-        assert_ne!(hash, upload_render_hash(&timeline, pipeline));
+        assert_ne!(hash, upload_render_hash(&timeline, pipeline, ""));
     }
 
     #[test]
@@ -1813,6 +1878,75 @@ mod tests {
         assert_eq!(mp4_path("a/b".into()), PathBuf::from("a/b.mp4"));
         // A dot in the name is not an extension to replace.
         assert_eq!(mp4_path("a/v1.2".into()), PathBuf::from("a/v1.2.mp4"));
+    }
+
+    #[tokio::test]
+    async fn linked_recording_is_read_only_even_through_an_export_alias() {
+        let root = tempfile::tempdir().unwrap();
+        let state = crate::state::test_state(root.path()).await;
+        let source = root.path().join("OBS 原片.mp4");
+        let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("crates/ffmpeg_utils/src/video_frame/fixtures/seek.mp4");
+        std::fs::copy(&fixture, &source).unwrap();
+        let adjacent = source.with_extension("jpg");
+        std::fs::write(&adjacent, b"user artwork").unwrap();
+        let video = crate::handlers::video::import_external_video(
+            state.clone(),
+            "import".into(),
+            source.to_string_lossy().into_owned(),
+            "OBS".into(),
+        )
+        .await
+        .unwrap();
+        let output = output_dir(&state).await;
+        assert_eq!(checked_material_path(&output, &video).unwrap(), source);
+        assert!(local_path(&output, &video.external_path).is_err());
+        let project = create_project(state.clone(), String::new(), vec![video.id])
+            .await
+            .unwrap()
+            .project;
+        let timeline = Timeline::parse(&project.timeline).unwrap();
+        let materials = materials_by_id(&state, &timeline.material_ids())
+            .await
+            .unwrap();
+        let job = ExportJob::new(&output, timeline.clone(), &materials, None);
+        assert_eq!(job.files[&video.id], source);
+        let cover = project_cover_file(&state, &project).await.unwrap();
+        assert_eq!(cover, output.join(&video.cover));
+        assert_eq!(std::fs::read(&adjacent).unwrap(), b"user artwork");
+        get_project_frame_rate(state.clone(), vec![video.id], Some(true))
+            .await
+            .unwrap();
+        get_material_peaks(state.clone(), video.id).await.unwrap();
+        assert!(crate::material::peaks_path(&output.join(&video.file)).is_file());
+        assert!(!crate::material::peaks_path(&source).exists());
+
+        let alias = output.join("..").join(source.file_name().unwrap());
+        let rejected = export_project(
+            state.clone(),
+            "export".into(),
+            project.id,
+            timeline.clone(),
+            alias.to_string_lossy().into_owned(),
+            None,
+        )
+        .await
+        .err()
+        .unwrap();
+        assert!(rejected.contains("不能覆盖"), "{rejected}");
+        assert!(state.db.get_tasks().await.unwrap().is_empty());
+        assert_eq!(
+            std::fs::read(&source).unwrap(),
+            std::fs::read(&fixture).unwrap()
+        );
+
+        let previous = upload_source_identity(&timeline, &materials).await.unwrap();
+        std::fs::write(&source, b"replacement").unwrap();
+        let replacement = upload_source_identity(&timeline, &materials).await.unwrap();
+        assert_ne!(previous, replacement);
+        std::fs::remove_file(&source).unwrap();
+        assert!(upload_source_identity(&timeline, &materials).await.is_err());
+        assert!(checked_material_path(&output, &video).is_err());
     }
 
     #[tokio::test]
@@ -1888,6 +2022,7 @@ mod tests {
             room_id: "1".into(),
             cover: String::new(),
             file: "c.mp4".into(),
+            external_path: String::new(),
             note: String::new(),
             length: 1,
             size: 1,

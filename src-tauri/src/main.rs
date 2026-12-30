@@ -928,6 +928,14 @@ ALTER TABLE recording_storage_transfers_objects RENAME TO recording_storage_tran
             sql: "ALTER TABLE recorders ADD COLUMN audio_only INTEGER NOT NULL DEFAULT 0;",
             kind: MigrationKind::Up,
         },
+        Migration {
+            version: 43,
+            description: "reference_external_video_sources",
+            sql: "ALTER TABLE videos ADD COLUMN external_path TEXT NOT NULL DEFAULT '';
+                  CREATE UNIQUE INDEX videos_external_path ON videos(external_path) WHERE external_path <> '';
+                  CREATE UNIQUE INDEX videos_external_key ON videos(file) WHERE external_path <> '';",
+            kind: MigrationKind::Up,
+        },
     ]
 }
 
@@ -1057,6 +1065,10 @@ mod storage_migration_tests {
         .execute(&pool)
         .await
         .unwrap();
+        sqlx::query("INSERT INTO videos (file, platform) VALUES ('existing.mp4', 'imported')")
+            .execute(&pool)
+            .await
+            .unwrap();
         let current = Migrator::new(MigrationList(get_migrations()))
             .await
             .unwrap();
@@ -1066,7 +1078,13 @@ mod storage_migration_tests {
             .fetch_one(&pool)
             .await
             .unwrap();
-        assert_eq!(version, 42);
+        assert_eq!(version, 43);
+        let old_path: String =
+            sqlx::query_scalar("SELECT external_path FROM videos WHERE file = 'existing.mp4'")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert!(old_path.is_empty(), "old imports keep their library files");
         let legacy_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM records")
             .fetch_one(&pool)
             .await
@@ -1223,7 +1241,8 @@ async fn setup_app_state(app: &tauri::App) -> Result<Option<State>, Box<dyn std:
     let mut task_manager = TaskManager::new();
     task_manager.start();
     let temp_storage = temp_storage::TempStorage::new()?;
-    let static_server = Arc::new(start_static_server(config.clone(), temp_storage.clone()).await?);
+    let static_server =
+        Arc::new(start_static_server(config.clone(), db.clone(), temp_storage.clone()).await?);
     let state = State {
         mcp_server: Arc::new(mcp::McpServer::default()),
         temp_storage,

@@ -227,9 +227,9 @@
             <!-- 选择文件提示 -->
             <div class="space-y-2">
               <Upload class="mx-auto mb-1 h-10 w-10 text-fg-faint" />
-              <p class="text-[13px] text-fg-secondary">选择多个视频后将直接批量导入。</p>
+              <p class="text-[13px] text-fg-secondary">可多选。导入后直接使用原文件，请保留在原位置。</p>
               <p class="text-[11px] text-fg-muted">
-                支持 {VIDEO_FORMAT_LABELS} 格式
+                支持 {VIDEO_FORMAT_LABELS}。FLV 会转成 MP4 存入素材目录。
               </p>
               <button onclick={handleFileSelect} class="ui-btn ui-btn-primary mt-4">选择文件</button>
             </div>

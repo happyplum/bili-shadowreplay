@@ -2,7 +2,7 @@
 //!
 //! The preview schedules each clip's original sound through Web Audio.
 //! Video elements display pictures while the audio clock keeps adjacent
-//! clips in sync. A chunk is [`CHUNK_SECONDS`] of a file under the output directory, on
+//! clips in sync. A chunk is [`CHUNK_SECONDS`] of a material source, on
 //! a fixed grid from its start, as 48 kHz stereo 16-bit FLAC, holding exactly
 //! the samples a decode of the whole file has there, so chunks join sample for
 //! sample. Each is cut once and kept in `<session temp>/preview_audio/`, for a
@@ -20,7 +20,6 @@ use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
 use crate::ffmpeg::audio::{extract_preview_audio, probe_audio_timing, AudioTiming};
-use crate::safe_path::join_relative;
 
 pub const CHUNK_SECONDS: f64 = 10.0;
 /// Changed when chunks are cut otherwise, so those cut before are not used.
@@ -42,7 +41,7 @@ static TIMINGS: LazyLock<Mutex<HashMap<PathBuf, Option<AudioTiming>>>> =
 
 #[derive(Debug, Deserialize)]
 pub struct ChunkQuery {
-    /// Relative to the output directory, `/`-separated.
+    /// Library key, never an absolute path supplied by the caller.
     pub file: String,
     pub chunk: u32,
 }
@@ -88,8 +87,8 @@ async fn timing(source: &Path, dir: &Path) -> Result<Option<AudioTiming>, String
 
 /// The chunk `index` of `file`, cut now unless it was before. `None` when
 /// the file is not there or has no sound.
-pub async fn chunk_path(
-    output: &Path,
+async fn chunk_path(
+    source: &Path,
     temp_root: &Path,
     file: &str,
     index: u32,
@@ -97,8 +96,7 @@ pub async fn chunk_path(
     if index > MAX_CHUNK {
         return Err("音频块超出范围".to_string());
     }
-    let source = join_relative(output, file).ok_or("无效的文件路径")?;
-    let Ok(metadata) = tokio::fs::metadata(&source).await else {
+    let Ok(metadata) = tokio::fs::metadata(source).await else {
         return Ok(None);
     };
     if !metadata.is_file() {
@@ -109,7 +107,7 @@ pub async fn chunk_path(
     if tokio::fs::try_exists(&path).await.unwrap_or(false) {
         return Ok(Some(path));
     }
-    let Some(timing) = timing(&source, &dir).await? else {
+    let Some(timing) = timing(source, &dir).await? else {
         return Ok(None);
     };
     tokio::fs::create_dir_all(&dir)
@@ -123,7 +121,7 @@ pub async fn chunk_path(
         .map_err(|e| format!("创建音频缓存文件失败: {e}"))?
         .into_temp_path();
     extract_preview_audio(
-        &source,
+        source,
         timing,
         f64::from(index) * CHUNK_SECONDS,
         CHUNK_SECONDS,
@@ -183,8 +181,8 @@ fn prune_now_and_then(temp_root: &Path) {
 }
 
 /// The response to `GET /preview_audio?file=…&chunk=…`.
-pub async fn respond(output: &Path, temp_root: &Path, query: ChunkQuery) -> Response {
-    match chunk_path(output, temp_root, &query.file, query.chunk).await {
+pub async fn respond(source: &Path, temp_root: &Path, query: ChunkQuery) -> Response {
+    match chunk_path(source, temp_root, &query.file, query.chunk).await {
         Ok(Some(path)) => match tokio::fs::read(&path).await {
             Ok(bytes) => (
                 [
@@ -253,8 +251,8 @@ mod tests {
         let source = output.join("声音 样本.wav");
         write_pcm(&source, 480_101);
         let (first, concurrent) = tokio::join!(
-            chunk_path(&output, &cache, "声音 样本.wav", 0),
-            chunk_path(&output, &cache, "声音 样本.wav", 0)
+            chunk_path(&source, &cache, "声音 样本.wav", 0),
+            chunk_path(&source, &cache, "声音 样本.wav", 0)
         );
         let first = first.unwrap().unwrap();
         assert_eq!(concurrent.unwrap(), Some(first.clone()));
@@ -263,7 +261,7 @@ mod tests {
         assert_eq!(&data[8..12], &[16, 0, 16, 0]);
         let modified = std::fs::metadata(&first).unwrap().modified().unwrap();
         assert_eq!(
-            chunk_path(&output, &cache, "声音 样本.wav", 0)
+            chunk_path(&source, &cache, "声音 样本.wav", 0)
                 .await
                 .unwrap(),
             Some(first.clone())
@@ -273,12 +271,12 @@ mod tests {
             modified
         );
         assert_eq!(std::fs::read(&first).unwrap(), data);
-        let last = chunk_path(&output, &cache, "声音 样本.wav", 1)
+        let last = chunk_path(&source, &cache, "声音 样本.wav", 1)
             .await
             .unwrap()
             .unwrap();
         assert_eq!(flac_samples(&last), 101);
-        let eof = chunk_path(&output, &cache, "声音 样本.wav", 2)
+        let eof = chunk_path(&source, &cache, "声音 样本.wav", 2)
             .await
             .unwrap()
             .unwrap();
@@ -291,7 +289,7 @@ mod tests {
         // output source, and the next preview request regenerates its chunk.
         std::fs::remove_dir_all(&cache).unwrap();
         assert_eq!(
-            chunk_path(&output, &cache, "声音 样本.wav", 0)
+            chunk_path(&source, &cache, "声音 样本.wav", 0)
                 .await
                 .unwrap(),
             Some(first.clone())
@@ -300,7 +298,7 @@ mod tests {
         assert!(source.is_file());
         // A changed source gets fresh timing and chunks under a new key.
         write_pcm(&source, 48_017);
-        let changed = chunk_path(&output, &cache, "声音 样本.wav", 0)
+        let changed = chunk_path(&source, &cache, "声音 样本.wav", 0)
             .await
             .unwrap()
             .unwrap();
@@ -320,30 +318,27 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            chunk_path(&output, &cache, "silent.mp4", 0).await.unwrap(),
+            chunk_path(&output.join("silent.mp4"), &cache, "silent.mp4", 0)
+                .await
+                .unwrap(),
             None
         );
         assert!(!cache.exists());
     }
 
     #[tokio::test]
-    async fn chunks_are_cut_only_from_files_inside_the_output_dir() {
+    async fn missing_sources_and_invalid_indices_do_not_create_chunks() {
         let dir = tempfile::tempdir().unwrap();
-        let output = dir.path().join("output");
+        let source = dir.path().join("missing.mp4");
         let cache = dir.path().join("cache");
-        std::fs::create_dir_all(&output).unwrap();
-        std::fs::write(dir.path().join("secret.mp4"), "secret").unwrap();
-        assert!(chunk_path(&output, &cache, "../secret.mp4", 0)
-            .await
-            .is_err());
-        assert!(chunk_path(&output, &cache, "/etc/passwd", 0).await.is_err());
         assert_eq!(
-            chunk_path(&output, &cache, "missing.mp4", 0).await,
+            chunk_path(&source, &cache, "missing.mp4", 0).await,
             Ok(None)
         );
-        assert!(chunk_path(&output, &cache, "missing.mp4", MAX_CHUNK + 1)
+        assert!(chunk_path(&source, &cache, "missing.mp4", MAX_CHUNK + 1)
             .await
             .is_err());
+        assert!(!cache.exists());
     }
 
     #[test]

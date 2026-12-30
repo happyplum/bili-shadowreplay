@@ -28,7 +28,7 @@ pub(super) async fn queue(
         .collect::<HashSet<_>>()
     {
         let material = state.db.get_video(material_id).await?;
-        let path = output.join(&material.file);
+        let path = material.source_path(&output);
         probe_material(&mut probes, &path, false).await?;
         files.insert(material_id, path);
     }
@@ -93,6 +93,7 @@ async fn cut(
         platform: String::new(),
         cover: format!("project-quick-cut-{}.jpg", batch.uuid),
         file: name,
+        external_path: String::new(),
         note: format!("快速切片，从入点精确开始，不重编码：{covered}"),
         length: duration as i64,
         size,

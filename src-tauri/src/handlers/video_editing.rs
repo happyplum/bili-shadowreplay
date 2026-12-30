@@ -1,3 +1,5 @@
+use crate::database::video::VideoRow;
+use crate::handlers::project::checked_material_path;
 use crate::state::State;
 use crate::state_type;
 use base64::Engine;
@@ -14,8 +16,15 @@ pub struct VideoFrame {
     pub image_base64: String,
 }
 
-// Only registered materials may be inspected through MCP. Some older rows
-// held absolute paths, which must still point into the output directory.
+fn video_input(output: &Path, video: &VideoRow) -> Result<PathBuf, String> {
+    if video.is_external() {
+        return checked_material_path(output, video);
+    }
+    resolve_video_path(output, &video.file)
+}
+
+// Some older managed rows held absolute paths, which must still point into
+// the output directory. Only an explicit reference can point elsewhere.
 fn resolve_video_path(output: &Path, file: &str) -> Result<PathBuf, String> {
     let path = Path::new(file);
     let relative = path.strip_prefix(output).unwrap_or(path);
@@ -67,7 +76,7 @@ async fn material_metadata(
         .map_err(|e| format!("Failed to get video: {}", e))?;
 
     let output_dir = PathBuf::from(&state.config.read().await.output);
-    let video_path = resolve_video_path(&output_dir, &video.file)?;
+    let video_path = video_input(&output_dir, &video)?;
     let metadata = extract_video_metadata(&video_path).await?;
     Ok((video_path, metadata))
 }
@@ -127,7 +136,7 @@ pub(crate) async fn merge_videos(
     let output_dir = PathBuf::from(&state.config.read().await.output);
     let video_paths = videos
         .iter()
-        .map(|video| resolve_video_path(&output_dir, &video.file))
+        .map(|video| video_input(&output_dir, video))
         .collect::<Result<Vec<_>, _>>()?;
     let output_filename = format!(
         "merged_{}_{}.mp4",
@@ -191,12 +200,13 @@ pub(crate) async fn merge_videos(
     };
 
     // Create new video row
-    let new_video = crate::database::video::VideoRow {
+    let new_video = VideoRow {
         id: 0, // Will be auto-generated
         room_id: videos[0].room_id.clone(),
         cover: String::new(),
-        // Relative to the output directory, like every other video row
+        // A merge always creates a managed file, even if all inputs were external.
         file: output_filename,
+        external_path: String::new(),
         note: output_note,
         length: total_duration,
         size: file_size as i64,

@@ -12,7 +12,9 @@ use std::path::Path;
 use serde::Deserialize;
 use serde_json::{json, Value};
 
+use crate::database::video::VideoRow;
 use crate::ffmpeg::project::project_frame_rate;
+use crate::handlers::project::checked_material_path;
 use crate::project::{timeline_revision as revision, Timeline};
 use crate::state::State;
 
@@ -40,19 +42,12 @@ struct Media {
     has_audio: bool,
 }
 
-async fn probe(output: &Path, file: &str, recorded: f64) -> Result<Media, String> {
-    let path = crate::safe_path::join_relative(output, file).ok_or("Invalid library file")?;
-    // A media file may be a link outside the library.
-    let path = tokio::fs::canonicalize(path)
-        .await
-        .map_err(|_| "Missing library file")?;
-    if !path.starts_with(output) || !tokio::fs::metadata(&path).await.is_ok_and(|m| m.is_file()) {
-        return Err("Invalid library file".into());
-    }
+async fn probe(output: &Path, video: &VideoRow) -> Result<Media, String> {
+    let path = checked_material_path(output, video)?;
     let probe = ffmpeg_utils::probe_local_media_details(&path)
         .await
         .map_err(|_| "Cannot probe library media")?;
-    inspected_media(probe, recorded)
+    inspected_media(probe, video.duration)
 }
 
 fn inspected_media(probe: ffmpeg_utils::MediaProbe, recorded: f64) -> Result<Media, String> {
@@ -106,7 +101,7 @@ impl Composition {
                 .get_video(material)
                 .await
                 .map_err(|_| format!("Unknown material {material}"))?;
-            let source = probe(&output, &video.file, video.duration)
+            let source = probe(&output, &video)
                 .await
                 .map_err(|e| format!("Material {material}: {e}"))?;
             materials.insert(material, source);

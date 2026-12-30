@@ -13,7 +13,17 @@ pub fn get_random_thumbnail_timestamp(duration: f64) -> f64 {
 /// Generate a JPEG thumbnail, retrying at the start if the requested seek fails.
 pub async fn generate_thumbnail(video_full_path: &Path, timestamp: f64) -> Result<PathBuf, String> {
     let thumbnail_full_path = video_full_path.with_extension("jpg");
-    if let Err(error) = extract_frame(video_full_path, timestamp, &thumbnail_full_path).await {
+    generate_thumbnail_at(video_full_path, timestamp, &thumbnail_full_path).await?;
+    Ok(thumbnail_full_path)
+}
+
+/// An imported recording is read-only. Its thumbnail belongs in the library.
+pub(crate) async fn generate_thumbnail_at(
+    video_full_path: &Path,
+    timestamp: f64,
+    target: &Path,
+) -> Result<(), String> {
+    if let Err(error) = extract_frame(video_full_path, timestamp, target).await {
         if timestamp == 0.0 {
             return Err(error);
         }
@@ -21,9 +31,9 @@ pub async fn generate_thumbnail(video_full_path: &Path, timestamp: f64) -> Resul
             "Failed to capture thumbnail at {timestamp}s for {}: {error}; retrying at the start",
             video_full_path.display()
         );
-        extract_frame(video_full_path, 0.0, &thumbnail_full_path).await?;
+        extract_frame(video_full_path, 0.0, target).await?;
     }
-    Ok(thumbnail_full_path)
+    Ok(())
 }
 
 /// Save the frame of `video_full_path` at `timestamp` as the image `target`.

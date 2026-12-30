@@ -39,9 +39,18 @@ impl OutputManifest {
     async fn load(db: &Database, upload_covers: &[String]) -> Result<Self, String> {
         let mut manifest = Self::default();
         for video in db.get_all_videos().await? {
-            manifest
-                .video(&video.file, &video.cover)
-                .map_err(|e| e.to_string())?;
+            if video.is_external() {
+                // The original and its neighbors never participate in a library move.
+                manifest.add(&video.cover).map_err(|e| e.to_string())?;
+                crate::safe_path::validate_key(&video.file).map_err(|e| e.to_string())?;
+                manifest
+                    .files
+                    .insert(crate::material::peaks_path(Path::new(&video.file)));
+            } else {
+                manifest
+                    .video(&video.file, &video.cover)
+                    .map_err(|e| e.to_string())?;
+            }
         }
         for project in db.get_projects().await? {
             manifest.add(&project.cover).map_err(|e| e.to_string())?;

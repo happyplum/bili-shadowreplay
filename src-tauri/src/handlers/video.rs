@@ -18,10 +18,10 @@ use crate::state_type;
 #[cfg(not(test))]
 use {tauri::State as TauriState, tauri_plugin_notification::NotificationExt};
 
-/// Reserve the output suffix and choose how to write it from the same decision.
+/// Only FLV needs a new file for playback in the desktop webview.
 #[derive(Debug, PartialEq, Eq)]
 enum VideoImport<'a> {
-    Copy(&'a str),
+    Reference(&'a str),
     ConvertFlv,
     StageAndConvertFlv,
 }
@@ -30,7 +30,7 @@ impl<'a> VideoImport<'a> {
     fn for_source(source: &'a Path) -> Self {
         let extension = source.extension().and_then(|s| s.to_str()).unwrap_or("mp4");
         if !extension.eq_ignore_ascii_case("flv") {
-            return Self::Copy(extension);
+            return Self::Reference(extension);
         }
 
         // Only FLV conversion needs staging. Drive letters are not network schemes.
@@ -53,15 +53,14 @@ impl<'a> VideoImport<'a> {
 
     fn extension(&self) -> &str {
         match self {
-            Self::Copy(extension) => extension,
-            Self::ConvertFlv | Self::StageAndConvertFlv => "mp4",
+            Self::Reference(ext)
+                if !ext.is_empty() && ext.bytes().all(|b| b.is_ascii_alphanumeric()) =>
+            {
+                ext
+            }
+            _ => "mp4",
         }
     }
-}
-
-enum ImportCopy {
-    Direct,
-    NetworkStage,
 }
 
 // Only reads from a network source are retried. A successful read starts a
@@ -92,19 +91,14 @@ async fn read_network_chunk(
     }
 }
 
-async fn copy_file_with_progress(
+async fn stage_network_flv(
     source: &Path,
     mut dest_file: File,
-    mode: ImportCopy,
     reporter: &impl ProgressReporterTrait,
 ) -> Result<(), String> {
-    let (source_label, dest_label) = match mode {
-        ImportCopy::Direct => ("源文件", "文件"),
-        ImportCopy::NetworkStage => ("网络源文件", "临时文件"),
-    };
     let mut source_file = File::open(source)
         .await
-        .map_err(|e| format!("无法打开{source_label}: {e}"))?;
+        .map_err(|e| format!("无法打开网络源文件: {e}"))?;
     let total_size = source_file
         .metadata()
         .await
@@ -116,15 +110,7 @@ async fn copy_file_with_progress(
     let mut last_reported_percent = 0;
 
     loop {
-        let bytes_read = match mode {
-            ImportCopy::Direct => source_file
-                .read(&mut buffer)
-                .await
-                .map_err(|e| format!("读取文件失败: {e}"))?,
-            ImportCopy::NetworkStage => {
-                read_network_chunk(&mut source_file, &mut buffer, reporter).await?
-            }
-        };
+        let bytes_read = read_network_chunk(&mut source_file, &mut buffer, reporter).await?;
         if bytes_read == 0 {
             break;
         }
@@ -132,7 +118,7 @@ async fn copy_file_with_progress(
         dest_file
             .write_all(&buffer[..bytes_read])
             .await
-            .map_err(|e| format!("写入{dest_label}失败: {e}"))?;
+            .map_err(|e| format!("写入临时文件失败: {e}"))?;
         copied += bytes_read as u64;
 
         // 计算进度百分比，只在变化时更新
@@ -143,15 +129,13 @@ async fn copy_file_with_progress(
         };
 
         if percent != last_reported_percent {
-            let message = match mode {
-                ImportCopy::Direct => format!("正在复制视频文件... {percent}%"),
-                ImportCopy::NetworkStage => format!(
+            reporter
+                .update(&format!(
                     "正在从网络复制文件... {percent}% ({:.1}MB/{:.1}MB)",
                     copied as f64 / (1024.0 * 1024.0),
                     total_size as f64 / (1024.0 * 1024.0)
-                ),
-            };
-            reporter.update(&message).await;
+                ))
+                .await;
             last_reported_percent = percent;
         }
     }
@@ -159,39 +143,9 @@ async fn copy_file_with_progress(
     dest_file
         .flush()
         .await
-        .map_err(|e| format!("刷新{dest_label}缓冲区失败: {e}"))?;
-    if matches!(mode, ImportCopy::NetworkStage) {
-        reporter.update("网络文件复制完成").await;
-    }
+        .map_err(|e| format!("刷新临时文件缓冲区失败: {e}"))?;
+    reporter.update("网络文件复制完成").await;
     Ok(())
-}
-
-// 智能边拷贝边转换函数（针对网络文件优化）
-async fn copy_and_convert_with_progress(
-    source: &Path,
-    dest: &Path,
-    reserved: File,
-    mode: VideoImport<'_>,
-    reporter: &ProgressReporter,
-) -> Result<(), String> {
-    if matches!(mode, VideoImport::Copy(_)) {
-        return copy_file_with_progress(source, reserved, ImportCopy::Direct, reporter).await;
-    }
-    reporter.update("准备转换视频格式 (FLV → MP4)...").await;
-    // The converter publishes by path, not through the reserved handle.
-    drop(reserved);
-
-    if matches!(mode, VideoImport::StageAndConvertFlv) {
-        // 网络文件：先复制到本地临时位置，再转换
-        reporter
-            .update("检测到网络文件，使用先复制后转换策略...")
-            .await;
-        copy_then_convert_strategy(source, dest, reporter).await
-    } else {
-        // 本地文件：直接转换（更高效）
-        reporter.update("检测到本地文件，使用直接转换策略...").await;
-        ffmpeg::convert_video_format(source, dest, reporter).await
-    }
 }
 
 fn network_copy_target(source: &Path) -> std::io::Result<tempfile::NamedTempFile> {
@@ -216,13 +170,7 @@ async fn copy_then_convert_strategy(
     reporter
         .update("第1步：从网络复制文件到本地临时位置...")
         .await;
-    copy_file_with_progress(
-        source,
-        File::from_std(file),
-        ImportCopy::NetworkStage,
-        reporter,
-    )
-    .await?;
+    stage_network_flv(source, File::from_std(file), reporter).await?;
 
     // 第二步：从本地临时文件转换到目标位置
     reporter.update("第2步：从临时文件转换到目标格式...").await;
@@ -247,10 +195,10 @@ mod copy_tests {
     fn video_import_route_and_extension_agree() {
         use VideoImport::*;
         for (path, mode, extension) in [
-            ("recording", Copy("mp4"), "mp4"),
-            ("clip.FLV.mp4", Copy("mp4"), "mp4"),
-            (r"\\server\share\clip.MKV", Copy("MKV"), "MKV"),
-            ("https://example.test/clip.webm", Copy("webm"), "webm"),
+            ("recording", Reference("mp4"), "mp4"),
+            ("clip.FLV.mp4", Reference("mp4"), "mp4"),
+            (r"\\server\share\clip.MKV", Reference("MKV"), "MKV"),
+            ("https://example.test/clip.webm", Reference("webm"), "webm"),
             ("录播/片段.FlV", ConvertFlv, "mp4"),
             (r"C:\videos\clip.flv", ConvertFlv, "mp4"),
             ("D:/clip.flv", ConvertFlv, "mp4"),
@@ -303,7 +251,19 @@ mod copy_tests {
         let output = PathBuf::from(&state.config.read().await.output);
         let stored = output.join(&video.file);
         let cover = output.join(&video.cover);
-        assert!(stored.is_file() && cover.is_file());
+        assert_eq!(video.source_path(&output), recording);
+        assert!(!stored.exists() && cover.is_file());
+        assert_eq!(std::fs::read_dir(&output).unwrap().count(), 1);
+        let again = import_external_video(
+            state.clone(),
+            "again".into(),
+            recording.to_string_lossy().into_owned(),
+            "重复".into(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(again.id, video.id);
+        assert_eq!(again.title, "录制 1");
         delete_video(state.clone(), video.id).await.unwrap();
         assert!(get_all_videos(state).await.unwrap().is_empty());
         assert!(!stored.exists() && !cover.exists());
@@ -313,35 +273,91 @@ mod copy_tests {
         );
     }
 
-    #[tokio::test]
-    async fn same_second_imports_reserve_distinct_videos_and_covers_before_copying() {
+    #[test]
+    fn only_flv_conversion_owns_a_video_target() {
         let dir = tempfile::tempdir().unwrap();
-        let timestamp = "20260401_123456";
-        let mp4 = VideoImport::for_source(Path::new("first.mp4"));
-        let flv = VideoImport::for_source(Path::new("second.FLV"));
-        let first = reserve_import(dir.path(), "same/title", timestamp, &mp4).unwrap();
-        let second = reserve_import(dir.path(), "same_title", timestamp, &flv).unwrap();
-        assert_ne!(first.path, second.path);
-        for target in [&first.path, &second.path] {
-            assert_eq!(target.extension().unwrap(), "mp4");
-            assert!(target.is_file());
-            assert!(target.with_extension("jpg").is_file());
+        let reference = reserve_import(dir.path(), "clip", &VideoImport::Reference("mkv")).unwrap();
+        let converted = reserve_import(dir.path(), "clip", &VideoImport::ConvertFlv).unwrap();
+        let ref_path = dir.path().join(&reference.key);
+        let generated = dir.path().join(&converted.key);
+        assert!(ref_path.with_extension("jpg").is_file());
+        assert!(!ref_path.exists());
+        assert!(generated.with_extension("jpg").is_file() && generated.is_file());
+        drop((reference, converted));
+        assert_eq!(dir.path().read_dir().unwrap().count(), 0);
+    }
+
+    #[tokio::test]
+    async fn concurrent_imports_share_one_row_but_matching_names_in_other_folders_stay_separate() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = crate::state::test_state(dir.path()).await;
+        let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("crates/ffmpeg_utils/src/video_frame/fixtures/seek.mp4");
+        for folder in ["first", "second"] {
+            let parent = dir.path().join(folder);
+            std::fs::create_dir(&parent).unwrap();
+            std::fs::copy(&fixture, parent.join("OBS.mp4")).unwrap();
         }
-        let source = dir.path().join("input.mp4");
-        std::fs::write(&source, b"first").unwrap();
-        copy_file_with_progress(
-            &source,
-            first.file,
-            ImportCopy::Direct,
-            &Messages::default(),
+        let import = |event: &str, folder: &str| {
+            import_external_video(
+                state.clone(),
+                event.into(),
+                dir.path()
+                    .join(folder)
+                    .join("OBS.mp4")
+                    .to_string_lossy()
+                    .into_owned(),
+                "OBS".into(),
+            )
+        };
+        let (a, b) = tokio::join!(import("a", "first"), import("b", "first"));
+        let first = a.unwrap();
+        assert_eq!(first.id, b.unwrap().id);
+        let second = import("c", "second").await.unwrap();
+        assert_ne!(first.id, second.id);
+        assert_ne!(first.cover, second.cover);
+        let output = PathBuf::from(&state.config.read().await.output);
+        assert_eq!(output.read_dir().unwrap().count(), 2);
+        delete_video(state, first.id).await.unwrap();
+        assert!(output.join(second.cover).is_file());
+        assert!(dir.path().join("first/OBS.mp4").is_file());
+    }
+
+    #[tokio::test]
+    async fn flv_conversion_preserves_the_original_and_reimporting_the_mp4_reuses_its_owner() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = crate::state::test_state(dir.path()).await;
+        let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("crates/ffmpeg_utils/src/hls/fixtures/live.flv");
+        let original = dir.path().join("OBS.flv");
+        std::fs::copy(&fixture, &original).unwrap();
+        let video = import_external_video(
+            state.clone(),
+            "convert".into(),
+            original.to_string_lossy().into_owned(),
+            "OBS".into(),
         )
         .await
         .unwrap();
-        let failed = second.path.clone();
-        drop(second);
-        assert!(!failed.exists());
-        assert!(!failed.with_extension("jpg").exists());
-        assert_eq!(std::fs::read(first.path).unwrap(), b"first");
+        let output = PathBuf::from(&state.config.read().await.output);
+        let mp4 = video.source_path(&output);
+        assert!(!video.is_external());
+        assert!(mp4.starts_with(&output) && mp4.is_file() && video.file.ends_with(".mp4"));
+        let again = import_external_video(
+            state.clone(),
+            "repeat".into(),
+            mp4.to_string_lossy().into_owned(),
+            "OBS".into(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(again.id, video.id);
+        delete_video(state, video.id).await.unwrap();
+        assert!(!mp4.exists());
+        assert_eq!(
+            std::fs::read(original).unwrap(),
+            std::fs::read(fixture).unwrap()
+        );
     }
 
     #[test]
@@ -397,31 +413,21 @@ mod copy_tests {
     }
 
     #[tokio::test]
-    async fn both_copy_paths_flush_the_final_chunk_and_report_progress() {
+    async fn network_flv_staging_flushes_the_final_chunk_and_reports_progress() {
         let dir = tempfile::tempdir().unwrap();
         let source = dir.path().join("source.mp4");
         let dest = dir.path().join("copy.mp4");
         let bytes: Vec<_> = (0..200_003).map(|i| (i % 251) as u8).collect();
         tokio::fs::write(&source, &bytes).await.unwrap();
-        for mode in [ImportCopy::Direct, ImportCopy::NetworkStage] {
-            let messages = Messages::default();
-            let file = File::from_std(std::fs::File::create_new(&dest).unwrap());
-            let network = matches!(mode, ImportCopy::NetworkStage);
-            copy_file_with_progress(&source, file, mode, &messages)
-                .await
-                .unwrap();
-            assert_eq!(tokio::fs::read(&dest).await.unwrap(), bytes);
-            let updates = messages.0.lock().unwrap().clone();
-            if network {
-                assert!(updates.ends_with(&[
-                    "正在从网络复制文件... 100% (0.2MB/0.2MB)".into(),
-                    "网络文件复制完成".into(),
-                ]));
-            } else {
-                assert_eq!(updates.last().unwrap(), "正在复制视频文件... 100%");
-            }
-            tokio::fs::remove_file(&dest).await.unwrap();
-        }
+        let messages = Messages::default();
+        let file = File::from_std(std::fs::File::create_new(&dest).unwrap());
+        stage_network_flv(&source, file, &messages).await.unwrap();
+        assert_eq!(tokio::fs::read(&dest).await.unwrap(), bytes);
+        let updates = messages.0.lock().unwrap().clone();
+        assert!(updates.ends_with(&[
+            "正在从网络复制文件... 100% (0.2MB/0.2MB)".into(),
+            "网络文件复制完成".into(),
+        ]));
     }
 }
 
@@ -661,7 +667,7 @@ pub(crate) async fn ensure_material_duration(state: &State, mut video: VideoRow)
     if video.duration > 0.0 {
         return video;
     }
-    let path = Path::new(&state.config.read().await.output).join(&video.file);
+    let path = video.source_path(Path::new(&state.config.read().await.output));
     match ffmpeg_utils::extract_video_metadata(&path).await {
         Ok(metadata) if metadata.duration > 0.0 => {
             video.duration = metadata.duration;
@@ -709,18 +715,17 @@ pub async fn delete_video(state: state_type!(), id: i64) -> Result<(), String> {
     // delete video from db
     state.db.delete_video(id).await?;
 
-    // delete video files
-    let filepath = output.join(&video.file);
-    let file = Path::new(&filepath);
-    if let Err(e) = std::fs::remove_file(file) {
-        log::warn!("删除视频文件失败: {} - {}", file.display(), e);
+    let key = output.join(&video.file);
+    if video.is_external() {
+        // External video and neighboring files belong to the user.
+        let _ = tokio::fs::remove_file(crate::material::peaks_path(&key)).await;
     } else {
-        log::info!("已删除视频文件: {}", file.display());
-    }
-
-    // delete all related files
-    for sidecar in crate::material::sidecar_paths(file) {
-        let _ = tokio::fs::remove_file(sidecar).await;
+        if let Err(e) = tokio::fs::remove_file(&key).await {
+            log::warn!("删除视频文件失败: {} - {e}", key.display());
+        }
+        for sidecar in crate::material::sidecar_paths(&key) {
+            let _ = tokio::fs::remove_file(sidecar).await;
+        }
     }
     if !video.cover.is_empty() {
         let cover_path = output.join(&video.cover);
@@ -774,42 +779,42 @@ pub async fn update_video_note(state: state_type!(), id: i64, note: String) -> R
     Ok(())
 }
 
-// Reserve the final extension (including FLV -> MP4) and the shared thumbnail
-// stem before copying. Neither concurrent imports nor an existing sidecar may
-// be overwritten. Only arm rollback guards after exclusive creation.
 struct ImportTarget {
-    path: PathBuf,
-    file: File,
-    video: TempArtifact,
+    // Stable relative key. A reference reserves only the thumbnail, never a
+    // placeholder video. Only a generated MP4 may acquire a video cleanup guard.
+    key: String,
+    converted: Option<TempArtifact>,
     thumbnail: TempArtifact,
 }
 
 fn reserve_import(
     output: &Path,
     title: &str,
-    timestamp: &str,
     mode: &VideoImport<'_>,
 ) -> std::io::Result<ImportTarget> {
-    let prefix = format!(
-        "{}{}{timestamp}_",
-        crate::constants::PREFIX_IMPORTED,
-        sanitize_filename(title),
-    );
-    let extension = mode.extension();
-    let (file, path) = tempfile::Builder::new()
-        .prefix(&prefix)
-        .rand_bytes(12)
-        .suffix(&format!(".{extension}"))
-        .tempfile_in(output)?
-        .keep()
-        .map_err(|e| e.error)?;
-    let video = TempArtifact::new(&path);
+    let stamp = uuid::Uuid::new_v4().simple();
+    let stem = match mode {
+        VideoImport::Reference(_) => format!("{}{stamp}", crate::material::REFERENCE_PREFIX),
+        _ => format!(
+            "{}{}{}_{stamp}",
+            crate::constants::PREFIX_IMPORTED,
+            sanitize_filename(title),
+            Utc::now().format("%Y%m%d_%H%M%S"),
+        ),
+    };
+    let key = format!("{stem}.{}", mode.extension());
+    let path = output.join(&key);
+    let converted = if matches!(mode, VideoImport::Reference(_)) {
+        None
+    } else {
+        std::fs::File::create_new(&path)?;
+        Some(TempArtifact::new(&path))
+    };
     let cover = path.with_extension("jpg");
     std::fs::File::create_new(&cover)?;
     Ok(ImportTarget {
-        path,
-        file: File::from_std(file),
-        video,
+        key,
+        converted,
         thumbnail: TempArtifact::new(cover),
     })
 }
@@ -823,89 +828,108 @@ pub async fn import_external_video(
 ) -> Result<VideoRow, String> {
     let reporter = ProgressReporter::new(state.db.clone(), &state.events, &event_id).await?;
 
-    let source_path = Path::new(&file_path);
-    if !source_path.exists() {
-        return Err("文件不存在".to_string());
+    let source = std::path::absolute(&file_path).map_err(|e| format!("无法定位视频: {e}"))?;
+    if !source.is_file() {
+        return Err("视频文件不存在".to_string());
     }
-
-    reporter.update("正在提取视频元数据...").await;
-    let metadata = ffmpeg_utils::extract_video_metadata(source_path).await?;
     let operation = crate::material::output_operation().await;
-    let output_str = state.config.read().await.output.clone();
-    let output_dir = Path::new(&output_str);
-    if !output_dir.exists() {
-        std::fs::create_dir_all(output_dir).map_err(|e| e.to_string())?;
-    }
-
-    let timestamp = Utc::now().format("%Y%m%d_%H%M%S").to_string();
-    let mode = VideoImport::for_source(source_path);
-    let ImportTarget {
-        path: final_target_full_path,
-        file,
-        video: video_guard,
-        thumbnail,
-    } = reserve_import(output_dir, &title, &timestamp, &mode)
-        .map_err(|e| format!("无法创建导入文件: {e}"))?;
-    let target_filename = final_target_full_path
-        .file_name()
-        .and_then(|name| name.to_str())
-        .ok_or("导入文件名无效")?
-        .to_string();
-    copy_and_convert_with_progress(source_path, &final_target_full_path, file, mode, &reporter)
-        .await?;
-
-    // 步骤3: 生成缩略图
-    reporter.update("正在生成视频缩略图...").await;
-
-    // 从视频中随机截取缩略图
-    let thumbnail_timestamp = ffmpeg::get_random_thumbnail_timestamp(metadata.duration);
-    let cover_path =
-        match ffmpeg::generate_thumbnail(&final_target_full_path, thumbnail_timestamp).await {
-            Ok(path) => path
-                .file_name()
-                .and_then(|name| name.to_str())
-                .ok_or_else(|| format!("Invalid thumbnail path: {}", path.display()))?
-                .to_string(),
-            Err(e) => {
-                log::warn!("生成缩略图失败: {e}");
-                String::new() // 使用空字符串，前端会显示默认图标
+    let output = PathBuf::from(&state.config.read().await.output);
+    // A library file already has an owner. A second external row would be
+    // stranded when the managed original is moved or deleted.
+    let resolved = tokio::fs::canonicalize(&source)
+        .await
+        .map_err(|e| format!("无法定位视频: {e}"))?;
+    if let Ok(root) = tokio::fs::canonicalize(&output).await {
+        if let Ok(relative) = resolved.strip_prefix(root) {
+            let key = relative
+                .to_string_lossy()
+                .replace(std::path::MAIN_SEPARATOR, "/");
+            if let Some(existing) = state.db.managed_video(&key).await? {
+                reporter.finish(true, "素材已在库中").await;
+                return Ok(existing);
             }
-        };
-    // Release a failed thumbnail reservation before publishing the row, so
-    // an immediate cover edit can't be undone by delayed rollback.
-    let thumbnail = (!cover_path.is_empty()).then_some(thumbnail);
-
-    // 步骤4: 保存到数据库
-    reporter.update("正在保存视频信息...").await;
-
-    let Ok(size) = i64::try_from(
-        final_target_full_path
-            .metadata()
-            .map_err(|e| e.to_string())?
-            .len(),
-    ) else {
-        log::error!(
-            "Failed to convert metadata length to i64: {}",
-            final_target_full_path
-                .metadata()
-                .map_err(|e| e.to_string())?
-                .len()
-        );
-        return Err("Failed to convert metadata length to i64".to_string());
+        }
+    }
+    // Bind a file symlink to the selected target, including for MCP readers.
+    let source = if source.is_symlink() {
+        resolved
+    } else {
+        source
+    };
+    let mode = VideoImport::for_source(&source);
+    let external_path = if matches!(mode, VideoImport::Reference(_)) {
+        let path = source.to_str().ok_or("视频路径无效")?;
+        if let Some(existing) = state.db.referenced_video(path).await? {
+            reporter.finish(true, "素材已在库中").await;
+            return Ok(existing);
+        }
+        path.to_owned()
+    } else {
+        String::new()
+    };
+    reporter.update("正在读取视频信息...").await;
+    let metadata = ffmpeg_utils::extract_video_metadata(&source).await?;
+    let title = if title.trim().is_empty() {
+        source
+            .file_stem()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned()
+    } else {
+        title
+    };
+    tokio::fs::create_dir_all(&output)
+        .await
+        .map_err(|e| e.to_string())?;
+    let ImportTarget {
+        key,
+        converted,
+        thumbnail,
+    } = reserve_import(&output, &title, &mode).map_err(|e| format!("无法创建素材文件: {e}"))?;
+    let target = output.join(&key);
+    let input = match mode {
+        VideoImport::Reference(_) => &source,
+        VideoImport::ConvertFlv => {
+            reporter.update("正在转换 FLV 为 MP4...").await;
+            ffmpeg::convert_video_format(&source, &target, &reporter).await?;
+            &target
+        }
+        VideoImport::StageAndConvertFlv => {
+            copy_then_convert_strategy(&source, &target, &reporter).await?;
+            &target
+        }
     };
 
-    // 添加到数据库
+    reporter.update("正在生成视频缩略图...").await;
+    let timestamp = ffmpeg::get_random_thumbnail_timestamp(metadata.duration);
+    let cover_path = target.with_extension("jpg");
+    let cover = match ffmpeg::metadata::generate_thumbnail_at(input, timestamp, &cover_path).await {
+        Ok(()) => cover_path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .ok_or("缩略图文件名无效")?
+            .to_owned(),
+        Err(error) => {
+            log::warn!("生成缩略图失败: {error}");
+            String::new()
+        }
+    };
+    let thumbnail = (!cover.is_empty()).then_some(thumbnail);
+    let size = input.metadata().map_err(|e| e.to_string())?.len();
+    let size = i64::try_from(size).map_err(|_| "素材文件过大")?;
+    reporter.update("正在保存视频信息...").await;
     let video = VideoRow {
         id: 0,
         room_id: "bsr:import".into(),
         platform: "imported".to_string(),
         title,
-        file: target_filename,
+        file: key,
+        external_path,
         note: String::new(),
         length: metadata.duration as i64,
         size,
         status: 1, // 导入完成
-        cover: cover_path,
+        cover,
         desc: String::new(),
         tags: String::new(),
         bvid: String::new(),
@@ -922,8 +946,23 @@ pub async fn import_external_video(
     let db = state.db.clone();
     let result = tokio::spawn(async move {
         let _operation = operation;
-        let saved = db.add_video(&video).await?;
-        video_guard.keep();
+        let saved = match db.add_video(&video).await {
+            Ok(row) => row,
+            // Two windows can select the same path before either has saved it.
+            // Drop the losing thumbnail and use the already committed row.
+            Err(crate::database::DatabaseError::DB(sqlx::Error::Database(error)))
+                if video.is_external() && error.is_unique_violation() =>
+            {
+                return db
+                    .referenced_video(&video.external_path)
+                    .await?
+                    .ok_or_else(|| error.to_string());
+            }
+            Err(error) => return Err(error.into()),
+        };
+        if let Some(output) = converted {
+            output.keep();
+        }
         if let Some(thumbnail) = thumbnail {
             thumbnail.keep();
         }

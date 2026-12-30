@@ -13,7 +13,7 @@ async fn database() -> Database {
             note TEXT, length INTEGER, size INTEGER, status INTEGER, bvid TEXT,
             title TEXT, desc TEXT, tags TEXT, area INTEGER, created_at TEXT, platform TEXT,
             live_id TEXT, source TEXT, duration REAL, needs_project INTEGER DEFAULT 0,
-            danmu_embedded INTEGER DEFAULT 0
+            danmu_embedded INTEGER DEFAULT 0, external_path TEXT NOT NULL DEFAULT ''
         );
         CREATE TABLE tasks (
             id TEXT PRIMARY KEY, type TEXT, status TEXT, message TEXT,
@@ -36,6 +36,7 @@ async fn add_video(db: &Database) -> VideoRow {
         room_id: "1".into(),
         cover: "cover.jpg".into(),
         file: "clip.mp4".into(),
+        external_path: String::new(),
         note: "".into(),
         length: 10,
         size: 100,

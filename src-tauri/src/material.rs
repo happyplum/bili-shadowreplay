@@ -21,6 +21,9 @@ pub(crate) async fn output_change() -> OwnedRwLockWriteGuard<()> {
     OUTPUT_OPERATIONS.clone().write_owned().await
 }
 
+/// Opaque, URL-safe names let the local media server serve selected files only.
+pub(crate) const REFERENCE_PREFIX: &str = "ref-";
+
 /// Waveform resolution of [`Peaks`].
 pub const PEAKS_PER_SECOND: u32 = 50;
 const PEAKS_SAMPLE_RATE: u32 = 8000;
@@ -109,10 +112,9 @@ pub struct Peaks {
     pub peaks: Vec<u8>,
 }
 
-/// Waveform peaks of the material, computed once and cached next to it.
-pub async fn peaks(video: &Path) -> Result<Peaks, String> {
-    let cache = peaks_path(video);
-    if let Ok(content) = tokio::fs::read(&cache).await {
+/// Cache in the library, even when the source lives elsewhere.
+pub async fn peaks(video: &Path, cache: &Path) -> Result<Peaks, String> {
+    if let Ok(content) = tokio::fs::read(cache).await {
         if let Ok(peaks) = serde_json::from_slice::<Peaks>(&content) {
             if peaks.version == PEAKS_VERSION && peaks.rate == PEAKS_PER_SECOND {
                 return Ok(peaks);
@@ -121,7 +123,7 @@ pub async fn peaks(video: &Path) -> Result<Peaks, String> {
     }
     let peaks = compute_peaks(video).await?;
     if let Ok(content) = serde_json::to_vec(&peaks) {
-        if let Err(e) = write_sidecar(&cache, content).await {
+        if let Err(e) = write_sidecar(cache, content).await {
             log::warn!("Failed to cache waveform peaks {}: {e}", cache.display());
         }
     }
@@ -248,13 +250,16 @@ mod tests {
         assert!(!peaks_path(&source).exists());
         std::fs::write(peaks_path(&source), "stale").unwrap();
         let previous = std::fs::File::open(peaks_path(&source)).unwrap();
-        let computed = peaks(&source).await.unwrap();
+        let computed = peaks(&source, &peaks_path(&source)).await.unwrap();
         assert_eq!(io::read_to_string(previous).unwrap(), "stale");
         assert_eq!(computed.rate, 50);
         assert_eq!(computed.peaks, [255, 127, 63]);
         assert!(peaks_path(&source).is_file());
         std::fs::remove_file(&source).unwrap();
-        assert_eq!(peaks(&source).await.unwrap().peaks, computed.peaks);
+        assert_eq!(
+            peaks(&source, &peaks_path(&source)).await.unwrap().peaks,
+            computed.peaks
+        );
     }
 
     #[tokio::test]
@@ -301,7 +306,7 @@ mod tests {
             &tone,
         )
         .await;
-        let first = peaks(&tone).await.unwrap();
+        let first = peaks(&tone, &peaks_path(&tone)).await.unwrap();
         assert!(
             (first.peaks.len() as i64 - 100).abs() <= 3,
             "{}",
@@ -309,7 +314,10 @@ mod tests {
         );
         assert!(first.peaks[50] > 0);
         assert!(peaks_path(&tone).exists());
-        assert_eq!(peaks(&tone).await.unwrap().peaks, first.peaks);
+        assert_eq!(
+            peaks(&tone, &peaks_path(&tone)).await.unwrap().peaks,
+            first.peaks
+        );
 
         let silent = directory.path().join("silent.mp4");
         run_ffmpeg(
@@ -324,7 +332,11 @@ mod tests {
             &silent,
         )
         .await;
-        assert!(peaks(&silent).await.unwrap().peaks.is_empty());
+        assert!(peaks(&silent, &peaks_path(&silent))
+            .await
+            .unwrap()
+            .peaks
+            .is_empty());
     }
 
     #[cfg(unix)]
@@ -358,7 +370,11 @@ mod tests {
         let silent = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/video/test.mp4");
         std::fs::copy(silent, &video).unwrap();
         std::fs::create_dir(peaks_path(&video)).unwrap();
-        assert!(peaks(&video).await.unwrap().peaks.is_empty());
+        assert!(peaks(&video, &peaks_path(&video))
+            .await
+            .unwrap()
+            .peaks
+            .is_empty());
         assert!(peaks_path(&video).is_dir());
         assert_eq!(directory.path().read_dir().unwrap().count(), 2);
     }
