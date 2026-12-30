@@ -93,7 +93,7 @@ yarn --cwd docs install --frozen-lockfile
 yarn docs:dev
 ```
 
-文档源文件保留在 `docs/getting-started/`、`docs/usage/`、`docs/development/`；新增页面需要填写 `title` frontmatter，并在对应的 `meta.json` 中安排导航顺序。Markdown 中可以继续使用相对 `.md` 链接、Mermaid 代码块和 HTML 视频。测试指南位于 `docs/development/testing/`；旧 `/TESTING` 地址由静态兼容页引导至新入口。
+文档源文件保留在 `docs/getting-started/`、`docs/usage/`、`docs/development/`。新增页面需要填写 `title` frontmatter，并在对应的 `meta.json` 中安排导航顺序。Markdown 中可以继续使用相对 `.md` 链接、Mermaid 代码块和 HTML 视频。测试指南位于 `docs/development/testing/`。
 
 项目图表在 `docs/diagrams/` 中维护。在正文中单独写一段 `[说明](https://bsr.powerlive.io/diagrams/<id>.html)`，文档站构建时会把它替换成内嵌 SVG，其他 Markdown 阅读器则保留链接。独立 HTML 与正文共用同一份图和样式；构建后可直接离线打开 `docs/out/diagrams/<id>.html`，无需生成或提交截图。
 
