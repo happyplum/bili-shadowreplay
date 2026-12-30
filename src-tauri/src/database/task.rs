@@ -65,6 +65,14 @@ impl Database {
         Ok(())
     }
 
+    pub async fn has_active_tasks(&self) -> Result<bool, DatabaseError> {
+        Ok(sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM tasks WHERE status IN ('pending', 'processing'))",
+        )
+        .fetch_one(&self.pool)
+        .await?)
+    }
+
     pub async fn get_tasks(&self) -> Result<Vec<TaskRow>, DatabaseError> {
         let tasks = sqlx::query_as::<_, TaskRow>("SELECT * FROM tasks")
             .fetch_all(&self.pool)

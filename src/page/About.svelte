@@ -8,34 +8,15 @@
 
   const DOCS_URL = "https://bsr.powerlive.io/";
   const COMMUNITY_URL = "https://qm.qq.com/q/v4lrE6gyum";
+  const RELEASES_URL = "https://github.com/happyplum/bili-shadowreplay/releases";
 
   let version = `v${__APP_VERSION__}`;
   let showDonateModal = $state(false);
   let showFeedbackModal = $state(false);
-  let releases = $state<{ version: string; date: string; description: string; url: string }[]>([]);
-  let releasesError = $state("");
   let updateBusy = $derived(["checking", "downloading", "installing", "restarting"].includes($updateStatus.phase));
   let downloadPercent = $derived($updateStatus.total
     ? Math.min(100, Math.floor($updateStatus.downloaded / $updateStatus.total * 100))
     : undefined);
-
-  // get releases from github api
-  async function loadReleases(signal: AbortSignal) {
-    try {
-      const response = await fetch("https://api.github.com/repos/powerlive-io/bili-shadowreplay/releases", { signal });
-      if (!response.ok) throw new Error(`HTTP ${response.status}`);
-      const data = await response.json();
-      const stableReleases = data.filter((release) => !release.prerelease && !release.draft);
-      releases = stableReleases.slice(0, 3).map((release) => ({
-        version: release.tag_name,
-        date: new Date(release.published_at).toLocaleDateString(),
-        description: release.body,
-        url: release.html_url,
-      }));
-    } catch (error) {
-      if (!signal.aborted) releasesError = `无法加载更新日志：${error}`;
-    }
-  }
 
   onMount(() =>
     registerCommands([
@@ -90,31 +71,6 @@
     ]),
   );
 
-  onMount(() => {
-    const controller = new AbortController();
-    void loadReleases(controller.signal);
-    void checkForUpdates();
-    return () => controller.abort();
-  });
-
-  function formatReleaseNotes(notes) {
-    if (!notes) return [];
-    return notes
-      .split("\n")
-      .filter(
-        (line) => line.trim().startsWith("*") || line.trim().startsWith("-"),
-      )
-      .map((line) => {
-        line = line.trim().replace(/^[*-]\s*/, "");
-        // Remove commit hash at the end (- hash or hash)
-        line = line
-          .replace(/\s*-\s*[a-f0-9]{40}$/, "")
-          .replace(/\s+[a-f0-9]{40}$/, "");
-        return line;
-      })
-      .filter((line) => line.length > 0);
-  }
-
   function toggleDonateModal() {
     showDonateModal = !showDonateModal;
   }
@@ -139,7 +95,7 @@
         <p class="text-[12px] text-fg-muted tabular-nums">Version {version}</p>
       </div>
       <div class="space-y-2" aria-live="polite" aria-busy={updateBusy}>
-        {#if $hasNewVersion || ["downloading", "installing", "restarting", "restart-required"].includes($updateStatus.phase)}
+        {#if $hasNewVersion}
           <button
             class="ui-btn ui-btn-primary disabled:cursor-wait disabled:opacity-60"
             disabled={updateBusy}
@@ -148,28 +104,36 @@
             {#if updateBusy}<LoaderCircle class="w-3.5 h-3.5 animate-spin" />{:else}<Download class="w-3.5 h-3.5" />{/if}
             {#if $updateStatus.phase === "downloading"}
               正在下载{downloadPercent === undefined ? "…" : ` ${downloadPercent}%`}
-            {:else if $updateStatus.phase === "installing"}正在安装…
+            {:else if $updateStatus.phase === "installing"}正在更新…
             {:else if $updateStatus.phase === "restarting"}正在重启…
             {:else if $updateStatus.phase === "restart-required"}重启应用
-            {:else}更新至 {$latestVersion}{/if}
+            {:else if $updateStatus.phase === "blocked"}继续更新并重启
+            {:else}更新至 {$latestVersion} 并重启{/if}
           </button>
-          <p class="ui-hint">更新完成后将自动重启应用，请先等待正在执行的任务结束。</p>
+          {#if $updateStatus.phase === "available"}
+            <p class="ui-hint">下载完成后会自动重启，请先保存并关闭剪辑器。</p>
+          {:else if $updateStatus.phase === "blocked"}
+            <p class="ui-hint" role="status">{$updateStatus.error}</p>
+          {/if}
           {#if $updateStatus.phase === "downloading" && downloadPercent !== undefined}
             <progress class="h-1.5 w-48 accent-accent" value={downloadPercent} max="100" aria-label="更新下载进度"></progress>
           {/if}
         {/if}
         {#if !["downloading", "installing", "restarting", "restart-required"].includes($updateStatus.phase)}
-          <button class="mx-auto block text-[12px] text-accent-fg hover:underline disabled:opacity-50" disabled={updateBusy} onclick={checkForUpdates}>
-            {$updateStatus.phase === "checking" ? "正在检查更新…" : "检查更新"}
-          </button>
-          {#if $updateStatus.phase === "idle"}<p class="text-[11px] text-fg-muted">当前已是最新版本</p>{/if}
+          <div class="flex items-center justify-center gap-3 text-[12px] text-accent-fg">
+            <button class="inline-flex items-center gap-1 hover:underline disabled:opacity-50" disabled={updateBusy} onclick={checkForUpdates}>
+              <RefreshCw class={`h-3.5 w-3.5 ${updateBusy ? "animate-spin" : ""}`} />
+              {$updateStatus.phase === "checking" ? "正在检查更新…" : "检查更新"}
+            </button>
+            <button class="hover:underline" onclick={() => open(RELEASES_URL)}>查看更新日志</button>
+          </div>
+          {#if $updateStatus.phase === "current"}<p class="text-[11px] text-fg-muted">当前已是最新版本</p>{/if}
         {/if}
-        {#if $updateStatus.error}
+        {#if $updateStatus.error && $updateStatus.phase !== "blocked"}
           <p class="text-[12px]" class:text-fg-muted={$updateStatus.phase === "check-error"} class:text-danger-fg={$updateStatus.phase !== "check-error"} role={$updateStatus.phase === "check-error" ? "status" : "alert"}>
             {$updateStatus.phase === "check-error" ? "暂时无法检查更新，请稍后重试。" : $updateStatus.phase === "restart-required" ? "更新已安装，请重试重启或手动重启应用。" : "更新失败，请重试或前往发布页下载安装。"}
           </p>
           <p class="break-words text-[11px] text-fg-faint">{$updateStatus.error}</p>
-          <button class="text-[12px] text-accent-fg hover:underline" onclick={() => open("https://github.com/powerlive-io/bili-shadowreplay/releases/latest")}>前往发布页</button>
         {/if}
       </div>
     </div>
@@ -238,45 +202,6 @@
       </button>
     </div>
 
-    <!-- What's New -->
-    <div class="space-y-3">
-      <h2 class="ui-section-title">
-        What's New
-      </h2>
-      {#if releasesError}<p class="text-[12px] text-fg-muted" role="status">{releasesError}</p>{/if}
-      <div class="ui-card overflow-hidden">
-        {#each releases as release}
-          <!-- svelte-ignore a11y_click_events_have_key_events -->
-          <div
-            class="cursor-pointer p-4 transition-colors hover:bg-control-hover/50 {release !== releases[releases.length - 1]
-              ? 'border-b border-line'
-              : ''}"
-            role="button"
-            tabindex="0"
-            onclick={() => {
-              open(release.url);
-            }}
-          >
-            <div class="flex items-center justify-between gap-3">
-              <h3 class="text-[13px] font-medium text-fg">
-                Version {release.version}
-              </h3>
-              <span class="text-[11px] text-fg-muted"
-                >Released on {release.date}</span
-              >
-            </div>
-            <ul class="mt-2 space-y-1 text-[12px] text-fg-secondary">
-              {#each formatReleaseNotes(release.description) as note}
-                <li class="flex items-start space-x-2">
-                  <span class="text-accent">•</span>
-                  <span>{note}</span>
-                </li>
-              {/each}
-            </ul>
-          </div>
-        {/each}
-      </div>
-    </div>
   </div>
 </div>
 

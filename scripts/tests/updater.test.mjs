@@ -8,7 +8,11 @@ import ts from "typescript";
 import { createManifest, mergeManifests, releaseInfo } from "../updater-manifest.mjs";
 import { buildPatch, inventory } from "../delta-update.mjs";
 
-async function fixture({ check = async () => null, relaunch = async () => {}, invoke } = {}) {
+async function fixture({
+  check = async () => null,
+  relaunch = async () => {},
+  invoke = async (name) => assert.equal(name, "ensure_update_ready"),
+} = {}) {
   const context = vm.createContext({ __APP_VERSION__: "2.24.0" });
   const writable = (initial) => {
     let value = initial;
@@ -42,20 +46,40 @@ async function fixture({ check = async () => null, relaunch = async () => {}, in
   return module.namespace;
 }
 
+test("checking and downloading each require an explicit action", async () => {
+  let checks = 0;
+  const f = await fixture({ check: async () => { checks++; return null; } });
+  assert.equal(f.updateStatus.value.phase, "idle");
+  await f.installUpdate();
+  assert.equal(checks, 0);
+  await f.checkForUpdates();
+  assert.equal(checks, 1);
+  assert.equal(f.updateStatus.value.phase, "current");
+});
+
 test("download progress is retained, installation completes before restart, and repeated clicks are ignored", async () => {
   let finish, downloads = 0, restarts = 0;
+  const calls = [];
   const f = await fixture({
-    check: async () => ({ version: "2.25.0", downloadAndInstall: async (progress) => {
-      downloads++;
-      progress({ event: "Started", data: { contentLength: 200 } });
-      progress({ event: "Progress", data: { chunkLength: 100 } });
-      await new Promise((resolve) => { finish = resolve; });
-      progress({ event: "Finished" });
-    } }),
-    relaunch: async () => { restarts++; },
+    check: async () => ({
+      version: "2.25.0",
+      rawJson: { platforms: { "windows-x86_64-cpu": { signature: "signed" } } },
+      download: async (progress) => {
+        downloads++;
+        progress({ event: "Started", data: { contentLength: 200 } });
+        progress({ event: "Progress", data: { chunkLength: 100 } });
+        await new Promise((resolve) => { finish = resolve; });
+        progress({ event: "Finished" });
+        calls.push("verified");
+      },
+      install: async () => { calls.push("install"); },
+    }),
+    invoke: async (name) => { calls.push(name); },
+    relaunch: async () => { calls.push("relaunch"); restarts++; },
   });
   await f.checkForUpdates();
   assert.equal(f.hasNewVersion.value, true);
+  assert.equal(downloads, 0);
   const installing = f.installUpdate();
   assert.equal(f.updateStatus.value.phase, "downloading");
   assert.equal(f.updateStatus.value.downloaded, 100);
@@ -65,6 +89,7 @@ test("download progress is retained, installation completes before restart, and 
   assert.equal(downloads, 1);
   assert.equal(restarts, 0);
   finish(); await installing;
+  assert.deepEqual(calls, ["verified", "ensure_update_ready", "install", "relaunch"]);
   assert.equal(restarts, 1);
   assert.equal(f.updateStatus.value.phase, "restarting");
 });
@@ -72,11 +97,12 @@ test("download progress is retained, installation completes before restart, and 
 test("failed download or signature verification never restarts and can be retried", async () => {
   let downloads = 0, restarts = 0;
   const f = await fixture({
-    check: async () => ({ version: "2.25.0", downloadAndInstall: async () => {
+    check: async () => ({ version: "2.25.0", download: async () => {
       if (++downloads === 1) throw new Error("invalid signature");
-    } }),
+    }, install: async () => {} }),
     relaunch: async () => { restarts++; },
   });
+  await f.checkForUpdates();
   await f.installUpdate();
   assert.equal(f.updateStatus.value.phase, "error");
   assert.match(f.updateStatus.value.error, /invalid signature/);
@@ -86,12 +112,38 @@ test("failed download or signature verification never restarts and can be retrie
   assert.equal(restarts, 1);
 });
 
+test("busy tasks or an open editor defer restart without downloading the verified update twice", async () => {
+  let downloads = 0, installs = 0, restarts = 0;
+  let busy = true;
+  const f = await fixture({
+    check: async () => ({
+      version: "2.25.0",
+      download: async () => { downloads++; },
+      install: async () => { installs++; },
+    }),
+    invoke: async (name) => {
+      assert.equal(name, "ensure_update_ready");
+      if (busy) throw "请先保存并关闭剪辑器";
+    },
+    relaunch: async () => { restarts++; },
+  });
+  await f.checkForUpdates();
+  await f.installUpdate();
+  assert.equal(f.updateStatus.value.phase, "blocked");
+  assert.equal(f.updateStatus.value.error, "请先保存并关闭剪辑器");
+  assert.deepEqual([downloads, installs, restarts], [1, 0, 0]);
+  busy = false;
+  await f.installUpdate();
+  assert.deepEqual([downloads, installs, restarts], [1, 1, 1]);
+});
+
 test("restart retry does not install or download a second time", async () => {
   let downloads = 0, restarts = 0;
   const f = await fixture({
-    check: async () => ({ version: "2.25.0", downloadAndInstall: async () => { downloads++; } }),
+    check: async () => ({ version: "2.25.0", download: async () => { downloads++; }, install: async () => {} }),
     relaunch: async () => { if (++restarts === 1) throw new Error("restart failed"); },
   });
+  await f.checkForUpdates();
   await f.installUpdate();
   assert.equal(f.updateStatus.value.phase, "restart-required");
   await f.checkForUpdates();
@@ -113,10 +165,13 @@ test("checks share a request, close old resources, clear stale notifications, an
   finish.resolve({ version: "2.25.0", close: async () => { closed++; } });
   await Promise.all([first, duplicate]);
   assert.equal(f.latestVersion.value, "v2.25.0");
-  const second = f.checkForUpdates(); finish.resolve(null); await second;
+  const second = f.checkForUpdates(); finish.reject(new Error("offline")); await second;
   assert.equal(closed, 1);
   assert.equal(f.hasNewVersion.value, false);
-  const third = f.checkForUpdates(); finish.reject(new Error("offline")); await third;
+  assert.equal(f.latestVersion.value, "");
+  assert.equal(f.updateStatus.value.phase, "check-error");
+  await f.installUpdate();
+  assert.equal(checks, 2);
   assert.equal(f.updateStatus.value.phase, "check-error");
 });
 
@@ -125,15 +180,18 @@ for (const outcome of ["installed", "exiting", "full"]) {
     let full = 0, restarts = 0;
     const f = await fixture({
       check: async () => ({
-        rid: 32, version: "2.26.0", rawJson: { platforms: {} },
-        downloadAndInstall: async (send) => {
+        rid: 32, version: "2.26.0", rawJson: { platforms: { "darwin-aarch64": { deltas: [{}] } } },
+        download: async (send) => {
           full++;
           send({ event: "Started", data: { contentLength: 400 } });
           send({ event: "Progress", data: { chunkLength: 400 } });
           assert.equal(f.updateStatus.value.downloaded, 400);
         },
+        install: async () => {},
       }),
-      invoke: async (name, { rid, progress }) => {
+      invoke: async (name, options) => {
+        if (name === "ensure_update_ready") return;
+        const { rid, progress } = options;
         assert.equal(name, "install_delta");
         assert.equal(rid, 32);
         progress.onmessage([20, 30]);
@@ -159,17 +217,18 @@ function manifest(target) {
     : target.startsWith("linux") ? "bili-shadowreplay_2.25.0_amd64.AppImage"
     : "bili-shadowreplay-cpu_2.25.0_x64-setup.exe";
   return createManifest({ artifacts: [`/bundle/${name}`, `/bundle/${name}.sig`],
-    target, version: "2.25.0", repository: "powerlive-io/bili-shadowreplay", readSignature: () => "signed\n" });
+    target, version: "2.25.0", repository: "happyplum/bili-shadowreplay", readSignature: () => "signed\n" });
 }
 
-test("desktop updater and release assets use the organization repository", async () => {
+test("desktop updater and release assets use this fork with quiet Windows installation", async () => {
   const config = JSON.parse(await readFile(new URL("../../src-tauri/tauri.conf.json", import.meta.url), "utf8"));
   assert.deepEqual(config.plugins.updater.endpoints, [
-    "https://github.com/powerlive-io/bili-shadowreplay/releases/latest/download/latest.json",
+    "https://github.com/happyplum/bili-shadowreplay/releases/latest/download/latest.json",
   ]);
+  assert.equal(config.plugins.updater.windows.installMode, "quiet");
   const result = mergeManifests(targets.map(manifest));
   for (const platform of Object.values(result.platforms)) {
-    assert.ok(platform.url.startsWith("https://github.com/powerlive-io/bili-shadowreplay/releases/download/v2.25.0/"));
+    assert.ok(platform.url.startsWith("https://github.com/happyplum/bili-shadowreplay/releases/download/v2.25.0/"));
   }
 });
 

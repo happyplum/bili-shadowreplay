@@ -326,9 +326,31 @@ fn setup_event_handlers(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<t
     })
 }
 
+// The Windows updater exits the process directly, bypassing the editor's close
+// dialog. Uploads also run outside the media worker queue.
+#[cfg(not(test))]
+#[tauri::command]
+async fn ensure_update_ready(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, State>,
+) -> Result<(), String> {
+    if state.db.has_active_tasks().await? {
+        return Err("仍有任务在排队或执行，请等任务结束后再更新。".into());
+    }
+    if app
+        .webview_windows()
+        .keys()
+        .any(|label| label.starts_with("Project:"))
+    {
+        return Err("请先保存并关闭剪辑器，再继续更新。".into());
+    }
+    Ok(())
+}
+
 #[cfg(not(test))]
 fn setup_invoke_handlers(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<tauri::Wry> {
     builder.invoke_handler(tauri::generate_handler![
+        ensure_update_ready,
         crate::delta::install_delta,
         crate::feedback::submit_feedback,
         crate::handlers::account::get_accounts,

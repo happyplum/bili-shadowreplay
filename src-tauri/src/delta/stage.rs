@@ -155,7 +155,7 @@ pub(super) async fn install(plan: Plan, progress: Channel<(u64, u64)>) -> Result
         let _ = progress.send((0, plan.total));
         let new = rebuild(&plan, root, &helper, staging.path(), |patch, file| {
             let url = format!(
-                "https://github.com/powerlive-io/bili-shadowreplay/releases/download/v{to}/{target}_{from}_to_{to}.hdiff",
+                "https://github.com/happyplum/bili-shadowreplay/releases/download/v{to}/{target}_{from}_to_{to}.hdiff",
                 target = super::target(), from = patch.from, to = patch.to,
             );
             let response = client.get(url).send()?.error_for_status()?;
