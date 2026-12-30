@@ -27,9 +27,7 @@ use crate::handlers::utils::{
 use crate::handlers::video::{ensure_material_duration, notify_materials_created};
 use crate::material::Peaks;
 use crate::progress::progress_reporter::{ProgressReporter, ProgressReporterTrait};
-use crate::project::{
-    MaterialClipRange, ProjectExportRange, RenderSettings, Timeline, TimelineClip,
-};
+use crate::project::{ProjectExportRange, RenderSettings, Timeline, TimelineClip};
 use crate::state::State;
 use crate::state_type;
 
@@ -314,22 +312,6 @@ async fn create_project_from_ids(
     }
     let first = clips.first().and_then(|(id, _)| materials.get(id));
     create_project_inner(state, title, first, Timeline::from_materials(&clips)).await
-}
-
-/// Save the selected range in the initial insert, without creating a full-length
-/// project first or writing another media file.
-#[cfg_attr(not(test), tauri::command)]
-pub async fn create_project_from_material_range(
-    state: state_type!(),
-    material_id: i64,
-    range: MaterialClipRange,
-) -> Result<ProjectView, String> {
-    let material = state.db.get_video(material_id).await?;
-    let material = ensure_material_duration(&state, material).await;
-    let timeline = range
-        .timeline(material.id, material_duration(&material))
-        .map_err(|error| error.to_string())?;
-    create_project_inner(&state, String::new(), Some(&material), timeline).await
 }
 
 /// Keep the editor's current selection, including edits not yet autosaved,

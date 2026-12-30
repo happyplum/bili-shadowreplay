@@ -275,7 +275,7 @@
 <PageTitlebar title="素材">
   {#snippet subtitle()}
     <span class="material-description truncate text-[12px] text-fg-muted">
-      导入本地视频，预览选段或选择多个素材新建切片。
+      导入和预览本地视频，选择一个或多个素材新建切片。
     </span>
   {/snippet}
   <button

@@ -7,7 +7,6 @@
   import { formatTimecode } from "../time-format";
   import TitleBar from "./TitleBar.svelte";
   import MaterialPlaybackControls from "./MaterialPlaybackControls.svelte";
-  import MaterialQuickCut from "./MaterialQuickCut.svelte";
 
   interface Props {
     materialId: number;
@@ -95,9 +94,6 @@
         {/if}
       </div>
       <MaterialPlaybackControls bind:this={controls} {video} container={player} bind:fullscreen />
-      {#if material}
-        <MaterialQuickCut materialId={material.id} materialDuration={material.duration || material.length} {video} hidden={fullscreen} />
-      {/if}
     </div>
   {/if}
 </main>

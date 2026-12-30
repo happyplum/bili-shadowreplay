@@ -7,9 +7,7 @@ use serde::{de::IgnoredAny, Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 mod export_range;
-mod material_range;
 pub use export_range::ProjectExportRange;
-pub use material_range::MaterialClipRange;
 
 pub const TIMELINE_VERSION: u32 = 1;
 pub(crate) const MAX_FPS: f64 = 60.0;
