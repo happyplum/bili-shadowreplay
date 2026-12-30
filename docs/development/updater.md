@@ -6,6 +6,8 @@ title: "桌面应用内更新"
 
 Windows x64 安装版使用 `windows-x86_64-cpu` 更新键。点击更新并重启后，Tauri 下载完整安装包、验证签名，再静默退出、更新并启动。若剪辑器仍打开或有任务排队、执行，处理完后点「继续更新并重启」，同一次运行中无需重新下载。Windows 系统安全提示仍可能出现。首次从便携版或其他发布源切换时，手动安装一次并改用开始菜单里的安装版。
 
+应用内更新完成后，安装器在安装目录写入当前版本的标记。新版主窗口首次打开时会移除标记，在顶部显示「已成功更新至 v…」3 秒。首次安装和后续普通启动均不显示。
+
 ## 手动发布 Windows x64
 
 1. 在 [Windows x64 工作流](https://github.com/happyplum/bili-shadowreplay/actions/workflows/windows.yml) 选择 **Run workflow**，分支选 `main`。

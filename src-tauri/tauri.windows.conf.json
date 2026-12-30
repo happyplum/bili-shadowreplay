@@ -20,6 +20,11 @@
     ]
   },
   "bundle": {
+    "windows": {
+      "nsis": {
+        "installerHooks": "./windows/update-notice.nsh"
+      }
+    },
     "resources": {
       "windows-runtime": "."
     }

@@ -8,7 +8,7 @@
   import Setting from "./page/Setting.svelte";
   import Account from "./page/Account.svelte";
   import About from "./page/About.svelte";
-  import { log } from "./lib/invoker";
+  import { invoke, log } from "./lib/invoker";
   import Clip from "./page/Clip.svelte";
   import Material from "./page/Material.svelte";
   import Upload from "./page/Upload.svelte";
@@ -24,7 +24,7 @@
   import { registerCommands } from "./lib/stores/commands";
   import { openTaskCenter } from "./lib/stores/tasks";
   import { uploadRequest } from "./lib/uploads";
-  import { ListChecks, PanelLeft } from "lucide-svelte";
+  import { CircleCheck, ListChecks, PanelLeft } from "lucide-svelte";
   import { onMount, tick } from "svelte";
 
   let active = $state("素材");
@@ -56,6 +56,17 @@
   }
 
   log.info("App loaded");
+
+  let showUpdateNotice = $state(false);
+  onMount(() => {
+    let timer: ReturnType<typeof setTimeout>;
+    void invoke<boolean>("take_update_notice").then((updated) => {
+      if (!updated) return;
+      showUpdateNotice = true;
+      timer = setTimeout(() => { showUpdateNotice = false; }, 3000);
+    }).catch((error) => log.warn("读取更新提示失败", error));
+    return () => clearTimeout(timer);
+  });
 
   // Posting from the material or project lists continues on the uploads page.
   onMount(() =>
@@ -97,6 +108,16 @@
 
 <CommandPalette onNavigate={navigate} />
 <TaskCenter />
+
+{#if showUpdateNotice}
+  <div
+    role="status"
+    class="pointer-events-none fixed left-1/2 top-12 z-50 flex -translate-x-1/2 items-center gap-2 rounded-[10px] border border-line bg-surface px-4 py-2.5 text-[13px] font-medium text-fg shadow-md"
+  >
+    <CircleCheck class="h-4 w-4 text-success-fg" aria-hidden="true" />
+    已成功更新至 v{__APP_VERSION__}
+  </div>
+{/if}
 
 <main class="wrap">
   <BSidebar

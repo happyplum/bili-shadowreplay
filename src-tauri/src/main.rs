@@ -325,6 +325,21 @@ fn setup_event_handlers(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<t
     })
 }
 
+// NSIS creates this version-specific marker after replacing the application.
+// Removing it claims the notice once, even if the main webview is reloaded.
+#[cfg(not(test))]
+#[tauri::command]
+fn take_update_notice(window: tauri::WebviewWindow) -> bool {
+    if !cfg!(windows) || window.label() != "main" {
+        return false;
+    }
+    let Ok(exe) = std::env::current_exe() else {
+        return false;
+    };
+    let marker = concat!(".shadowreplay-updated-", env!("CARGO_PKG_VERSION"));
+    std::fs::remove_file(exe.with_file_name(marker)).is_ok()
+}
+
 // The Windows updater exits the process directly, bypassing the editor's close
 // dialog. Uploads also run outside the media worker queue.
 #[cfg(not(test))]
@@ -349,6 +364,7 @@ async fn ensure_update_ready(
 #[cfg(not(test))]
 fn setup_invoke_handlers(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<tauri::Wry> {
     builder.invoke_handler(tauri::generate_handler![
+        take_update_notice,
         ensure_update_ready,
         crate::delta::install_delta,
         crate::feedback::submit_feedback,
