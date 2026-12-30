@@ -137,7 +137,7 @@ test("editing encoding writes the complete mode after the file picker succeeds",
 });
 
 for (const [field, value] of [
-  ["codec", "h264"], ["priority", "quality"], ["bitrate_kbps", 16000],
+  ["stream_copy", true], ["codec", "h264"], ["priority", "quality"], ["bitrate_kbps", 16000],
   ["resolution", "1080p"], ["resolution", "4k"], ["resolution", "2k"],
   ["resolution", "portrait"], ["resolution", "square"],
 ]) {

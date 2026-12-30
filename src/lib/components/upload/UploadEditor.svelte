@@ -27,7 +27,7 @@
   import { trapFocus } from "../../focus-trap";
   import { get_static_url, invoke } from "../../invoker";
   import { generateEventId, type UploadItem } from "../../interface";
-  import { normalizeRenderSettings } from "../../project-timeline";
+  import { canStreamCopy, normalizeRenderSettings } from "../../project-timeline";
   import { activeTasks, announceTask, openTaskCenter, settleTask } from "../../stores/tasks";
   import {
     createUploadStatusLabel,
@@ -94,7 +94,8 @@
   let previewBlocked = $derived(upload.source_state === "missing" ? "投稿来源不可用" : busy ? "请等待当前操作完成" : "");
   let originalProfile = $derived(parseProfile(base.profile));
   let originalSettings = $derived(normalizeRenderSettings(base.render_settings));
-  let settingsChanged = $derived(base.source === "project" && JSON.stringify(renderSettings) !== JSON.stringify(originalSettings));
+  let settingsChanged = $derived(base.source === "project" &&
+    JSON.stringify(normalizeRenderSettings(renderSettings)) !== JSON.stringify(originalSettings));
   let dirty = $derived(uid !== initialUid || JSON.stringify(profile) !== JSON.stringify(originalProfile)
     || settingsChanged || covers !== null);
   let active = $derived(isUploadActive(upload));
@@ -122,7 +123,10 @@
   let SourceIcon = $derived(
     upload.source === "material" ? Film : upload.source === "project" ? Clapperboard : FileVideo,
   );
-  let description = $derived(sourceDescription(upload));
+  let description = $derived(upload.source_state === "render" && renderSettings.stream_copy &&
+    canStreamCopy(renderSettings, upload.single_original_clip)
+    ? "投稿时按原编码快速截取，出点可能相差约 0.2 秒。"
+    : sourceDescription(upload));
 
   $effect(() => {
     const cover = covers?.cover ?? base.display_cover;
@@ -424,6 +428,7 @@
               <div class="mt-3 space-y-2">
                 <RenderSettingsFields
                   bind:value={renderSettings}
+                  singleOriginalClip={upload.single_original_clip}
                   disabled={!editable || busy}
                   layout="rows"
                 />

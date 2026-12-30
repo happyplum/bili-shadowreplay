@@ -270,7 +270,12 @@ pub async fn scan_copy_window(
                     if scan.first_picture.is_none() {
                         scan.first_picture = Some(shown);
                     }
-                    if scan.first_picture_at_or_after.is_none() && shown >= start {
+                    // With B-frames a later reference picture can be read first.
+                    if shown >= start
+                        && scan
+                            .first_picture_at_or_after
+                            .is_none_or(|first| shown < first)
+                    {
                         scan.first_picture_at_or_after = Some(shown);
                     }
                     if last_picture.is_some_and(|last| shown < last) {

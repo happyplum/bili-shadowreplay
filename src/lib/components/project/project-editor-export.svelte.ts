@@ -104,6 +104,7 @@ export class ProjectExport {
   private encodingChanged() {
     const before = this.base;
     return this.settings.codec !== before.codec ||
+      Boolean(this.settings.stream_copy) !== Boolean(before.stream_copy) ||
       this.settings.priority !== before.priority ||
       this.settings.bitrate_kbps !== before.bitrate_kbps ||
       this.settings.resolution !== before.resolution ||

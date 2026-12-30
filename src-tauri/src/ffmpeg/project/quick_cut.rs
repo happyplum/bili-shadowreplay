@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 
 use crate::ffmpeg::clip::trim_video_with_timing;
 use crate::progress::progress_reporter::ProgressReporterTrait;
-use crate::project::{ProjectExportRange, Timeline};
+use crate::project::{ProjectExportRange, Timeline, TimelineClip};
 
 /// Why a window cannot be cut by stream copy; the final export renders it.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -32,9 +32,9 @@ pub(crate) enum QuickCutBlocked {
     BeforeFirstPicture,
     #[error("该区间不在主轨道的画面内")]
     OffMainTrack,
-    #[error("截取结果多出了出点之后的画面或声音，请选择「普通导出」或「补帧导出」")]
+    #[error("截取结果多出了出点之后的画面或声音，请改用重新编码")]
     OvershootsOutPoint,
-    #[error("截取结果丢失了入点处的画面或声音，请选择「普通导出」或「补帧导出」")]
+    #[error("截取结果缺少画面或声音，请改用重新编码")]
     MissingAtInPoint,
     #[error("素材的画面不带显示时间戳，无法保证截取精确，请选择「普通导出」或「补帧导出」")]
     NoPictureTiming,
@@ -107,23 +107,37 @@ pub(crate) struct QuickCutCoverage {
 /// How far the picture and the sound of a quick cut may drift apart, the
 /// tolerance a stream copy is held to before the cut is refused.
 const A_V_TOLERANCE: f64 = 0.1;
+// A B-frame can depend on a later picture. Only the fast project mode accepts
+// this extra tail, and only after measuring the actual output.
+const FAST_END_TOLERANCE: f64 = 0.2;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CutMode {
+    Strict,
+    Fast,
+}
 
 /// Whether a stream copy of this material can meet a window: measured from
 /// the packets the copy would keep, not from the streams' metadata, which can
 /// be missing or wrong. A copy keeps whole reorder units and whole sound
 /// packets, and reads its pictures from the keyframe it seeks to. Returns
 /// whether the material has sound, which the cut must then keep.
-async fn preflight(source: &Path, start: f64, duration: f64) -> Result<bool, String> {
+async fn preflight(
+    source: &Path,
+    start: f64,
+    duration: f64,
+    mode: CutMode,
+) -> Result<bool, String> {
     let scan = ffmpeg_utils::scan_copy_window(source, start, duration)
         .await
         .map_err(|error| format!("检查素材失败: {error}"))?;
-    if scan.has_b_pictures {
+    if mode == CutMode::Strict && scan.has_b_pictures {
         return Err(QuickCutBlocked::BFrames.to_string());
     }
     if scan.longest_audio_packet > A_V_TOLERANCE {
         return Err(QuickCutBlocked::LongAudioFrames.to_string());
     }
-    if scan.first_picture.is_some_and(|first| first > start) {
+    if mode == CutMode::Strict && scan.first_picture.is_some_and(|first| first > start) {
         return Err(QuickCutBlocked::BeforeFirstPicture.to_string());
     }
     if !scan.has_presentation_times {
@@ -141,14 +155,29 @@ async fn preflight(source: &Path, start: f64, duration: f64) -> Result<bool, Str
 /// Whether the cut file plays the window it was asked for: picture and sound
 /// start at the in point and end at the out point, within the tolerance. The
 /// cut's own clock starts at the in point, so the window is [0, duration].
-async fn verify_cut(cut: &Path, duration: f64, has_sound: bool) -> Result<(), String> {
+async fn verify_cut(
+    cut: &Path,
+    duration: f64,
+    has_sound: bool,
+    mode: CutMode,
+) -> Result<(), String> {
     let measure = ffmpeg_utils::measure_file(cut)
         .await
         .map_err(|error| format!("检查截取结果失败: {error}"))?;
     if !measure.has_presentation_times {
         return Err(QuickCutBlocked::NoPictureTiming.to_string());
     }
-    if has_sound && measure.sound.is_none() {
+    let tolerance = match mode {
+        CutMode::Strict => A_V_TOLERANCE,
+        CutMode::Fast => FAST_END_TOLERANCE,
+    };
+    let picture = measure
+        .last_picture
+        .ok_or_else(|| QuickCutBlocked::MissingAtInPoint.to_string())?;
+    if (has_sound && measure.sound.is_none())
+        || picture <= 0.0
+        || (mode == CutMode::Fast && picture < duration - tolerance)
+    {
         return Err(QuickCutBlocked::MissingAtInPoint.to_string());
     }
     if measure
@@ -157,25 +186,24 @@ async fn verify_cut(cut: &Path, duration: f64, has_sound: bool) -> Result<(), St
     {
         return Err(QuickCutBlocked::MissingAtInPoint.to_string());
     }
-    if measure
-        .last_picture
-        .is_some_and(|last| last >= duration + A_V_TOLERANCE)
-    {
+    if picture >= duration + tolerance {
         return Err(QuickCutBlocked::OvershootsOutPoint.to_string());
     }
     if has_sound {
         // Packet lengths can be unknown or lie (FLV with FLAC decodes to half
         // its packets' count); what plays is the decoded sound, so that is
         // measured, and must cover the picture's span within the tolerance.
-        let picture = measure.last_picture.unwrap_or(0.0);
         let decoded = ffmpeg_utils::decode_audio(cut, DECODE, CountSamples(0))
             .await
             .map_err(|error| format!("解码截取结果失败: {error}"))?;
         let sound = decoded.samples as f64 / f64::from(DECODE.sample_rate);
-        if decoded.samples == 0 || sound < picture - A_V_TOLERANCE {
+        if decoded.samples == 0
+            || sound < picture - tolerance
+            || (mode == CutMode::Fast && sound < duration - tolerance)
+        {
             return Err(QuickCutBlocked::MissingAtInPoint.to_string());
         }
-        if sound > duration + A_V_TOLERANCE {
+        if sound > duration + tolerance {
             return Err(QuickCutBlocked::OvershootsOutPoint.to_string());
         }
     }
@@ -216,33 +244,68 @@ pub(crate) async fn render<R: ProgressReporterTrait>(
         let probe = ffmpeg_utils::probe_media(&source).await?;
         probe.video_start_time.unwrap_or(0.0) - probe.container_start_time.unwrap_or(0.0)
     };
-    let has_sound = preflight(&source, piece.start, piece.duration).await?;
-    let result = trim_video_with_timing(
+    let first = copy_window(
         reporter,
         &source,
         output,
         piece.start,
         piece.duration,
+        CutMode::Strict,
+    )
+    .await?;
+    // The first retained packet is the keyframe before the in point, which the
+    // cut's edit list hides: playback starts at the in point exactly.
+    Ok(vec![QuickCutCoverage {
+        material_id: piece.material_id,
+        start: first.map_or(piece.start, |start| start + origin),
+        end: piece.start + piece.duration,
+    }])
+}
+
+pub(crate) async fn fast_export<R: ProgressReporterTrait>(
+    reporter: &R,
+    source: &Path,
+    clip: &TimelineClip,
+    output: &Path,
+) -> Result<(), String> {
+    copy_window(
+        Some(reporter),
+        source,
+        output,
+        clip.start,
+        clip.duration(),
+        CutMode::Fast,
+    )
+    .await
+    .map(|_| ())
+}
+
+async fn copy_window<R: ProgressReporterTrait>(
+    reporter: Option<&R>,
+    source: &Path,
+    output: &Path,
+    start: f64,
+    duration: f64,
+    mode: CutMode,
+) -> Result<Option<f64>, String> {
+    let has_sound = preflight(source, start, duration, mode).await?;
+    let result = trim_video_with_timing(
+        reporter,
+        source,
+        output,
+        start,
+        duration,
         ffmpeg_utils::NegativeTs::Auto,
     )
     .await
     .map_err(|error| format!("截取片段失败: {error}"))?;
     // The preflight predicts; the output is what the user gets. Measure it and
     // refuse it when the copy missed the marks, whatever the cause.
-    if let Err(blocked) = verify_cut(output, piece.duration, has_sound).await {
+    if let Err(blocked) = verify_cut(output, duration, has_sound, mode).await {
         let _ = tokio::fs::remove_file(output).await;
         return Err(blocked);
     }
-    // The first retained packet is the keyframe before the in point, which the
-    // cut's edit list hides: playback starts at the in point exactly.
-    let retained = result
-        .copied_video_start
-        .map_or(piece.start, |start| start + origin);
-    Ok(vec![QuickCutCoverage {
-        material_id: piece.material_id,
-        start: retained,
-        end: piece.start + piece.duration,
-    }])
+    Ok(result.copied_video_start)
 }
 
 #[cfg(test)]

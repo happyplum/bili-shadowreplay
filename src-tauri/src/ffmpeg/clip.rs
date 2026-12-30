@@ -368,7 +368,7 @@ pub(super) async fn trim_video_with_timing<R: ProgressReporterTrait>(
     plan.outputs[0].negative_ts = negative_ts;
     run_native_media(
         plan,
-        ProgressMode::stage("裁剪", ProgressTotal::Known(duration)),
+        ProgressMode::stage("原编码截取", ProgressTotal::Known(duration)),
         "Trim video",
         reporter,
     )

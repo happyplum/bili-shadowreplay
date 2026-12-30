@@ -24,6 +24,10 @@ export function defaultRenderSettings(): RenderSettings {
   return { codec: "hevc", priority: "speed", bitrate_kbps: 10000, resolution: "original" };
 }
 
+export function canStreamCopy(settings: RenderSettings, singleOriginalClip: boolean) {
+  return singleOriginalClip && settings.resolution === "original" && !settings.frame_interpolation;
+}
+
 /** Fixed canvases in selector order, mirroring RenderResolution::dimensions. */
 export const RENDER_PRESETS = {
   "4k": { label: "4K", width: 3840, height: 2160 },
@@ -48,6 +52,7 @@ export function normalizeRenderSettings(value: RenderSettings = defaultRenderSet
   const { codec, priority, bitrate_kbps, resolution, frame_interpolation, frame_interpolation_engine } = value;
   return {
     codec, priority, bitrate_kbps, resolution,
+    ...(value.stream_copy ? { stream_copy: true } : {}),
     ...(frame_interpolation ? { frame_interpolation: true } : {}),
     ...(frame_interpolation_engine === "amd_frc" || frame_interpolation_engine === "rife_vulkan" ? { frame_interpolation_engine } : {}),
   };

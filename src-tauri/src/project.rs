@@ -100,6 +100,9 @@ impl RenderResolution {
 #[serde(deny_unknown_fields)]
 pub struct RenderSettings {
     pub codec: VideoCodec,
+    /// Prefer copying a single unmodified clip. Keep the encoder for edits that need it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub stream_copy: bool,
     pub priority: EncodingPriority,
     pub bitrate_kbps: u32,
     pub resolution: RenderResolution,
@@ -113,6 +116,7 @@ impl Default for RenderSettings {
     fn default() -> Self {
         Self {
             codec: VideoCodec::Hevc,
+            stream_copy: false,
             priority: EncodingPriority::Speed,
             bitrate_kbps: 10_000,
             resolution: RenderResolution::default(),
@@ -191,6 +195,20 @@ pub fn new_id() -> String {
 }
 
 impl Timeline {
+    pub fn single_original_clip(&self) -> bool {
+        matches!(self.clips.as_slice(), [clip] if clip.volume == 1.0)
+    }
+
+    pub fn can_stream_copy(&self) -> bool {
+        self.single_original_clip()
+            && self.render_settings.resolution == RenderResolution::Original
+            && !self.render_settings.frame_interpolation
+    }
+
+    pub fn uses_stream_copy(&self) -> bool {
+        self.render_settings.stream_copy && self.can_stream_copy()
+    }
+
     pub fn parse(json: &str) -> Result<Self, String> {
         serde_json::from_str(json).map_err(|e| format!("时间轴数据无效: {e}"))
     }
@@ -509,6 +527,7 @@ mod tests {
         let mut saved = base.clone();
         saved.render_settings = RenderSettings {
             codec: VideoCodec::H264,
+            stream_copy: false,
             priority: EncodingPriority::Quality,
             bitrate_kbps: 12_000,
             resolution: RenderResolution::Qhd2k,

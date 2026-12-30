@@ -154,7 +154,7 @@ mod tests {
         assert!(state.db.get_all_videos().await.unwrap().is_empty());
     }
 
-    async fn gop_source(directory: &Path) -> PathBuf {
+    async fn gop_source(directory: &Path, preset: &str) -> PathBuf {
         let source = directory.join("material.mp4");
         let generated = ffmpeg_utils::ffmpeg_command()
             .args([
@@ -169,7 +169,7 @@ mod tests {
                 "-c:v",
                 "libx264",
                 "-preset",
-                "ultrafast",
+                preset,
                 "-g",
                 "60",
                 "-keyint_min",
@@ -192,12 +192,78 @@ mod tests {
         source
     }
 
+    #[tokio::test]
+    async fn quick_cut_upload_copies_b_frames_without_creating_a_material_or_reencoding() {
+        let root = tempfile::tempdir().unwrap();
+        let mut state = crate::state::test_state(root.path()).await;
+        Arc::get_mut(&mut state.task_manager).unwrap().start();
+        let source = gop_source(root.path(), "medium").await;
+        let video = state
+            .db
+            .add_video(&VideoRow {
+                id: 0,
+                file: "recording.mp4".into(),
+                external_path: source.to_string_lossy().into_owned(),
+                duration: 12.0,
+                size: source.metadata().unwrap().len() as i64,
+                status: 1,
+                title: "OBS".into(),
+                note: String::new(),
+                cover: String::new(),
+                bvid: String::new(),
+                created_at: Utc::now().to_rfc3339(),
+            })
+            .await
+            .unwrap();
+        let mut timeline = Timeline::from_materials(&[(video.id, video.duration)]);
+        timeline.render_settings.codec = crate::project::VideoCodec::Av1;
+        timeline.clips[0].start = 1.0;
+        let project = create_project_from_range(
+            state.clone(),
+            EditorSource::Draft(video.title),
+            timeline,
+            ProjectExportRange {
+                start: 2.5,
+                end: 7.0,
+            },
+        )
+        .await
+        .unwrap()
+        .project;
+        let cut = Timeline::parse(&project.timeline).unwrap();
+        assert!(cut.uses_stream_copy());
+        assert_eq!(cut.clips[0].start, 3.5);
+        let directory = output_dir(&state).await.join("uploads/1");
+        let (path, done) = project_upload_video(&state, "fast", project.id, &directory)
+            .await
+            .unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(20), done.unwrap())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        let video = ffmpeg_utils::extract_video_metadata(&path).await.unwrap();
+        assert_eq!(
+            (video.video_codec.as_str(), video.audio_codec.as_str()),
+            ("h264", "aac")
+        );
+        let measured = ffmpeg_utils::measure_file(&path).await.unwrap();
+        assert!(measured.has_b_pictures);
+        assert!((measured.last_picture.unwrap() - 4.5).abs() <= 0.2);
+        assert_eq!(state.db.get_all_videos().await.unwrap().len(), 1);
+        let (retry, done) = project_upload_video(&state, "retry", project.id, &directory)
+            .await
+            .unwrap();
+        assert_eq!(path, retry);
+        assert!(done.is_none());
+    }
+
     /// The whole publication, from the cut to the library row, through the
     /// real publish path the export uses.
     #[tokio::test]
     async fn a_quick_cut_publishes_one_material_named_for_the_project_with_its_coverage() {
         let (db, task, output) = setup().await;
-        let source = gop_source(output.path()).await;
+        let source = gop_source(output.path(), "ultrafast").await;
         let reporter = ProgressReporter::new(db.clone(), &EventBus::new(), &task.id)
             .await
             .unwrap();

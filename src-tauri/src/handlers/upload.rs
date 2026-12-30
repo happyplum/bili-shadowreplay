@@ -51,6 +51,7 @@ pub struct UploadView {
     /// Material and local files are posted directly. Projects render before posting.
     pub source_state: &'static str,
     pub render_settings: RenderSettings,
+    pub single_original_clip: bool,
     /// Cover to show, relative to the output directory.
     pub display_cover: String,
     /// Video to pick cover frames from, when the static server can serve it.
@@ -140,6 +141,7 @@ async fn upload_view_with_material(
         source_title: String::new(),
         source_state: "missing",
         render_settings: RenderSettings::default(),
+        single_original_clip: false,
         display_cover: upload.cover.clone(),
         video: None,
         upload,
@@ -174,6 +176,7 @@ async fn upload_view_with_material(
             if view.display_cover.is_empty() {
                 view.display_cover = project.display_cover;
             }
+            view.single_original_clip = timeline.single_original_clip();
             view.render_settings = timeline.render_settings;
             if timeline
                 .clips
@@ -446,7 +449,7 @@ async fn wait_for_render(
         return Ok(file);
     };
     set_upload_status(state, upload.id, "exporting").await?;
-    reporter.update("正在生成视频").await;
+    reporter.update("等待切片导出").await;
     match done.await {
         Ok(Ok(())) => {}
         Ok(Err(e)) => return Err(format!("生成视频失败：{e}")),

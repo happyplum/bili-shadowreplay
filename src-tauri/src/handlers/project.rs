@@ -283,7 +283,8 @@ pub async fn create_project_from_range(
     let info = source
         .export_info(&state, Some(&mut timeline.render_settings))
         .await?;
-    let selection = range.timeline(&timeline)?;
+    let mut selection = range.timeline(&timeline)?;
+    selection.render_settings.stream_copy = selection.can_stream_copy();
     let title = format!("{} - {:.2}–{:.2} 秒", info.title, range.start, range.end);
     save_material_draft(state, title, selection).await
 }
@@ -727,9 +728,13 @@ pub(crate) async fn project_upload_video(
     }
     let materials = materials_by_id(state, &timeline.material_ids()).await?;
     validate_timeline(&timeline, &materials)?;
-    let pipeline = hwaccel::get_render_pipeline(&timeline.render_settings).await;
     let sources = upload_source_identity(&timeline, &materials).await?;
-    let hash = upload_render_hash(&timeline, pipeline, &sources);
+    let hash = if timeline.uses_stream_copy() {
+        timeline.render_hash(&format!("stream-copy-v1\0{sources}"))
+    } else {
+        let pipeline = hwaccel::get_render_pipeline(&timeline.render_settings).await;
+        upload_render_hash(&timeline, pipeline, &sources)
+    };
     let target = directory.join(format!("{UPLOAD_RENDER_PREFIX}{hash}.mp4"));
     if target.is_file() && !timeline.render_settings.accelerated_interpolation() {
         return Ok((target, None));
@@ -1058,26 +1063,49 @@ async fn queue_export(
     target: ExportTarget,
 ) -> Result<(TaskRow, oneshot::Receiver<Result<(), String>>), String> {
     let output = output_dir(state).await;
-    let cache = info
-        .project_id
-        .map(|id| state.temp_storage.root().join(segment_cache_dir(id)));
-    let cached = match cache.as_deref() {
-        Some(path) => Some((path, directory_size(path).await)),
-        None => None,
+    let copying = timeline.uses_stream_copy();
+    let cache = if copying {
+        // A remux writes the staged MP4 only. Estimate from the recording,
+        // since its bitrate is independent of the encoder settings.
+        let clip = &timeline.clips[0];
+        let source = &materials[&clip.material_id];
+        let bytes = (source.size as f64 * (clip.duration() / source.duration)).ceil() as u64;
+        let directory = target.path().parent().unwrap_or(target.path());
+        check_free_space(&[(directory.to_path_buf(), bytes)]).await?;
+        None
+    } else {
+        let cache = info
+            .project_id
+            .map(|id| state.temp_storage.root().join(segment_cache_dir(id)));
+        let cached = match cache.as_deref() {
+            Some(path) => Some((path, directory_size(path).await)),
+            None => None,
+        };
+        let writes = export_writes(
+            target.path(),
+            timeline.duration(),
+            timeline.render_settings.bitrate_kbps,
+            cached,
+        );
+        check_free_space(&writes).await?;
+        cache
     };
-    let writes = export_writes(
-        target.path(),
-        timeline.duration(),
-        timeline.render_settings.bitrate_kbps,
-        cached,
-    );
-    check_free_space(&writes).await?;
     let job = ExportJob::new(&output, timeline, materials, cache);
     if let ExportTarget::User(path) = &target {
         job.check_destination(path)?;
     }
     let mut metadata = json!(info);
-    let task = TaskRow::pending(event_id, "export_project", "等待导出", metadata.to_string());
+    let label = if copying {
+        "原编码快速导出"
+    } else {
+        "导出"
+    };
+    let task = TaskRow::pending(
+        event_id,
+        "export_project",
+        &format!("等待{label}"),
+        metadata.to_string(),
+    );
     state.db.add_task(&task).await?;
     let reporter = ProgressReporter::new(state.db.clone(), &state.events, event_id).await?;
 
@@ -1094,10 +1122,10 @@ async fn queue_export(
     state
         .task_manager
         .enqueue_recorded(&state.db, event_id, "加入导出队列失败", async move {
-            reporter.update("准备导出").await;
+            reporter.update(&format!("准备{label}")).await;
             let result = export_project_inner(&state_clone, &reporter, job, target, &output).await;
             reporter
-                .finish_task_with("导出", &result, |_| ("导出完成".into(), completed))
+                .finish_task_with(label, &result, |_| (format!("{label}完成"), completed))
                 .await?;
             let _ = done_tx.send(result.clone());
             result
@@ -1156,10 +1184,23 @@ async fn export_project_inner(
     // Written beside the target and moved over it once complete, so a failed
     // export never replaces an existing file with a broken one.
     let staging = export_staging(path).map_err(|e| format!("创建导出临时文件失败: {e}"))?;
-    let render = job
-        .project_render(&staging, &mut HashMap::new(), managed)
-        .await?;
-    render_project_with_resources(reporter, render, Vec::new()).await?;
+    if job.timeline.uses_stream_copy() {
+        let clip = &job.timeline.clips[0];
+        let source = &job.files[&clip.material_id];
+        if managed {
+            ffmpeg_utils::probe_local_media_details(source).await?;
+        }
+        crate::ffmpeg::project::quick_cut::fast_export(reporter, source, clip, &staging)
+            .await
+            .map_err(|error| {
+                format!("原编码快速导出失败：{error}。可在编码格式中改选 H.264、H.265 或 AV1。")
+            })?;
+    } else {
+        let render = job
+            .project_render(&staging, &mut HashMap::new(), managed)
+            .await?;
+        render_project_with_resources(reporter, render, Vec::new()).await?;
+    }
     if let Some(segment_cache) = &job.segment_cache {
         let root = state.temp_storage.root().join(SEGMENT_CACHES);
         limit_segment_caches(&root, segment_cache, SEGMENT_CACHE_LIMIT).await;
@@ -1450,6 +1491,7 @@ mod tests {
             resolution: crate::project::RenderResolution::Original,
             frame_interpolation: true,
             frame_interpolation_engine: crate::project::FrameInterpolationEngine::AmdFrc,
+            stream_copy: false,
         };
         // Another dialog and the editor save after this export dialog opened.
         edit_project_timeline(&db, project.id, |timeline| {
@@ -1585,6 +1627,7 @@ mod tests {
                 resolution: crate::project::RenderResolution::Original,
                 frame_interpolation: true,
                 frame_interpolation_engine: crate::project::FrameInterpolationEngine::RifeVulkan,
+                stream_copy: false,
             };
             true
         })

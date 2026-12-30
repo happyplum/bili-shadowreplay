@@ -361,6 +361,7 @@ impl OutputPatch {
     fn apply(&self, current: &mut RenderSettings) -> Result<bool, String> {
         let next = RenderSettings {
             codec: self.codec,
+            stream_copy: false,
             priority: self.priority,
             bitrate_kbps: self.bitrate_kbps,
             resolution: self.resolution.unwrap_or(current.resolution),

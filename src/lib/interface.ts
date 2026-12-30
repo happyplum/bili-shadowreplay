@@ -31,6 +31,7 @@ export type FrameInterpolationEngine = "amd_frc" | "rife_vulkan";
 
 export interface RenderSettings {
   codec: "h264" | "hevc" | "av1";
+  stream_copy?: boolean;
   priority: "quality" | "speed";
   /** Target video bitrate in Kbps, independent of encoding priority. */
   bitrate_kbps: number;
@@ -107,6 +108,7 @@ export interface UploadItem {
   /** Name of the source; empty when it no longer exists. */
   source_title: string;
   source_state: "material" | "render" | "file" | "missing";
+  single_original_clip: boolean;
   render_settings: RenderSettings;
   /** Relative to output. */
   display_cover: string;
