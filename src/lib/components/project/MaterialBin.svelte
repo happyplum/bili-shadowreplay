@@ -11,6 +11,7 @@
 
 <script lang="ts">
   import { Film, Plus, Search } from "lucide-svelte";
+  import PreviewThumbnail from "../PreviewThumbnail.svelte";
   import { MATERIAL_DRAG_TYPE } from "./ProjectTimeline.svelte";
   import { formatTimecode } from "../../time-format";
 
@@ -60,14 +61,20 @@
         ondragstart={(event) => dragStart(event, material)}
         title="拖到时间轴可插入片段，点击 ＋ 追加到末尾"
       >
-        <button type="button" class="thumb" onclick={() => onPreview(material)} title="预览素材">
+        <PreviewThumbnail
+          class="h-9 w-16"
+          title="预览素材"
+          label={`预览素材「${material.name}」`}
+          corner={true}
+          onclick={() => onPreview(material)}
+        >
           {#if material.coverUrl}
-            <img src={material.coverUrl} alt="" draggable="false" />
+            <img src={material.coverUrl} alt="" draggable="false" class="h-full w-full object-cover" />
           {:else}
             <Film class="h-4 w-4 text-[#6f7b8d]" />
           {/if}
           <span class="length">{formatTimecode(material.duration, 0)}</span>
-        </button>
+        </PreviewThumbnail>
         <div class="meta">
           <span class="name" title={material.name}>{material.name}</span>
           {#if material.note}<span class="note" title={material.note}>{material.note}</span>{/if}
@@ -153,26 +160,6 @@
     background: rgb(255 255 255 / 4%);
   }
 
-  .thumb {
-    position: relative;
-    display: flex;
-    width: 64px;
-    height: 36px;
-    flex-shrink: 0;
-    align-items: center;
-    justify-content: center;
-    overflow: hidden;
-    border: 1px solid #293442;
-    border-radius: 6px;
-    background: #0c1016;
-  }
-
-  .thumb img {
-    width: 100%;
-    height: 100%;
-    object-fit: cover;
-  }
-
   .length {
     position: absolute;
     right: 2px;
@@ -183,6 +170,7 @@
     color: #f3f4f6;
     font-family: ui-monospace, monospace;
     font-size: 9px;
+    line-height: 11px;
   }
 
   .meta {

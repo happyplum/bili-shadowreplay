@@ -52,6 +52,8 @@
   import ShortcutHelpModal from "../ShortcutHelpModal.svelte";
   import TaskCenterButton from "../TaskCenterButton.svelte";
   import TitleBar from "../TitleBar.svelte";
+  import VideoPreview from "../VideoPreview.svelte";
+  import { projectPreview, type PreviewSource } from "../../video-preview";
   import UploadEditor from "../upload/UploadEditor.svelte";
   import { loadBilibiliAccountOptions, type AccountOption } from "../../account-options";
   import { draftFromRequest } from "../../uploads";
@@ -91,6 +93,7 @@
   let selectedClipIds = $state.raw<string[]>([]);
   let sourceDimensions: Map<number, { width: number; height: number }> = $state.raw(new Map());
   let showShortcutHelp = $state(false);
+  let quickPreview = $state.raw<PreviewSource | null>(null);
   let openingUpload = $state(false);
   /** The draft open in the upload dialog. */
   let uploadDraft: UploadItem | null = $state(null);
@@ -384,6 +387,16 @@
     player?.toggle();
   }
 
+  function openPreview(source: PreviewSource) {
+    player?.pause();
+    quickPreview = source;
+  }
+
+  function previewMaterial({ id }: BinMaterial) {
+    const material = materials.get(id);
+    if (material) openPreview({ kind: "video", title: material.name, url: () => material.url });
+  }
+
   function stepFrame(direction: -1 | 1) {
     if (!frames) return;
     player?.pause();
@@ -459,7 +472,7 @@
   // ---- Keyboard ------------------------------------------------------------
 
   function handleKeydown(event: KeyboardEvent) {
-    if (event.defaultPrevented || event.isComposing) return;
+    if (event.defaultPrevented || event.isComposing || quickPreview) return;
     if (exporter.showSettings) {
       if (event.key === "Escape") {
         event.preventDefault();
@@ -520,10 +533,10 @@
 
 <svelte:window onkeydown={handleKeydown} />
 
-<!-- Out of reach of focus and clicks while the upload dialog covers it. -->
+<!-- Out of reach of focus and clicks while a dialog covers the editor. -->
 <div
   class="project-editor fixed inset-0 z-[1000] flex flex-col bg-[#1c1c1e] text-white"
-  inert={uploadDraft !== null}
+  inert={uploadDraft !== null || quickPreview !== null}
 >
   <TitleBar tone="dark">
     <input
@@ -598,7 +611,7 @@
       <MaterialBin
         materials={binMaterials}
         onAdd={(material) => addMaterial(material.id)}
-        onPreview={(material) => void invoke("open_clip", { videoId: material.id })}
+        onPreview={previewMaterial}
       />
 
       <div class="flex min-w-0 flex-1 flex-col">
@@ -652,6 +665,7 @@
           {placed}
           {materials}
           onJump={(position) => { player?.pause(); seek(position); }}
+          onPreview={(cut) => openPreview(projectPreview(cut))}
           onCollapse={() => (showCuts = false)}
         />
       {/if}
@@ -824,6 +838,10 @@
 {/if}
 
 <ShortcutHelpModal bind:show={showShortcutHelp} />
+
+{#if quickPreview}
+  <VideoPreview source={quickPreview} onClose={() => (quickPreview = null)} />
+{/if}
 
 {#if uploadDraft}
   {#key uploadDraft.id}

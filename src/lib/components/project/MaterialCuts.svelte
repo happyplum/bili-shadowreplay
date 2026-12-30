@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { ArrowUpRight, Film, PanelRightClose, Pencil, Scissors } from "lucide-svelte";
+  import { ArrowUpRight, Film, PanelRightClose, Pencil, Play, Scissors } from "lucide-svelte";
   import { onMount, tick } from "svelte";
   import type { ProjectItem, TimelineClip } from "../../interface";
   import { invoke } from "../../invoker";
@@ -13,11 +13,12 @@
     placed: PlacedClip[];
     materials: ReadonlyMap<number, { name: string }>;
     onJump: (position: number) => void;
+    onPreview: (cut: Cut) => void;
     onCollapse: () => void;
   }
 
   type Cut = Pick<ProjectItem, "id" | "title" | "duration"> & { clips: TimelineClip[] };
-  let { projectId, currentClip, placed, materials, onJump, onCollapse }: Props = $props();
+  let { projectId, currentClip, placed, materials, onJump, onPreview, onCollapse }: Props = $props();
   let cuts = $state.raw<Cut[]>([]);
   let loading = $state(true);
   let loadError = $state("");
@@ -168,7 +169,7 @@
             }}
           >
             <span class="block truncate font-medium">{name}</span>
-            <span class="mt-1 flex items-center gap-1.5 text-[11px] tabular-nums text-[#9caec5]">
+            <span class="mt-1 flex items-center gap-1 text-[11px] tabular-nums text-[#9caec5]">
               {#if position === null}
                 <span>起点在时间轴外 · 打开切片</span>
               {:else}
@@ -177,6 +178,17 @@
                 <span>时长 {formatTimecode(cut.duration, 2)}</span>
               {/if}
             </span>
+          </button>
+          <button
+            type="button"
+            class="icon-button"
+            title="预览切片"
+            aria-label={`预览切片「${name}」`}
+            aria-haspopup="dialog"
+            data-hotkey-block
+            onclick={() => onPreview(cut)}
+          >
+            <Play class="h-3.5 w-3.5 text-[#68bcff]" fill="currentColor" />
           </button>
           <button type="button" class="icon-button" title="重命名" aria-label={`重命名「${name}」`} disabled={saving} onclick={() => rename(cut)}>
             <Pencil class="h-3.5 w-3.5" />
