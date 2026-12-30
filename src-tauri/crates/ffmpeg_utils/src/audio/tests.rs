@@ -127,7 +127,7 @@ async fn stereo_downmix_uses_both_channels_without_clipping() {
 }
 
 #[tokio::test]
-async fn local_stereo_timeline_keeps_pairs_and_counts_frames_after_seeking() {
+async fn waveform_timeline_downmixes_stereo_after_seeking() {
     let directory = tempfile::tempdir().unwrap();
     let source = directory.path().join("stereo.wav");
     let samples: Vec<i16> = (0..8_000).flat_map(|i| [i, -i]).collect();
@@ -139,16 +139,11 @@ async fn local_stereo_timeline_keeps_pairs_and_counts_frames_after_seeking() {
     let options = AudioDecodeOptions {
         sample_rate: 16_000,
     };
-    let stereo = decode_local_stereo_timeline(&source, options, range, Collector::default())
+    let mono = decode_audio_timeline(&source, options, Some(range), Collector::default())
         .await
         .unwrap();
-    assert!(stereo.sink.finished);
-    assert_eq!(stereo.samples, 4_000);
-    assert_eq!(stereo.sink.samples, samples[4_000..12_000]);
-    let mono = decode_local_audio_timeline(&source, options, range, Collector::default())
-        .await
-        .unwrap();
-    assert_eq!(mono.samples, stereo.samples);
+    assert!(mono.sink.finished);
+    assert_eq!(mono.samples, 4_000);
     assert_eq!(mono.sink.samples, vec![0; 4_000]);
 }
 

@@ -3,7 +3,7 @@
 use super::*;
 
 fn fixture() -> std::path::PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/video/subtitle-black.mp4")
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/video/black-aac.mp4")
 }
 
 #[test]

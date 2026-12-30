@@ -33,50 +33,11 @@ fn clean(directory: &Path) {
 }
 
 #[tokio::test]
-async fn byte_jpeg_matches_native_file_extraction_without_a_cli() {
-    let ts = Path::new(env!("CARGO_MANIFEST_DIR")).join("../recorder/tests/fixtures/probe-h264.ts");
-    // The tiny TS fixture has only one keyframe; use its beginning, as the
-    // existing native file seek cannot find a frame at a later timestamp.
-    for (source, timestamps) in [(ts, vec![0.0]), (fixture(), vec![0.0, 0.45])] {
-        for timestamp in timestamps {
-            for quality in [None, Some(2)] {
-                let expected = extract_jpeg(&source, timestamp, quality)
-                    .await
-                    .unwrap_or_else(|error| panic!("{} at {timestamp}: {error}", source.display()));
-                let actual =
-                    extract_jpeg_from_bytes(fs::read(&source).unwrap(), timestamp, quality)
-                        .await
-                        .unwrap();
-                jpeg(&actual);
-                assert_eq!(actual, expected, "{} at {timestamp}", source.display());
-            }
-        }
-    }
-}
-
-#[tokio::test]
-async fn byte_jpeg_rejects_invalid_inputs_without_a_cli() {
-    for data in [
-        Vec::new(),
-        b"not media".to_vec(),
-        b"ffconcat version 1.0\nfile 'unavailable.ts'\n".to_vec(),
-        b"#EXTM3U\n#EXT-X-TARGETDURATION:1\n#EXTINF:1,\nunavailable.ts\n#EXT-X-ENDLIST\n".to_vec(),
-    ] {
-        assert!(extract_jpeg_from_bytes(data, 0.0, None).await.is_err());
-    }
-    for timestamp in [f64::NAN, f64::INFINITY, -0.01, f64::MAX, 100.0] {
-        assert!(
-            extract_jpeg_from_bytes(fs::read(fixture()).unwrap(), timestamp, None)
-                .await
-                .is_err()
-        );
-    }
-    for quality in [0, 32, u32::MAX] {
-        assert!(
-            extract_jpeg_from_bytes(fs::read(fixture()).unwrap(), 0.0, Some(quality))
-                .await
-                .is_err()
-        );
+async fn extracts_the_first_frame_from_a_local_ts_file_without_a_cli() {
+    let ts = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/probe-h264.ts");
+    // The small TS file has a single keyframe at the start.
+    for quality in [None, Some(2)] {
+        jpeg(&extract_jpeg(&ts, 0.0, quality).await.unwrap());
     }
 }
 
@@ -307,7 +268,7 @@ async fn native_jpeg_validation_and_atomic_output_work_without_a_cli() {
     fs::write(&invalid, b"not media").unwrap();
     assert!(write_jpeg(&invalid, 0.0, None, &target).await.is_err());
     assert_eq!(fs::read(&target).unwrap(), b"previous thumbnail");
-    let audio = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/audio/test.wav");
+    let audio = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/audio/silence.wav");
     assert!(write_jpeg(&audio, 0.0, None, &target).await.is_err());
     assert_eq!(fs::read(&target).unwrap(), b"previous thumbnail");
     write_jpeg(&source, 0.0, Some(2), &target).await.unwrap();

@@ -305,7 +305,7 @@ fn frame_colors(target: &Path) -> (usize, usize) {
 }
 
 #[tokio::test]
-async fn overlay_canvas_keeps_every_frame_across_repeated_format_changes() {
+async fn scaled_graph_keeps_every_frame_across_repeated_format_changes() {
     if !has_cli() {
         return;
     }
@@ -336,17 +336,18 @@ async fn overlay_canvas_keeps_every_frame_across_repeated_format_changes() {
     }
     fs::write(&ts, bytes).unwrap();
     remux(&ts, &mp4).await;
-    // Both backends prepare their base on the CPU; no GPU is needed here.
+    // Both output formats use CPU scaling, so no hardware device is needed.
     for gpu in [false, true] {
         let target = directory.path().join(format!("scaled-{gpu}.mp4"));
-        let job = graph_plan(
-            vec![MediaInput::file(&mp4).with_overlay_canvas(160, 120, gpu)],
+        let mut job = graph_plan(
+            vec![MediaInput::file(&mp4)],
             vec![MediaOutput::file(&target)],
-            "[0:v]fps=60[v]",
+            &format!("[0:v]{},fps=60[v]", scale_pad_filter(160, 120, gpu)),
             vec![binding(0, true)],
             vec![graph_route("v", 0, StreamMode::Video(video_options()))],
             vec![output("v", true)],
         );
+        job.normalize_graph_inputs = true;
         execute_media_plan(job, None).await.unwrap();
         assert_eq!(snapshot(&target).streams[0].size, (160, 120));
         assert_eq!(frame_colors(&target), (180, 60));

@@ -28,15 +28,6 @@ pub(super) fn single_input(plan: &MediaPlan) -> Result<(), String> {
             StreamMode::Copy => (),
             StreamMode::Video(options) => video_encoder(options)?,
             StreamMode::Audio(options) => audio_encoder(options)?,
-            StreamMode::Subtitle(options) => {
-                if let Some(name) = &options.encoder {
-                    let codec = encoder::find_by_name(name)
-                        .ok_or_else(|| format!("找不到字幕编码器 {name}"))?;
-                    if codec.medium() != media::Type::Subtitle {
-                        return Err("字幕路由必须使用字幕编码器".into());
-                    }
-                }
-            }
         }
     }
     Ok(())
@@ -52,7 +43,6 @@ pub(super) fn graph(plan: &MediaPlan, sources: &MediaBindings) -> Result<(), Str
     for input in &plan.inputs {
         graph_input(input)?;
     }
-    raw_video_bindings(&plan.inputs, sources)?;
     let processed = processor_bindings(&plan.routes, sources)?;
     graph_routes(plan, &processed)?;
     filter_graph(plan)
@@ -182,68 +172,32 @@ fn graph_input(input: &MediaInput) -> Result<(), String> {
     {
         return Err("解码线程数无效".into());
     }
-    if !matches!(input.source, MediaSource::File(_))
-        && (input.seek.is_some()
-            || input.copy_timestamps
-            || input.format.is_some()
-            || !input.options.is_empty()
-            || !input.decoder_options.is_empty()
-            || input.decoder_threads.is_some())
+    let MediaSource::GeneratedVideo(s) = &input.source else {
+        return Ok(());
+    };
+    if input.seek.is_some()
+        || input.copy_timestamps
+        || input.format.is_some()
+        || !input.options.is_empty()
+        || !input.decoder_options.is_empty()
+        || input.decoder_threads.is_some()
     {
-        return Err("生成/原始帧输入不支持文件定位或解码选项".into());
+        return Err("生成视频输入不支持文件定位或解码选项".into());
     }
-    match &input.source {
-        MediaSource::GeneratedVideo(s) => {
-            if s.color.is_empty()
-                || s.color
-                    .bytes()
-                    .any(|c| matches!(c, 0 | b':' | b'\'' | b'[' | b']' | b';'))
-                || s.width == 0
-                || s.height == 0
-                || s.width > i32::MAX as u32
-                || s.height > i32::MAX as u32
-                || s.frame_rate_num == 0
-                || s.frame_rate_den == 0
-                || s.frame_rate_num > i32::MAX as u32
-                || s.frame_rate_den > i32::MAX as u32
-            {
-                return Err("生成视频参数无效".into());
-            }
-        }
-        MediaSource::GeneratedAudio(s) => {
-            if s.sample_rate == 0
-                || s.sample_rate > i32::MAX as u32
-                || s.channel_layout.is_empty()
-                || s.channel_layout
-                    .bytes()
-                    .any(|c| matches!(c, 0 | b':' | b'\'' | b'[' | b']' | b';'))
-            {
-                return Err("生成音频参数无效".into());
-            }
-        }
-        MediaSource::RawVideo(s) => {
-            s.validate()?;
-        }
-        MediaSource::File(_) | MediaSource::GainEnvelope(_) => (),
-    }
-    Ok(())
-}
-
-fn raw_video_bindings(inputs: &[MediaInput], sources: &MediaBindings) -> Result<(), String> {
-    let mut bound = BTreeSet::new();
-    for (index, source) in &sources.raw_video {
-        if !bound.insert(*index) {
-            return Err("原始视频输入重复绑定".into());
-        }
-        match inputs.get(*index).map(|input| &input.source) {
-            Some(MediaSource::RawVideo(spec)) if *spec == source.spec() => (),
-            _ => return Err("原始视频绑定与声明不一致".into()),
-        }
-    }
-    for (index, input) in inputs.iter().enumerate() {
-        if matches!(input.source, MediaSource::RawVideo(_)) && !bound.contains(&index) {
-            return Err(format!("原始视频输入{index}没有绑定生产者"));
-        }
+    if s.color.is_empty()
+        || s.color
+            .bytes()
+            .any(|c| matches!(c, 0 | b':' | b'\'' | b'[' | b']' | b';'))
+        || s.width == 0
+        || s.height == 0
+        || s.width > i32::MAX as u32
+        || s.height > i32::MAX as u32
+        || s.frame_rate_num == 0
+        || s.frame_rate_den == 0
+        || s.frame_rate_num > i32::MAX as u32
+        || s.frame_rate_den > i32::MAX as u32
+    {
+        return Err("生成视频参数无效".into());
     }
     Ok(())
 }
@@ -293,9 +247,6 @@ fn graph_routes(plan: &MediaPlan, processed: &BTreeSet<usize>) -> Result<(), Str
                 }
             }
             StreamMode::Audio(options) => audio_encoder(options)?,
-            StreamMode::Subtitle(_) => {
-                return Err("多输入媒体计划尚不支持字幕路由；请显式使用单输入字幕编码计划".into())
-            }
             StreamMode::Copy => (),
         }
     }

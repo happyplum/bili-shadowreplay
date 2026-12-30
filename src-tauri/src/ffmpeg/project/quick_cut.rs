@@ -942,8 +942,6 @@ mod tests {
             "{}",
             String::from_utf8_lossy(&generated.stderr)
         );
-        let probe = ffmpeg_utils::probe_media(&alac).await.unwrap();
-        assert_eq!(probe.audio_config.as_ref().map(|a| a.frame_size), Some(0));
         let scan = ffmpeg_utils::scan_copy_window(&alac, 2.0, 2.0)
             .await
             .unwrap();

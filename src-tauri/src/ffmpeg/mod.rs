@@ -13,8 +13,6 @@ pub mod runner;
 
 use crate::progress::progress_reporter::{ProgressReporter, ProgressReporterTrait};
 #[cfg(test)]
-pub(crate) use audio::get_audio_duration;
-#[cfg(test)]
 pub use clip::trim_video;
 #[cfg(test)]
 use ffmpeg_utils::extract_video_metadata;
@@ -134,16 +132,6 @@ mod tests {
             assert!(metadata.duration > 0.0);
             assert!(metadata.width > 0);
             assert!(metadata.height > 0);
-        }
-    }
-
-    // 测试音频时长获取
-    #[tokio::test]
-    async fn test_get_audio_duration() {
-        let test_audio = Path::new("tests/audio/test.wav");
-        if test_audio.exists() {
-            let duration = get_audio_duration(test_audio).await.unwrap();
-            assert!(duration > 0);
         }
     }
 

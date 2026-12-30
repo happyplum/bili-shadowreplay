@@ -87,9 +87,8 @@ pub(super) fn open_decoder(
         }
     } else if decoder_codec.medium() == ffmpeg::media::Type::Video {
         // libavcodec defaults to one thread. Let the codec choose its supported
-        // frame/slice parallelism for file video, as FFmpeg's CLI does. Explicit
-        // input limits (notably still-image overlays) and codec AVOptions retain
-        // their existing precedence; audio keeps its codec default.
+        // frame/slice parallelism for file video, as FFmpeg's CLI does.
+        // Explicit input limits and codec AVOptions keep their precedence.
         unsafe {
             (*decoder.as_mut_ptr()).thread_count = 0;
         }

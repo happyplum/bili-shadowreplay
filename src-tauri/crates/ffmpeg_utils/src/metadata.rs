@@ -1,8 +1,6 @@
 use std::{
     ffi::{CStr, CString},
-    fs::File,
-    io::{self, Cursor, Read, Seek, SeekFrom},
-    path::{Path, PathBuf},
+    path::Path,
     ptr,
     sync::{
         atomic::{AtomicBool, Ordering},
@@ -15,7 +13,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::command::path_str;
 
-/// The media description shared by the application and recorder.
+/// Metadata for the selected video and audio streams.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct VideoMetadata {
     /// Positive video-track duration, falling back to the container span.
@@ -29,104 +27,21 @@ pub struct VideoMetadata {
     pub audio_codec: String,
     /// Container bit rate in bits per second, `0` when unknown.
     pub bitrate: u64,
-    /// The first video stream's `r_frame_rate`, `0.0` when unknown.
+    /// The selected video stream's `r_frame_rate`, `0.0` when unknown.
     pub fps: f64,
     /// Input size in bytes, `0` when unknown.
     pub file_size: u64,
-}
-
-impl VideoMetadata {
-    /// A TS segment missing SPS/PPS still has a stream, but no dimensions.
-    /// The recorder appends it behind the previous segment rather than failing.
-    pub fn seems_corrupted(&self) -> bool {
-        self.width == 0 && self.height == 0 && !self.is_audio_only()
-    }
-
-    pub fn is_audio_only(&self) -> bool {
-        self.video_codec.is_empty() && !self.audio_codec.is_empty()
-    }
-
-    /// Resolution and codecs determine stream compatibility; duration, frame
-    /// rate and bit rate may legitimately vary between live segments.
-    pub fn same_stream_shape(&self, other: &Self) -> bool {
-        self.width == other.width
-            && self.height == other.height
-            && self.video_codec == other.video_codec
-            && self.audio_codec == other.audio_codec
-    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct AudioStreamMetadata {
     pub codec: String,
     pub sample_rate: u32,
-    /// Channels in the stream's layout; a copy concat reads every piece with
-    /// the first piece's layout, so a different count cannot be joined as is.
-    pub channels: u32,
     /// Timestamp of the first sample in seconds; absent when unknown.
     pub start_time: Option<f64>,
 }
 
-/// The audio decoder configuration of one stream, copied from its codec
-/// parameters: codec and profile, sample format, the channel layout as the
-/// stream orders it, and the codec's private header (for AAC, the
-/// AudioSpecificConfig that tells LC from HE-AAC). The encoder's padding is
-/// left out: the muxer rewrites it per file from the edit list, so two cuts of
-/// one recording legitimately differ in it while decoding identically.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct AudioDecoderConfig {
-    pub codec_id: i32,
-    pub profile: i32,
-    pub level: i32,
-    pub format: i32,
-    pub codec_tag: u32,
-    pub sample_rate: u32,
-    /// Samples per codec frame; a cut keeps whole packets, so the last one
-    /// can play this long past the out point.
-    pub frame_size: u32,
-    /// Channel order, channel count, and for a native layout its speaker mask
-    /// or for a custom one the channel ids in order.
-    pub layout: AudioLayout,
-    pub seek_preroll: i32,
-    pub extradata: Vec<u8>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum AudioLayout {
-    Native { channels: u32, mask: u64 },
-    Custom { ids: Vec<i32> },
-    Other { order: i32, channels: u32 },
-}
-
-/// The video decoder configuration of one stream, copied from its codec
-/// parameters. Two MPEG-4 Part 2 streams of one codec name and size but
-/// different profiles decode differently, as do pictures of a different pixel
-/// format or color description.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct VideoDecoderConfig {
-    pub codec_id: i32,
-    pub profile: i32,
-    pub level: i32,
-    pub format: i32,
-    pub codec_tag: u32,
-    pub bits_per_coded_sample: i32,
-    /// (numerator, denominator).
-    pub sample_aspect_ratio: (i32, i32),
-    pub field_order: i32,
-    pub color_range: i32,
-    pub color_primaries: i32,
-    pub color_transfer: i32,
-    pub color_space: i32,
-    pub chroma_location: i32,
-    pub video_delay: i32,
-    /// The MP4 display matrix, as the stream carries it; two pieces that differ
-    /// only in it join with the later one shown rotated.
-    pub display_matrix: Option<[i32; 9]>,
-    pub extradata: Vec<u8>,
-}
-
-/// Includes the distinct container and stream clocks needed for preview audio
-/// and overlays. They must not be replaced with the video track's duration.
+/// Preview audio and project cuts use the container and stream clocks separately.
 #[derive(Debug, Clone, PartialEq)]
 pub struct MediaProbe {
     pub metadata: VideoMetadata,
@@ -136,19 +51,6 @@ pub struct MediaProbe {
     pub container_duration: Option<f64>,
     pub container_start_time: Option<f64>,
     pub video_start_time: Option<f64>,
-    /// The first video stream's `avg_frame_rate`, `0.0` when unknown.
-    pub video_average_fps: f64,
-    /// The video stream's clock as (numerator, denominator). A copy concat
-    /// reads every piece on the first piece's clock, so pieces with different
-    /// video time bases cannot be joined without re-timing their packets.
-    pub video_time_base: Option<(u32, u32)>,
-    /// Everything the audio decoder is configured from, as the stream carries
-    /// it: a copy concat decodes every piece with the first piece's audio
-    /// decoder, so pieces whose configurations differ cannot be joined as is.
-    pub audio_config: Option<AudioDecoderConfig>,
-    /// The same for the picture: profile, pixel format, color description and
-    /// the codec's private header.
-    pub video_config: Option<VideoDecoderConfig>,
     pub audio: Option<AudioStreamMetadata>,
 }
 
@@ -165,7 +67,8 @@ impl MediaProbe {
 /// Probe through libavformat, without starting ffprobe. Blocking demuxer work
 /// stays off Tokio's executor and observes cancellation while opening/reading.
 pub async fn probe_media(file_path: &Path) -> Result<MediaProbe, String> {
-    run_probe(ProbeSource::File(file_path.to_path_buf())).await
+    let path = file_path.to_path_buf();
+    run_media(move |cancelled| describe(&open_input(&path, cancelled)?)).await
 }
 
 /// What a file holds, measured from the packets of the streams a copy trim
@@ -399,58 +302,9 @@ pub async fn extract_video_metadata(file_path: &Path) -> Result<VideoMetadata, S
 }
 
 /// Probe a library file without allowing playlist demuxers or network protocols.
-pub async fn probe_local_media(file_path: &Path) -> Result<VideoMetadata, String> {
-    probe_local_media_details(file_path)
-        .await
-        .map(|probe| probe.metadata)
-}
-
-/// Local-file restrictions also apply when a caller needs display dimensions and timing.
 pub async fn probe_local_media_details(file_path: &Path) -> Result<MediaProbe, String> {
-    run_probe(ProbeSource::LocalFile(file_path.to_path_buf())).await
-}
-
-/// Probe owned recording bytes (TS, MP4/MOV, FLV or Matroska/WebM).
-/// Playlists and external media references are not allowed.
-pub async fn extract_video_metadata_from_bytes(data: Vec<u8>) -> Result<VideoMetadata, String> {
-    extract_video_metadata_from_parts(data, Vec::new()).await
-}
-
-/// Probe `[init][media]` through one seekable AVIO without concatenating buffers.
-pub async fn extract_video_metadata_from_parts(
-    init: Vec<u8>,
-    media: Vec<u8>,
-) -> Result<VideoMetadata, String> {
-    probe_media_from_parts(init, media)
-        .await
-        .map(|probe| probe.metadata)
-}
-
-/// Like `extract_video_metadata_from_parts`, retaining the segment's source clock.
-pub async fn probe_media_from_parts(init: Vec<u8>, media: Vec<u8>) -> Result<MediaProbe, String> {
-    run_probe(ProbeSource::Bytes { init, media }).await
-}
-
-/// Probe an fMP4 media segment together with its `#EXT-X-MAP` initialization.
-/// A seekable AVIO joins the two files without copying them or writing a
-/// temporary sibling, so concurrent probes cannot overwrite each other's input.
-pub async fn extract_video_metadata_with_init(
-    init_path: &Path,
-    media_path: &Path,
-) -> Result<VideoMetadata, String> {
-    run_probe(ProbeSource::Fragment {
-        init: init_path.to_path_buf(),
-        media: media_path.to_path_buf(),
-    })
-    .await
-    .map(|probe| probe.metadata)
-}
-
-enum ProbeSource {
-    File(PathBuf),
-    LocalFile(PathBuf),
-    Fragment { init: PathBuf, media: PathBuf },
-    Bytes { init: Vec<u8>, media: Vec<u8> },
+    let path = file_path.to_path_buf();
+    run_media(move |cancelled| describe(&open_local_input(&path, cancelled)?)).await
 }
 
 struct CancelOnDrop(Arc<AtomicBool>);
@@ -459,10 +313,6 @@ impl Drop for CancelOnDrop {
     fn drop(&mut self) {
         self.0.store(true, Ordering::Release);
     }
-}
-
-async fn run_probe(source: ProbeSource) -> Result<MediaProbe, String> {
-    run_media(move |cancelled| describe(&open_source(source, cancelled)?)).await
 }
 
 /// Own the cancellation signal outside the blocking task so dropping the async
@@ -496,8 +346,7 @@ pub(crate) fn initialize() -> Result<(), String> {
 }
 
 /// Owns a context even before open succeeds. `avformat_open_input` may free and
-/// null it on failure; close accepts null. Custom AVIO is owned separately until
-/// the successfully opened context is transferred into ffmpeg-next's Input.
+/// null it on failure. Closing a null context is safe.
 struct OpeningContext(*mut ffi::AVFormatContext);
 
 impl Drop for OpeningContext {
@@ -511,65 +360,27 @@ pub(crate) fn open_input(
     file_path: &Path,
     cancelled: Arc<AtomicBool>,
 ) -> Result<format::context::Input, String> {
-    open_source(ProbeSource::File(file_path.to_path_buf()), cancelled)
+    open_source(file_path, cancelled, false)
 }
 
 pub(crate) fn open_local_input(
     file_path: &Path,
     cancelled: Arc<AtomicBool>,
 ) -> Result<format::context::Input, String> {
-    open_source(ProbeSource::LocalFile(file_path.to_path_buf()), cancelled)
-}
-
-pub(crate) fn open_bytes(
-    data: Vec<u8>,
-    cancelled: Arc<AtomicBool>,
-) -> Result<format::context::Input, String> {
-    open_segment_bytes(Vec::new(), data, cancelled)
-}
-
-pub(crate) fn open_segment_bytes(
-    init: Vec<u8>,
-    media: Vec<u8>,
-    cancelled: Arc<AtomicBool>,
-) -> Result<format::context::Input, String> {
-    open_source(ProbeSource::Bytes { init, media }, cancelled)
+    open_source(file_path, cancelled, true)
 }
 
 fn open_source(
-    source: ProbeSource,
+    path: &Path,
     cancelled: Arc<AtomicBool>,
+    local_only: bool,
 ) -> Result<format::context::Input, String> {
     initialize()?;
     if cancelled.load(Ordering::Acquire) {
         return Err("媒体探测已取消".into());
     }
-    let bounded_bytes = matches!(&source, ProbeSource::Bytes { .. });
-    let local_file = matches!(&source, ProbeSource::LocalFile(_));
-    let (filename, mut io) = match source {
-        ProbeSource::File(path) | ProbeSource::LocalFile(path) => {
-            let filename = CString::new(path_str(&path)?)
-                .map_err(|_| format!("媒体路径包含 NUL: {}", path.display()))?;
-            (Some(filename), None)
-        }
-        ProbeSource::Fragment { init, media } => {
-            let reader = JoinedReader::open(&init, &media, cancelled.clone())?;
-            let io = format::context::StreamIo::from_read_seek(reader)
-                .map_err(|error| format!("创建 fMP4 AVIO 失败: {error}"))?;
-            (None, Some(io))
-        }
-        ProbeSource::Bytes { init, media } => {
-            let lengths = [init.len() as u64, media.len() as u64];
-            let reader = JoinedReader::new(
-                [Cursor::new(init), Cursor::new(media)],
-                lengths,
-                cancelled.clone(),
-            )?;
-            let io = format::context::StreamIo::from_read_seek(reader)
-                .map_err(|error| format!("创建媒体 AVIO 失败: {error}"))?;
-            (None, Some(io))
-        }
-    };
+    let filename = CString::new(path_str(path)?)
+        .map_err(|_| format!("媒体路径包含 NUL: {}", path.display()))?;
     let token = cancelled.clone();
     let interrupt = ffmpeg::util::interrupt::new(Box::new(move || token.load(Ordering::Acquire)));
     // SAFETY: allocate our context and configure it before any demuxer can run.
@@ -578,13 +389,7 @@ fn open_source(
         return Err("分配媒体探测上下文失败".into());
     }
     let mut options = ffmpeg::Dictionary::new();
-    if bounded_bytes {
-        // No manifest demuxers, and no protocols even for external references
-        // embedded in an otherwise supported container. Custom AVIO itself
-        // needs no protocol. Leave file callers' historical behavior unchanged.
-        options.set("format_whitelist", "mpegts,mov,matroska,webm,flv");
-        options.set("protocol_whitelist", "");
-    } else if local_file {
+    if local_only {
         options.set(
             "format_whitelist",
             "mpegts,mov,matroska,webm,flv,avi,wav,flac,mp3,ogg",
@@ -593,14 +398,10 @@ fn open_source(
     }
     unsafe {
         (*opening.0).interrupt_callback = interrupt.interrupt;
-        if let Some(io) = io.as_mut() {
-            (*opening.0).pb = io.as_mut_ptr();
-            (*opening.0).flags |= ffi::AVFMT_FLAG_CUSTOM_IO;
-        }
         let mut raw_options = options.disown();
         let result = ffi::avformat_open_input(
             &mut opening.0,
-            filename.as_ref().map_or(ptr::null(), |name| name.as_ptr()),
+            filename.as_ptr(),
             ptr::null(),
             &mut raw_options,
         );
@@ -612,8 +413,7 @@ fn open_source(
         if cancelled.load(Ordering::Acquire) {
             return Err("媒体探测已取消".into());
         }
-        // ffprobe also keeps discovered streams when parameter discovery fails:
-        // missing SPS/PPS must reach seems_corrupted(), not abort HLS recording.
+        // Keep discovered streams even when some codec parameters are missing.
         if (*opening.0).nb_streams == 0 {
             return Err(if result < 0 {
                 format!("未找到视频流: {}", ffmpeg::Error::from(result))
@@ -622,15 +422,10 @@ fn open_source(
             });
         }
         let context = std::mem::replace(&mut opening.0, ptr::null_mut());
-        let input = match io.take() {
-            Some(io) => format::context::Input::wrap_with_custom_io_and_interrupt(
-                context,
-                io,
-                interrupt.guard,
-            ),
-            None => format::context::Input::wrap_with_interrupt(context, interrupt.guard),
-        };
-        Ok(input)
+        Ok(format::context::Input::wrap_with_interrupt(
+            context,
+            interrupt.guard,
+        ))
     }
 }
 
@@ -655,24 +450,6 @@ fn frame_rate(rate: Rational) -> f64 {
         0.0
     } else {
         f64::from(rate.numerator()) / f64::from(rate.denominator())
-    }
-}
-
-/// The codec's private header. A null header with no size is the normal case
-/// for streams without one; a null pointer is never a valid slice origin, even
-/// for length zero.
-fn copy_extradata(parameters: &ffi::AVCodecParameters) -> Vec<u8> {
-    // SAFETY: the parameters are borrowed from the live input for this read.
-    unsafe {
-        if parameters.extradata.is_null() {
-            Vec::new()
-        } else {
-            std::slice::from_raw_parts(
-                parameters.extradata,
-                parameters.extradata_size.max(0) as usize,
-            )
-            .to_vec()
-        }
     }
 }
 
@@ -707,97 +484,18 @@ fn describe(input: &format::context::Input) -> Result<MediaProbe, String> {
         .and_then(|index| input.streams().find(|s| s.index() == index));
     let audio_stream = crate::audio::audio_stream(input)
         .and_then(|index| input.streams().find(|s| s.index() == index));
-    let audio = audio_stream.as_ref().map(|stream| {
+    let audio = audio_stream.map(|stream| {
         let parameters = stream.parameters();
         AudioStreamMetadata {
             codec: codec_name(&parameters),
             // SAFETY: the parameters are borrowed from the live input.
             sample_rate: unsafe { (*parameters.as_ptr()).sample_rate.max(0) as u32 },
-            // SAFETY: the parameters are borrowed from the live input.
-            channels: unsafe { (*parameters.as_ptr()).ch_layout.nb_channels.max(0) as u32 },
             start_time: timestamp(stream.start_time(), stream.time_base()),
         }
     });
     let video_start_time = video
         .as_ref()
         .and_then(|stream| timestamp(stream.start_time(), stream.time_base()));
-    let video_average_fps = video
-        .as_ref()
-        .map_or(0.0, |stream| frame_rate(stream.avg_frame_rate()));
-    let audio_config = audio_stream.as_ref().map(|stream| {
-        let parameters = stream.parameters();
-        // SAFETY: the parameters are borrowed from the live input, and the
-        // private header is copied out before they go away.
-        let parameters = unsafe { &*parameters.as_ptr() };
-        let layout = unsafe {
-            let layout = &parameters.ch_layout;
-            match layout.order {
-                ffi::AVChannelOrder::AV_CHANNEL_ORDER_NATIVE => AudioLayout::Native {
-                    channels: layout.nb_channels.max(0) as u32,
-                    mask: layout.u.mask,
-                },
-                ffi::AVChannelOrder::AV_CHANNEL_ORDER_CUSTOM => AudioLayout::Custom {
-                    ids: (0..layout.nb_channels.max(0) as usize)
-                        .map(|index| (*layout.u.map.add(index)).id as i32)
-                        .collect(),
-                },
-                order => AudioLayout::Other {
-                    order: order as i32,
-                    channels: layout.nb_channels.max(0) as u32,
-                },
-            }
-        };
-        // A null header with no size is the normal case for streams without one;
-        // a null pointer is never a valid slice origin, even for length zero.
-        let extradata = copy_extradata(parameters);
-        AudioDecoderConfig {
-            codec_id: parameters.codec_id as i32,
-            profile: parameters.profile,
-            level: parameters.level,
-            format: parameters.format,
-            codec_tag: parameters.codec_tag,
-            sample_rate: parameters.sample_rate.max(0) as u32,
-            frame_size: parameters.frame_size.max(0) as u32,
-            layout,
-            seek_preroll: parameters.seek_preroll,
-            extradata,
-        }
-    });
-    let video_config = video.as_ref().map(|stream| {
-        let parameters = stream.parameters();
-        // SAFETY: the parameters are borrowed from the live input, and the
-        // private header is copied out before they go away.
-        let parameters = unsafe { &*parameters.as_ptr() };
-        let display_matrix = stream
-            .side_data()
-            .find(|side| side.kind() == ffmpeg::packet::side_data::Type::DisplayMatrix)
-            .and_then(|side| crate::video_frame::display_matrix(side.data()));
-        VideoDecoderConfig {
-            codec_id: parameters.codec_id as i32,
-            profile: parameters.profile,
-            level: parameters.level,
-            format: parameters.format,
-            codec_tag: parameters.codec_tag,
-            bits_per_coded_sample: parameters.bits_per_coded_sample,
-            sample_aspect_ratio: (
-                parameters.sample_aspect_ratio.num,
-                parameters.sample_aspect_ratio.den,
-            ),
-            field_order: parameters.field_order as i32,
-            color_range: parameters.color_range as i32,
-            color_primaries: parameters.color_primaries as i32,
-            color_transfer: parameters.color_trc as i32,
-            color_space: parameters.color_space as i32,
-            chroma_location: parameters.chroma_location as i32,
-            video_delay: parameters.video_delay,
-            display_matrix,
-            extradata: copy_extradata(parameters),
-        }
-    });
-    let video_time_base = video.as_ref().map(|stream| {
-        let base = stream.time_base();
-        (base.numerator() as u32, base.denominator() as u32)
-    });
     let mut metadata = VideoMetadata {
         duration: video_duration(
             video
@@ -838,110 +536,14 @@ fn describe(input: &format::context::Input) -> Result<MediaProbe, String> {
         container_duration,
         container_start_time,
         video_start_time,
-        video_average_fps,
-        video_time_base,
-        audio_config,
-        video_config,
         audio,
     })
-}
-
-/// The virtual input is `[init bytes][media bytes]`. Reads stay bounded to the
-/// caller's AVIO buffer; Seek supports size discovery and arbitrary revisits.
-struct JoinedReader<R> {
-    parts: [R; 2],
-    lengths: [u64; 2],
-    position: u64,
-    cancelled: Arc<AtomicBool>,
-}
-
-impl JoinedReader<File> {
-    fn open(init: &Path, media: &Path, cancelled: Arc<AtomicBool>) -> Result<Self, String> {
-        let init = File::open(init).map_err(|error| format!("读取 fMP4 init 失败: {error}"))?;
-        let media = File::open(media).map_err(|error| format!("读取 fMP4 media 失败: {error}"))?;
-        let lengths = [
-            init.metadata().map_err(|error| error.to_string())?.len(),
-            media.metadata().map_err(|error| error.to_string())?.len(),
-        ];
-        Self::new([init, media], lengths, cancelled)
-    }
-}
-
-impl<R> JoinedReader<R> {
-    fn new(parts: [R; 2], lengths: [u64; 2], cancelled: Arc<AtomicBool>) -> Result<Self, String> {
-        lengths[0]
-            .checked_add(lengths[1])
-            .filter(|length| *length <= i64::MAX as u64)
-            .ok_or("fMP4 输入过大")?;
-        Ok(Self {
-            parts,
-            lengths,
-            position: 0,
-            cancelled,
-        })
-    }
-
-    fn check_cancelled(&self) -> io::Result<()> {
-        if self.cancelled.load(Ordering::Acquire) {
-            // Interrupted is automatically retried by AVIO. Use a terminal error
-            // so custom I/O also stops if libavformat doesn't poll its callback.
-            Err(io::Error::other("媒体探测已取消"))
-        } else {
-            Ok(())
-        }
-    }
-}
-
-impl<R: Read + Seek> Read for JoinedReader<R> {
-    fn read(&mut self, output: &mut [u8]) -> io::Result<usize> {
-        self.check_cancelled()?;
-        let total = self.lengths[0] + self.lengths[1];
-        let mut written = 0;
-        while written < output.len() && self.position < total {
-            self.check_cancelled()?;
-            let index = usize::from(self.position >= self.lengths[0]);
-            let offset = self.position - if index == 1 { self.lengths[0] } else { 0 };
-            let count =
-                (self.lengths[index] - offset).min((output.len() - written) as u64) as usize;
-            self.parts[index].seek(SeekFrom::Start(offset))?;
-            let read = self.parts[index].read(&mut output[written..written + count])?;
-            if read == 0 {
-                return Err(io::Error::new(
-                    io::ErrorKind::UnexpectedEof,
-                    "fMP4 输入被截断",
-                ));
-            }
-            self.position += read as u64;
-            written += read;
-        }
-        Ok(written)
-    }
-}
-
-impl<R> Seek for JoinedReader<R> {
-    fn seek(&mut self, from: SeekFrom) -> io::Result<u64> {
-        self.check_cancelled()?;
-        let position = match from {
-            SeekFrom::Start(position) => i128::from(position),
-            SeekFrom::Current(offset) => i128::from(self.position) + i128::from(offset),
-            SeekFrom::End(offset) => {
-                i128::from(self.lengths[0] + self.lengths[1]) + i128::from(offset)
-            }
-        };
-        if !(0..=i128::from(i64::MAX)).contains(&position) {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "无效 fMP4 seek",
-            ));
-        }
-        self.position = position as u64;
-        Ok(self.position)
-    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::{io, path::PathBuf};
 
     fn fixture(name: &str) -> PathBuf {
         Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -949,9 +551,9 @@ mod tests {
             .join(name)
     }
 
-    fn segment_fixture(name: &str) -> PathBuf {
+    fn ts_fixture(name: &str) -> PathBuf {
         Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../recorder/tests/fixtures")
+            .join("tests/fixtures")
             .join(name)
     }
 
@@ -995,7 +597,6 @@ mod tests {
             metadata.file_size,
             std::fs::metadata(fixture("test.mp4")).unwrap().len()
         );
-        assert!(!metadata.seems_corrupted());
     }
 
     #[tokio::test]
@@ -1050,12 +651,12 @@ mod tests {
 
     #[tokio::test]
     async fn probes_audio_only_files_and_exposes_the_first_audio_clock() {
-        let probe = probe_media(&fixture("../audio/test.wav")).await.unwrap();
+        let probe = probe_media(&fixture("../audio/silence.wav")).await.unwrap();
         assert_eq!(probe.metadata.video_codec, "");
         assert_eq!((probe.metadata.width, probe.metadata.height), (0, 0));
         assert_eq!(probe.display_dimensions, (0, 0));
         assert_eq!(probe.metadata.audio_codec, "pcm_s16le");
-        assert_eq!(probe.metadata.duration, 83.008);
+        assert_eq!(probe.metadata.duration, 0.25);
         let audio = probe.audio.unwrap();
         assert_eq!(audio.codec, "pcm_s16le");
         assert_eq!(audio.sample_rate, 16_000);
@@ -1063,84 +664,18 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn probes_an_initialization_segment_without_playable_duration() {
-        let metadata = extract_video_metadata(&fixture("init.m4s")).await.unwrap();
-        assert_eq!(metadata.duration, 0.0);
-        assert_eq!((metadata.width, metadata.height), (1920, 1080));
-        assert_eq!(metadata.video_codec, "h264");
-        assert_eq!(metadata.audio_codec, "aac");
-    }
-
-    #[tokio::test]
-    async fn a_media_segment_without_its_initialization_is_an_error() {
-        assert!(extract_video_metadata(&fixture("segment.m4s"))
-            .await
-            .is_err());
-    }
-
-    #[tokio::test]
-    async fn concurrent_fmp4_probes_do_not_touch_a_sibling_temp_file() {
-        let directory = tempfile::tempdir().unwrap();
-        let init = directory.path().join("init.m4s");
-        let media = directory.path().join("segment.m4s");
-        std::fs::copy(fixture("init.m4s"), &init).unwrap();
-        std::fs::copy(fixture("segment.m4s"), &media).unwrap();
-        let sentinel = media.with_extension("probe.tmp");
-        std::fs::write(&sentinel, b"unrelated file").unwrap();
-        let (a, b) = tokio::join!(
-            extract_video_metadata_with_init(&init, &media),
-            extract_video_metadata_with_init(&init, &media)
-        );
-        let a = a.unwrap();
-        assert_eq!(a, b.unwrap());
-        assert_eq!((a.width, a.height), (1920, 1080));
-        assert_eq!(
-            (a.video_codec.as_str(), a.audio_codec.as_str()),
-            ("h264", "aac")
-        );
-        assert_eq!(a.fps, 60.0);
-        assert_eq!(
-            a.file_size,
-            std::fs::metadata(&init).unwrap().len() + std::fs::metadata(&media).unwrap().len()
-        );
-        assert!(!a.seems_corrupted());
-        assert_eq!(std::fs::read(sentinel).unwrap(), b"unrelated file");
-        assert_eq!(std::fs::read_dir(directory.path()).unwrap().count(), 3);
-    }
-
-    #[tokio::test]
-    async fn ts_segments_missing_sps_pps_reach_corruption_detection() {
-        let valid = extract_video_metadata(&segment_fixture("probe-h264.ts"))
+    async fn ts_files_with_missing_parameters_keep_known_metadata() {
+        let valid = extract_video_metadata(&ts_fixture("probe-h264.ts"))
             .await
             .unwrap();
-        let missing = extract_video_metadata(&segment_fixture("probe-h264-no-parameters.ts"))
+        let missing = extract_video_metadata(&ts_fixture("probe-h264-no-parameters.ts"))
             .await
             .unwrap();
-        assert!(!valid.seems_corrupted());
         assert_eq!((valid.width, valid.height), (64, 48));
-        assert!(missing.seems_corrupted());
+        assert_eq!((missing.width, missing.height), (0, 0));
         assert_eq!(missing.video_codec, "h264");
         assert!((missing.duration - 0.4).abs() < 1e-6);
         assert_eq!(missing.fps, 25.0);
-    }
-
-    #[tokio::test]
-    async fn stream_shape_ignores_duration_bitrate_and_frame_rate() {
-        let metadata = extract_video_metadata(&fixture("test.mp4")).await.unwrap();
-        let mut other = metadata.clone();
-        other.duration *= 2.0;
-        other.bitrate *= 2;
-        other.file_size *= 2;
-        other.fps /= 2.0;
-        assert!(metadata.same_stream_shape(&other));
-        other.width /= 2;
-        assert!(!metadata.same_stream_shape(&other));
-        other = metadata.clone();
-        other.video_codec = "hevc".into();
-        assert!(!metadata.same_stream_shape(&other));
-        other = metadata.clone();
-        other.audio_codec = "aac".into();
-        assert!(!metadata.same_stream_shape(&other));
     }
 
     #[tokio::test]
@@ -1153,77 +688,11 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn byte_metadata_matches_native_file_probes() {
-        for name in [
-            "probe-h264.ts",
-            "probe-h264-resized.ts",
-            "probe-h264-no-parameters.ts",
-            "probe-mpeg2.ts",
-        ] {
-            let path = segment_fixture(name);
-            let expected = extract_video_metadata(&path).await.unwrap();
-            let actual = extract_video_metadata_from_bytes(std::fs::read(path).unwrap())
-                .await
-                .unwrap();
-            assert_eq!(actual, expected, "{name}");
-        }
-        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/video_frame/fixtures/seek.mp4");
-        assert_eq!(
-            extract_video_metadata_from_bytes(std::fs::read(&path).unwrap())
-                .await
-                .unwrap(),
-            extract_video_metadata(&path).await.unwrap()
-        );
-    }
-
-    #[tokio::test]
-    async fn byte_metadata_parts_match_native_fmp4_file_probes() {
-        let init = fixture("init.m4s");
-        let media = fixture("segment.m4s");
-        let expected = extract_video_metadata_with_init(&init, &media)
-            .await
-            .unwrap();
-        let actual = extract_video_metadata_from_parts(
-            std::fs::read(&init).unwrap(),
-            std::fs::read(&media).unwrap(),
-        )
-        .await
-        .unwrap();
-        assert_eq!(actual, expected);
-        assert_eq!(
-            extract_video_metadata_from_bytes(std::fs::read(&init).unwrap())
-                .await
-                .unwrap(),
-            extract_video_metadata(&init).await.unwrap()
-        );
-        assert!(
-            extract_video_metadata_from_bytes(std::fs::read(media).unwrap())
-                .await
-                .is_err()
-        );
-    }
-
-    #[tokio::test]
-    async fn byte_metadata_rejects_empty_and_malformed_inputs() {
-        for data in [Vec::new(), b"not media".to_vec()] {
-            assert!(extract_video_metadata_from_bytes(data.clone())
-                .await
-                .is_err());
-            assert!(extract_video_metadata_from_parts(data.clone(), Vec::new())
-                .await
-                .is_err());
-            assert!(extract_video_metadata_from_parts(Vec::new(), data)
-                .await
-                .is_err());
-        }
-    }
-
-    #[tokio::test]
     async fn restricted_probes_reject_manifests_without_opening_nested_inputs() {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         listener.set_nonblocking(true).unwrap();
         let url = format!("http://{}/segment.ts", listener.local_addr().unwrap());
-        let local = segment_fixture("probe-h264.ts");
+        let local = ts_fixture("probe-h264.ts");
         let directory = tempfile::tempdir().unwrap();
         let file = directory.path().join("clip.mp4");
         for target in [url, local.to_str().unwrap().to_owned()] {
@@ -1232,66 +701,13 @@ mod tests {
                 format!("ffconcat version 1.0\nfile '{target}'\n"),
             ] {
                 std::fs::write(&file, &manifest).unwrap();
-                assert!(probe_local_media(&file).await.is_err());
-                let concat = manifest.starts_with("ffconcat");
-                let error = extract_video_metadata_from_bytes(manifest.into_bytes())
-                    .await
-                    .unwrap_err();
-                // Some FFmpeg versions reject extensionless HLS while probing,
-                // before even checking the whitelist.
-                if concat {
-                    assert!(error.contains("not on whitelist"), "{error}");
-                }
+                assert!(probe_local_media_details(&file).await.is_err());
             }
         }
         assert_eq!(
             listener.accept().unwrap_err().kind(),
             io::ErrorKind::WouldBlock
         );
-    }
-
-    #[test]
-    fn byte_metadata_io_handles_empty_parts_seeks_and_cancellation() {
-        for parts in [
-            [b"abc".to_vec(), b"def".to_vec()],
-            [Vec::new(), b"abcdef".to_vec()],
-            [b"abcdef".to_vec(), Vec::new()],
-        ] {
-            let token = Arc::new(AtomicBool::new(false));
-            let lengths = parts.each_ref().map(|part| part.len() as u64);
-            let mut input =
-                JoinedReader::new(parts.map(Cursor::new), lengths, token.clone()).unwrap();
-            let mut bytes = [0; 4];
-            input.read_exact(&mut bytes).unwrap();
-            assert_eq!(&bytes, b"abcd");
-            assert_eq!(input.seek(SeekFrom::End(-4)).unwrap(), 2);
-            input.read_exact(&mut bytes).unwrap();
-            assert_eq!(&bytes, b"cdef");
-            assert_eq!(input.read(&mut bytes).unwrap(), 0);
-            assert!(input.seek(SeekFrom::Current(-7)).is_err());
-            assert_eq!(input.seek(SeekFrom::Start(10)).unwrap(), 10);
-            assert_eq!(input.read(&mut bytes).unwrap(), 0);
-            token.store(true, Ordering::Release);
-            assert!(input.read(&mut bytes).is_err());
-            assert!(input.seek(SeekFrom::Start(0)).is_err());
-        }
-        assert!(open_bytes(Vec::new(), Arc::new(AtomicBool::new(true))).is_err());
-    }
-
-    #[test]
-    fn byte_metadata_disables_all_protocols_on_the_native_context() {
-        let input = open_bytes(
-            std::fs::read(segment_fixture("probe-h264.ts")).unwrap(),
-            Arc::new(AtomicBool::new(false)),
-        )
-        .unwrap();
-        // The empty allowlist is intentional, not a missing option (null).
-        // This also blocks external references inside allowed containers.
-        unsafe {
-            let whitelist = (*input.as_ptr()).protocol_whitelist;
-            assert!(!whitelist.is_null());
-            assert_eq!(CStr::from_ptr(whitelist).to_bytes(), b"");
-        }
     }
 
     #[tokio::test]
@@ -1360,30 +776,6 @@ mod tests {
         assert!(closed, "the cancelled probe's connection stayed open");
     }
 
-    #[test]
-    fn joined_io_reads_across_parts_and_seeks_without_losing_bytes() {
-        let directory = tempfile::tempdir().unwrap();
-        let init = directory.path().join("init");
-        let media = directory.path().join("media");
-        std::fs::write(&init, b"abcd").unwrap();
-        std::fs::write(&media, b"efghi").unwrap();
-        let token = Arc::new(AtomicBool::new(false));
-        let mut input = JoinedReader::open(&init, &media, token.clone()).unwrap();
-        let mut bytes = [0; 6];
-        input.read_exact(&mut bytes).unwrap();
-        assert_eq!(&bytes, b"abcdef");
-        assert_eq!(input.seek(SeekFrom::End(-6)).unwrap(), 3);
-        input.read_exact(&mut bytes).unwrap();
-        assert_eq!(&bytes, b"defghi");
-        assert_eq!(input.read(&mut bytes).unwrap(), 0);
-        assert!(input.seek(SeekFrom::Current(-10)).is_err());
-        input.seek(SeekFrom::Start(0)).unwrap();
-        token.store(true, Ordering::Release);
-        assert!(input.read(&mut bytes).is_err());
-        assert!(input.seek(SeekFrom::End(0)).is_err());
-    }
-
-    // The CLI is an optional oracle, never a prerequisite for native fixtures.
     #[tokio::test]
     async fn native_fields_match_ffprobe_when_available() {
         use crate::ffprobe_command;
@@ -1398,11 +790,10 @@ mod tests {
         std::fs::write(&joined, contents).unwrap();
         for path in [
             fixture("test.mp4"),
-            fixture("init.m4s"),
-            fixture("../audio/test.wav"),
-            joined.clone(),
-            segment_fixture("probe-h264.ts"),
-            segment_fixture("probe-h264-no-parameters.ts"),
+            fixture("../audio/silence.wav"),
+            joined,
+            ts_fixture("probe-h264.ts"),
+            ts_fixture("probe-h264-no-parameters.ts"),
         ] {
             let output = ffprobe_command()
                 .args([
@@ -1513,11 +904,5 @@ mod tests {
                 close(probed.start_time, number(&stream["start_time"]));
             }
         }
-        assert_eq!(
-            extract_video_metadata_with_init(&fixture("init.m4s"), &fixture("segment.m4s"))
-                .await
-                .unwrap(),
-            extract_video_metadata(&joined).await.unwrap()
-        );
     }
 }

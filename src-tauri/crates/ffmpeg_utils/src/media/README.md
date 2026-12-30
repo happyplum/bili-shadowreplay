@@ -1,13 +1,13 @@
-Structured media plans select input streams, copy or encode them, and configure
-output containers. They contain no process arguments. File jobs and shared
-complex graphs support explicit stream routes, generated color/silence, bounded
-raw video and multiple outputs. Each filter input binds one selected stream;
-direct AllAudio routes expand in input order without another probe.
+Structured media plans select video and audio streams, copy or encode them,
+and configure output containers. They contain no process arguments. Shared
+graphs support file inputs, generated color frames for encoder probes and
+multiple outputs. Each filter input binds one selected stream. Direct AllAudio
+routes expand in input order without another probe.
 
 Input-side seeking and output-side trimming have separate policies. Copied
-streams retain keyframe preroll; encoded streams pass through trim filters and
-the native decoder/output clocks. Audio uses the same packet/sample clock and
-frame queue as the fixed audio profiles. Video handles automatic rotation,
+streams retain keyframe preroll. Encoded streams pass through trim filters and
+the native decoder/output clocks. File and graph encoders share the audio
+packet and sample clocks. Video handles automatic rotation,
 pixel-format negotiation, format changes, frame synchronization, encoder delay
 and complete draining. Muxing retains stream metadata, chapters, dispositions,
 codec tags and side data. Missing copied DTS uses the demux-side estimate from
@@ -20,11 +20,7 @@ feed the same encoder stage directly after their respective filter sinks.
 The shared scheduler decodes an input only when a buffer source requests it.
 Other streams keep their packets compressed while they wait. Compressed queues
 are limited to 64 MiB or 16384 packets, and decoded queues to 64 MiB or 1024
-frames. An empty decoded queue can hold one normalized BGRA overlay frame
-whose backing buffer exceeds 64 MiB due to padding. The canvas dimensions
-must still satisfy the raw video limits, and no other frame can queue behind
-it until it is consumed. These limits do not cap memory allocated by codecs
-or filters.
+frames. These limits do not cap memory allocated by codecs or filters.
 
 The scheduler handles input, graph, and encoder EOF separately. It closes all
 outputs before publication and checks for predictable errors before renaming
@@ -40,24 +36,16 @@ Forwarding changed dimensions is unsafe even when scale is present: pad,
 transpose and other filters retain their startup dimensions. Output frames must
 also match the encoder's fixed format. Failures do not publish partial output.
 
-For danmaku and subtitle burns, `with_overlay_canvas` rotates, scales, pads
-and converts each decoded frame directly to the selected canvas. Only this
-stateless stage restarts on format changes. Its output already matches the
-graph template, so the general normalizer passes it through without a second
-conversion. The shared FPS and overlay filters keep their timeline and frames.
-
-Project segments, danmaku overlays and filtered joins opt into
+Project segments and filtered joins opt into
 `MediaPlan::normalize_graph_inputs`. Only when a decoded file stream changes
 format, a separate per-stream filter converts it to the first frame's format
 before the shared graph's safety check. Video is fitted and padded without
 resetting timestamps. Audio resamplers drain on each change and at EOF.
-Rotation changes reaching the shared graph still fail, and raw sources are
-never converted.
+Rotation changes reaching the shared graph still fail.
 
-Whole-recording exports use independent video encodes and lossless PCM audio
-in temporary MOV files, then copy video and encode a single AAC stream at the
-join. This avoids inserting per-segment AAC pre-roll. Independent encodes
-retain their own format-change handling without resetting a composition.
+Frame processors run on the media worker. A processor receives normalized
+NV12 frames and supplies the encoder's output frame pool. The worker drains
+delayed frames at EOF before closing the encoder.
 
 The encoder stage validates AVOptions against the linked codec and rejects
 unused options. To check hardware readiness, it opens the configured encoder,

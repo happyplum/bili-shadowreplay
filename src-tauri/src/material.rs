@@ -190,15 +190,15 @@ mod tests {
         }
         writer.finalize().unwrap();
 
-        let range = ffmpeg_utils::decode_local_audio_timeline(
+        let range = ffmpeg_utils::decode_audio_timeline(
             &source,
             AudioDecodeOptions {
                 sample_rate: PEAKS_SAMPLE_RATE,
             },
-            ffmpeg_utils::AudioRange {
+            Some(ffmpeg_utils::AudioRange {
                 start: 0.02,
                 duration: 0.02,
-            },
+            }),
             PeakSink::default(),
         )
         .await

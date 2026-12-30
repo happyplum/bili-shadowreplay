@@ -4,16 +4,6 @@ fn concat_plan(list: &Path, output: &Path) -> MediaPlan {
     let mut request = plan(list, output, StreamMode::Copy, StreamMode::Copy);
     request.inputs[0].format = Some("concat".into());
     request.inputs[0].options.insert("safe".into(), "0".into());
-    request.routes.push(StreamRoute {
-        source: StreamSource::Input {
-            input: 0,
-            selector: StreamSelector::AutoSubtitle,
-        },
-        output: 0,
-
-        required: false,
-        mode: StreamMode::Copy,
-    });
     request
 }
 

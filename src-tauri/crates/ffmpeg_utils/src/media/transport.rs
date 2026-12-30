@@ -13,13 +13,10 @@ pub(super) struct TransportTimeline {
     clock: InputClock,
 }
 
-enum Track {
-    Media {
-        history: History,
-        clock: Option<Clock>,
-        base: Rational,
-    },
-    Subtitle(Rational),
+struct Track {
+    history: History,
+    clock: Option<Clock>,
+    base: Rational,
 }
 
 impl Track {
@@ -33,14 +30,13 @@ impl Track {
             return None;
         }
         match medium {
-            media::Type::Subtitle if !copy_timestamps => return Some(Self::Subtitle(base)),
             media::Type::Video if !copy_timestamps => {}
             media::Type::Audio => {}
             _ => return None,
         }
         let window =
             unsafe { ffi::av_rescale_q(WINDOW_SECONDS, Rational(1, 1).into(), base.into()) };
-        Some(Self::Media {
+        Some(Self {
             history: History::new(index, window),
             clock: (!copy_timestamps).then(Clock::default),
             base,
@@ -50,8 +46,7 @@ impl Track {
 
 impl TransportTimeline {
     pub(super) fn new(input: &format::context::Input, copy_timestamps: bool) -> Self {
-        // Do not change the semantics of ordinary file copying. TS/HLS can
-        // retransmit previously delivered media when a live URL is renewed.
+        // Limit replay and timestamp correction to discontinuous formats such as MPEG-TS.
         let discontinuous =
             unsafe { (*input.format().as_ptr()).flags & ffi::AVFMT_TS_DISCONT != 0 };
         Self {
@@ -78,20 +73,11 @@ impl TransportTimeline {
         let Some(Some(track)) = self.streams.get_mut(packet.stream()) else {
             return Ok(true);
         };
-        match track {
-            Track::Subtitle(base) => self.clock.shift_subtitle(packet, *base)?,
-            Track::Media {
-                history,
-                clock,
-                base,
-            } => {
-                if history.is_replay(packet) {
-                    return Ok(false);
-                }
-                if let Some(clock) = clock {
-                    clock.correct(packet, *base, &mut self.clock)?;
-                }
-            }
+        if track.history.is_replay(packet) {
+            return Ok(false);
+        }
+        if let Some(clock) = &mut track.clock {
+            clock.correct(packet, track.base, &mut self.clock)?;
         }
         Ok(true)
     }
@@ -194,39 +180,6 @@ mod tests {
         packet.set_dts(Some(time));
         packet.set_duration(1024);
         packet
-    }
-
-    #[test]
-    fn sparse_subtitles_follow_av_resets_without_advancing_the_input_clock() {
-        assert!(Track::new(1, media::Type::Subtitle, Rational(1, 1000), true).is_none());
-        let mut timeline = TransportTimeline {
-            streams: vec![
-                Track::new(0, media::Type::Video, Rational(1, 90_000), false),
-                Track::new(1, media::Type::Subtitle, Rational(1, 1000), false),
-            ],
-            clock: InputClock::default(),
-        };
-        let mut send = |stream, pts, dts, duration| {
-            let mut item = packet(pts, b"cue");
-            item.set_stream(stream);
-            item.set_dts(dts);
-            item.set_duration(duration);
-            assert!(timeline.accept(&mut item).unwrap());
-            assert_eq!(item.duration(), duration);
-            (item.pts().unwrap(), item.dts())
-        };
-        send(0, 0, Some(0), 90_000);
-        assert_eq!(send(1, 200, None, 500), (200, None));
-        // The source jumps from the expected 1 s to 21 s.
-        assert_eq!(
-            send(0, 1_890_000, Some(1_890_000), 90_000),
-            (90_000, Some(90_000))
-        );
-        assert_eq!(send(1, 21_500, Some(21_400), 500), (1500, Some(1400)));
-        assert_eq!(send(1, 51_500, Some(51_500), 500), (31_500, Some(31_500)));
-        // Sparse cues must not stretch the next reset or create one themselves.
-        assert_eq!(send(0, 9000, Some(9000), 90_000), (180_000, Some(180_000)));
-        assert_eq!(send(1, 350, None, 500), (2250, None));
     }
 
     #[test]

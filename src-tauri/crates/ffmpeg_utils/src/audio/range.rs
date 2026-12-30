@@ -1,6 +1,4 @@
-//! Native counterpart of the application's `-ss ... -i ... -t ...` WAV jobs.
-//! FFmpeg's CLI combines two limits: an atrim duration relative to the first
-//! accepted frame, and an encoder cutoff based on each output frame's PTS.
+//! Waveform decoding on the container playback clock.
 
 use std::{
     ffi::CString,
@@ -15,7 +13,7 @@ use super::{
     again, audio_stream, check_cancelled, decode_frames, graph, native_error, open_audio_decoder,
     AudioDecodeOptions, AudioDecodeResult, AudioFormat, AudioSink,
 };
-use crate::metadata::{open_input, open_local_input, run_media};
+use crate::metadata::{open_input, run_media};
 
 #[derive(Debug, Clone, Copy)]
 pub struct AudioRange {
@@ -23,97 +21,13 @@ pub struct AudioRange {
     pub duration: f64,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Output {
-    MonoRange,
-    MonoTimeline,
-    StereoTimeline,
-}
-
-/// Decode an input-relative time range with the former FFmpeg CLI's accurate
-/// seek and PCM output timing, including priming and whole output-frame tails.
-pub async fn decode_audio_range<S: AudioSink>(
-    path: &Path,
-    options: AudioDecodeOptions,
-    range: AudioRange,
-    sink: S,
-) -> Result<AudioDecodeResult<S>, String> {
-    if !(1..=384_000).contains(&options.sample_rate) {
-        return Err("音频采样率必须在 1 到 384000 之间".into());
-    }
-    let start = parse_seconds(range.start)?;
-    let duration = parse_seconds(range.duration)?;
-    let path = path.to_path_buf();
-    run_media(move |cancelled| {
-        decode_range_sync(
-            open_input(&path, cancelled.clone())?,
-            options.sample_rate,
-            start,
-            duration,
-            Output::MonoRange,
-            sink,
-            cancelled,
-        )
-    })
-    .await
-}
-
 /// Mono PCM on the media playback clock, including leading silence and gaps.
-/// Subtitles and waveforms must not concatenate samples across copied joins.
 /// A range uses the same container-relative playback clock as a full decode.
 pub async fn decode_audio_timeline<S: AudioSink>(
     path: &Path,
     options: AudioDecodeOptions,
     range: Option<AudioRange>,
     sink: S,
-) -> Result<AudioDecodeResult<S>, String> {
-    decode_timeline(path, options, range, sink, Output::MonoTimeline, open_input).await
-}
-
-/// Like `decode_audio_timeline`, but a bounded range of a library file only.
-pub async fn decode_local_audio_timeline<S: AudioSink>(
-    path: &Path,
-    options: AudioDecodeOptions,
-    range: AudioRange,
-    sink: S,
-) -> Result<AudioDecodeResult<S>, String> {
-    decode_timeline(
-        path,
-        options,
-        Some(range),
-        sink,
-        Output::MonoTimeline,
-        open_local_input,
-    )
-    .await
-}
-
-/// Local playback-clock PCM as interleaved signed 16-bit L,R pairs. Keep the
-/// two channels separate: downmixing binaural audio can erase quiet speech.
-pub async fn decode_local_stereo_timeline<S: AudioSink>(
-    path: &Path,
-    options: AudioDecodeOptions,
-    range: AudioRange,
-    sink: S,
-) -> Result<AudioDecodeResult<S>, String> {
-    decode_timeline(
-        path,
-        options,
-        Some(range),
-        sink,
-        Output::StereoTimeline,
-        open_local_input,
-    )
-    .await
-}
-
-async fn decode_timeline<S: AudioSink>(
-    path: &Path,
-    options: AudioDecodeOptions,
-    range: Option<AudioRange>,
-    sink: S,
-    output: Output,
-    open: fn(&Path, Arc<AtomicBool>) -> Result<ffmpeg::format::context::Input, String>,
 ) -> Result<AudioDecodeResult<S>, String> {
     if !(1..=384_000).contains(&options.sample_rate) {
         return Err("音频采样率必须在 1 到 384000 之间".into());
@@ -125,11 +39,10 @@ async fn decode_timeline<S: AudioSink>(
     let path = path.to_path_buf();
     run_media(move |cancelled| {
         decode_range_sync(
-            open(&path, cancelled.clone())?,
+            open_input(&path, cancelled.clone())?,
             options.sample_rate,
             start,
             duration,
-            output,
             sink,
             cancelled,
         )
@@ -161,7 +74,6 @@ fn decode_range_sync<S: AudioSink>(
     rate: u32,
     start: i64,
     duration: i64,
-    output: Output,
     mut sink: S,
     cancelled: Arc<AtomicBool>,
 ) -> Result<AudioDecodeResult<S>, String> {
@@ -208,7 +120,7 @@ fn decode_range_sync<S: AudioSink>(
     // As in the CLI, an unsuccessful seek is not by itself fatal. Subsequent
     // accurate trimming can still produce an empty result or read an input
     // whose demuxer cannot seek. Native I/O errors remain errors below.
-    if output == Output::MonoRange || start > 0 {
+    if start > 0 {
         let _seek_result = input.seek(seek, ..seek);
     }
     check_cancelled(&cancelled)?;
@@ -221,7 +133,7 @@ fn decode_range_sync<S: AudioSink>(
             packet_time_base,
         )
     };
-    let mut output = RangeOutput::new(rate, duration, output, sink, cancelled.clone());
+    let mut output = RangeOutput::new(rate, duration, sink, cancelled.clone());
     decode_frames(
         &mut input,
         index,
@@ -355,7 +267,6 @@ struct RangeOutput<S> {
     sink: S,
     rate: u32,
     duration: i64,
-    output: Output,
     samples: u64,
     graph: Option<filter::Graph>,
     format: Option<AudioFormat>,
@@ -365,12 +276,11 @@ struct RangeOutput<S> {
 }
 
 impl<S: AudioSink> RangeOutput<S> {
-    fn new(rate: u32, duration: i64, output: Output, sink: S, cancelled: Arc<AtomicBool>) -> Self {
+    fn new(rate: u32, duration: i64, sink: S, cancelled: Arc<AtomicBool>) -> Self {
         Self {
             sink,
             rate,
             duration,
-            output,
             samples: 0,
             graph: None,
             format: None,
@@ -409,7 +319,6 @@ impl<S: AudioSink> RangeOutput<S> {
                 &format,
                 self.rate,
                 self.duration,
-                self.output,
                 self.samples,
             )?);
             self.format = Some(format);
@@ -499,7 +408,6 @@ fn make_graph(
     format: &AudioFormat,
     rate: u32,
     duration: i64,
-    output_mode: Output,
     samples: u64,
 ) -> Result<filter::Graph, String> {
     let graph = graph::with_buffers(
@@ -511,19 +419,11 @@ fn make_graph(
     // ffmpeg_filter.c inserts input accurate-seek trim before format
     // negotiation, and output duration trim after format negotiation. Duration
     // is parsed as integer microseconds to retain CLI sub-sample rounding.
-    let mut spec = String::from("atrim=start_pts=0,");
-    if output_mode != Output::MonoRange {
-        let start = i64::try_from(samples).map_err(|_| "音频时间戳溢出")?;
-        spec.push_str(&super::timeline_resample(Some(rate), Some(start)));
-        spec.push(',');
-    }
-    let channels = match output_mode {
-        Output::StereoTimeline => "stereo",
-        _ => "mono",
-    };
-    spec.push_str(&format!(
-        "aformat=sample_fmts=s16:sample_rates={rate}:channel_layouts={channels}"
-    ));
+    let start = i64::try_from(samples).map_err(|_| "音频时间戳溢出")?;
+    let timeline = super::timeline_resample(Some(rate), Some(start));
+    let mut spec = format!(
+        "atrim=start_pts=0,{timeline},aformat=sample_fmts=s16:sample_rates={rate}:channel_layouts=mono"
+    );
     if duration != i64::MAX {
         spec.push_str(&format!(",atrim=durationi={duration}us"));
     }

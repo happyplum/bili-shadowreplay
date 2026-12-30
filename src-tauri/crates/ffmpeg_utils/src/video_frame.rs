@@ -14,7 +14,7 @@ use std::{
 
 use ffmpeg_next::{self as ffmpeg, codec, ffi, filter, format, frame, Packet};
 
-use crate::metadata::{open_bytes, open_input, open_local_input, run_media};
+use crate::metadata::{open_input, open_local_input, run_media};
 
 /// Extract the first frame at or after an input-relative timestamp. `None`
 /// retains MJPEG's default rate control; `Some(2)` is the former `-q:v 2`.
@@ -131,22 +131,6 @@ impl JpegMode {
             Self::Preview { .. } => None,
         }
     }
-}
-
-/// Extract a JPEG from owned recording bytes, without opening local files.
-/// Supports TS, MP4/MOV, FLV and Matroska/WebM, not playlists or external references.
-pub async fn extract_jpeg_from_bytes(
-    data: Vec<u8>,
-    timestamp: f64,
-    quality: Option<u32>,
-) -> Result<Vec<u8>, String> {
-    let timestamp = parse_timestamp(timestamp)?;
-    validate_quality(quality)?;
-    run_media(move |cancelled| {
-        let input = open_bytes(data, cancelled.clone())?;
-        extract_input(input, timestamp, quality, None, cancelled)
-    })
-    .await
 }
 
 /// Save a JPEG only after extraction and all writes have succeeded. The worker
@@ -290,16 +274,6 @@ fn extract_sync(
     cancelled: Arc<AtomicBool>,
 ) -> Result<Vec<u8>, String> {
     let input = open_input(path, cancelled.clone())?;
-    extract_input(input, start, quality, max_width, cancelled)
-}
-
-fn extract_input(
-    input: format::context::Input,
-    start: i64,
-    quality: Option<u32>,
-    max_width: Option<u32>,
-    cancelled: Arc<AtomicBool>,
-) -> Result<Vec<u8>, String> {
     let mut images = extract_targets(
         input,
         &[start],

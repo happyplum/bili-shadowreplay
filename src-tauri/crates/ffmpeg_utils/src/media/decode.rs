@@ -119,7 +119,6 @@ pub(super) struct GraphDecoder {
     pub(super) rotation: Option<[i32; 9]>,
     pub(super) template: Option<DecodedFrame>,
     sar: VideoSar,
-    overlay: Option<video::OverlayScaler>,
     pending: VecDeque<DecodedFrame>,
     pending_bytes: usize,
     packets: VecDeque<Packet>,
@@ -156,7 +155,6 @@ impl GraphDecoder {
         }
         let mut rate = Rational(0, 1);
         let mut rotation = None;
-        let mut overlay = None;
         let decoder = match stream.parameters().medium() {
             media::Type::Audio => Decoder::Audio(
                 decoder
@@ -177,10 +175,6 @@ impl GraphDecoder {
                     .side_data()
                     .find(|s| s.kind() == ffmpeg::packet::side_data::Type::DisplayMatrix)
                     .and_then(|s| crate::video_frame::display_matrix(s.data()));
-                if let Some(filter) = &source.overlay_filter {
-                    // Rotate before fitting the canvas, not again in the shared graph.
-                    overlay = Some(video::OverlayScaler::new(filter.clone(), rotation.take()));
-                }
                 let decoder = decoder
                     .video()
                     .map_err(|e| util::error("视频图解码器错误", e))?;
@@ -203,7 +197,6 @@ impl GraphDecoder {
             rotation,
             template: None,
             sar: VideoSar::default(),
-            overlay,
             pending: VecDeque::new(),
             pending_bytes: 0,
             packets: VecDeque::new(),
@@ -351,9 +344,6 @@ impl GraphDecoder {
                     clock.set_decoder_rate(d.frame_rate().unwrap_or(Rational(0, 1)));
                     clock.normalize(f)?;
                     self.sar.normalize(f);
-                    if let Some(overlay) = &mut self.overlay {
-                        perf::measure("cpu_filter", || overlay.apply(f, self.base, self.rate))?;
-                    }
                 }
                 _ => unreachable!(),
             }
@@ -365,14 +355,7 @@ impl GraphDecoder {
                 .pending_bytes
                 .checked_add(size)
                 .ok_or("图输入帧队列溢出")?;
-            // A maximum-size BGRA canvas already uses 64 MiB before FFmpeg
-            // padding. Admit one such frame, never a backlog over budget.
-            let single_canvas = self.pending.is_empty()
-                && self.overlay.is_some()
-                && matches!(&output, DecodedFrame::Video(f)
-                    if f.format() == format::Pixel::BGRA
-                        && super::raw_video::valid_canvas(f.width(), f.height()));
-            if (bytes > 64 * 1024 * 1024 && !single_canvas) || self.pending.len() >= 1024 {
+            if bytes > 64 * 1024 * 1024 || self.pending.len() >= 1024 {
                 return Err("复杂图同一输入的流读取速度不匹配，帧队列超出上限".into());
             }
             self.pending_bytes = bytes;

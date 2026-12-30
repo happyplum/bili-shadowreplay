@@ -7,12 +7,9 @@ mod audio;
 mod audio_encoder;
 mod decode;
 mod execute;
-mod gain_envelope;
 mod graph;
 mod input;
 mod packet_clock;
-mod raw_video;
-mod subtitle;
 mod transport;
 mod util;
 mod validation;
@@ -64,8 +61,6 @@ pub struct MediaInput {
     pub seek: Option<InputSeek>,
     pub duration: Option<f64>,
     pub copy_timestamps: bool,
-    // Only stateless, one-frame-in/one-frame-out filters may run here.
-    overlay_filter: Option<String>,
     // Dropped with the worker's plan, after its input context has closed.
     _lease: Option<Arc<tempfile::TempPath>>,
 }
@@ -81,7 +76,6 @@ impl MediaInput {
             seek: None,
             duration: None,
             copy_timestamps: false,
-            overlay_filter: None,
             _lease: None,
         }
     }
@@ -91,22 +85,7 @@ impl MediaInput {
         input.source = MediaSource::GeneratedVideo(source);
         input
     }
-    pub fn generated_audio(source: SilenceSource) -> Self {
-        let mut input = Self::file(PathBuf::new());
-        input.source = MediaSource::GeneratedAudio(source);
-        input
-    }
-    /// Linear stereo gains in [0, 1], from sample zero to the exclusive end.
-    pub fn gain_envelope(rate: u32, points: Vec<(u64, f32)>) -> Result<Self, String> {
-        let mut input = Self::file(PathBuf::new());
-        input.source = MediaSource::GainEnvelope(gain_envelope::GainEnvelope::new(rate, points)?);
-        Ok(input)
-    }
-    pub fn raw_video(spec: RawVideoSpec) -> Self {
-        let mut input = Self::file(PathBuf::new());
-        input.source = MediaSource::RawVideo(spec);
-        input
-    }
+
     pub(super) fn file_path(&self) -> Result<&std::path::Path, String> {
         match &self.source {
             MediaSource::File(path) => Ok(path),
@@ -123,14 +102,11 @@ impl MediaInput {
     }
 }
 
-/// File paths and generated/live sources are explicit; no pseudo pipe names.
+/// File streams and color inputs for encoder probes.
 #[derive(Debug, Clone)]
 pub enum MediaSource {
     File(PathBuf),
     GeneratedVideo(ColorSource),
-    GeneratedAudio(SilenceSource),
-    GainEnvelope(gain_envelope::GainEnvelope),
-    RawVideo(RawVideoSpec),
 }
 #[derive(Debug, Clone)]
 pub struct ColorSource {
@@ -139,11 +115,6 @@ pub struct ColorSource {
     pub height: u32,
     pub frame_rate_num: u32,
     pub frame_rate_den: u32,
-}
-#[derive(Debug, Clone)]
-pub struct SilenceSource {
-    pub sample_rate: u32,
-    pub channel_layout: String,
 }
 #[derive(Debug, Clone)]
 pub enum StreamSource {
@@ -200,16 +171,11 @@ impl fmt::Debug for MediaResourceLease {
 pub struct MediaBindings {
     /// Optional diagnostic collector for the complex graph worker.
     pub profiler: Option<crate::profiling::MediaProfiler>,
-    pub raw_video: Vec<(usize, RawVideoInput)>,
     /// Original plan route index. Factories cross into the media worker; their
     /// thread-affine processors and GPU handles are created and dropped there.
     pub video_processors: Vec<(usize, Box<dyn VideoFrameProcessorFactory>)>,
 }
 pub use ffmpeg_next::{frame::Video as VideoFrame, Rational as VideoRational};
-pub use raw_video::{
-    raw_video_channel, RawVideoAlpha, RawVideoCancelHandle, RawVideoFrame, RawVideoInput,
-    RawVideoSender, RawVideoSpec, RawVideoStats,
-};
 pub use video_processor::{VideoFrameInfo, VideoFrameProcessor, VideoFrameProcessorFactory};
 
 /// Parse a decimal frame rate using the same FFmpeg parser as input `-r`.
@@ -282,7 +248,6 @@ pub enum StreamSelector {
     AutoAudio,
     /// Map every audio stream, as an explicit `-map i:a?` does.
     AllAudio,
-    AutoSubtitle,
     FirstVideo,
     FirstAudio,
     Index(usize),
@@ -293,14 +258,6 @@ pub enum StreamMode {
     Copy,
     Video(VideoEncodeOptions),
     Audio(AudioEncodeOptions),
-    Subtitle(SubtitleEncodeOptions),
-}
-
-/// `None` uses the output container's default subtitle encoder, as automatic
-/// stream selection does. Explicit names select the first subtitle stream.
-#[derive(Debug, Clone, Default)]
-pub struct SubtitleEncodeOptions {
-    pub encoder: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -444,7 +401,7 @@ pub async fn probe_video_encoder(options: VideoEncodeOptions) -> Result<(), Medi
     execute::probe(options).await.map_err(MediaError::from)
 }
 
-/// Bind exclusive live sources to a cloneable declarative media plan.
+/// Bind worker-local video processors and profiling to the media plan.
 pub async fn execute_with_sources(
     plan: MediaPlan,
     sources: MediaBindings,
@@ -453,7 +410,6 @@ pub async fn execute_with_sources(
     if plan.filter_graph.is_some()
         || plan.inputs.len() != 1
         || plan.outputs.len() != 1
-        || !sources.raw_video.is_empty()
         || !sources.video_processors.is_empty()
         || plan.routes.iter().any(|route| {
             matches!(&route.mode,

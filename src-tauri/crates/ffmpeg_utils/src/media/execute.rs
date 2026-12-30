@@ -1,6 +1,5 @@
 use super::{
     audio::AudioStage,
-    subtitle::SubtitleStage,
     util::{self, Limits},
     video::VideoStage,
     *,
@@ -151,7 +150,6 @@ enum RouteMode {
     Copy(CopyRoute),
     Video(Box<VideoStage>),
     Audio(Box<AudioStage>),
-    Subtitle(Box<SubtitleStage>),
 }
 struct Route {
     input: usize,
@@ -166,7 +164,6 @@ impl Route {
             RouteMode::Copy(_) => true,
             RouteMode::Video(s) => s.ready(),
             RouteMode::Audio(s) => s.ready(),
-            RouteMode::Subtitle(_) => true,
         }
     }
     fn done(&self) -> bool {
@@ -174,7 +171,6 @@ impl Route {
             RouteMode::Copy(s) => s.done,
             RouteMode::Video(s) => s.done(),
             RouteMode::Audio(s) => s.done(),
-            RouteMode::Subtitle(s) => s.done(),
         }
     }
     fn parameters(&self) -> Option<codec::Parameters> {
@@ -182,7 +178,6 @@ impl Route {
             RouteMode::Copy(s) => Some(s.parameters.clone()),
             RouteMode::Video(s) => s.parameters(),
             RouteMode::Audio(s) => s.parameters(),
-            RouteMode::Subtitle(s) => Some(s.parameters()),
         }
     }
     fn encoder_base(&self) -> Rational {
@@ -190,7 +185,6 @@ impl Route {
             RouteMode::Copy(_) => self.base,
             RouteMode::Video(s) => s.encoder_base(),
             RouteMode::Audio(s) => s.encoder_base(),
-            RouteMode::Subtitle(s) => s.time_base(),
         }
     }
 }
@@ -225,20 +219,8 @@ impl RouteBuild<'_> {
         route: &StreamRoute,
         routes: &[Route],
     ) -> Result<Option<Route>, String> {
-        let default_subtitle_codec = unsafe { (*output.format().as_ptr()).subtitle_codec };
-        let subtitle_encoder = match &route.mode {
-            StreamMode::Subtitle(options) => match &options.encoder {
-                Some(name) => ffmpeg::encoder::find_by_name(name),
-                None => ffmpeg::encoder::find(default_subtitle_codec.into()),
-            },
-            _ => None,
-        };
-        let force_subtitle =
-            matches!(&route.mode, StreamMode::Subtitle(options) if options.encoder.is_some());
-        let subtitle_codec =
-            subtitle_encoder.map_or(default_subtitle_codec.into(), |codec| codec.id());
         let selector = route_selector(route)?;
-        let Some(index) = selected(self.input, selector, subtitle_codec, force_subtitle) else {
+        let Some(index) = selected(self.input, selector) else {
             if route.required {
                 return Err(format!("输入0没有匹配流 {:?}", selector));
             } else {
@@ -307,21 +289,6 @@ impl RouteBuild<'_> {
                     self.input.nb_streams() == 1 || self.source.copy_timestamps,
                     self.name == "avi",
                     unsafe { (*self.input.format().as_ptr()).flags & ffi::AVFMT_NOTIMESTAMPS != 0 },
-                    self.cancelled.clone(),
-                )?))
-            }
-            StreamMode::Subtitle(_) => {
-                if parameters.medium() != media::Type::Subtitle {
-                    return Err("字幕路由选择了非字幕流".into());
-                }
-                let encoder = subtitle_encoder.ok_or("输出封装器没有可用的默认字幕编码器")?;
-                metadata.set("encoder", &encoder_tag(encoder.name()));
-                RouteMode::Subtitle(Box::new(SubtitleStage::new(
-                    parameters,
-                    base,
-                    encoder,
-                    self.limits,
-                    self.global_header,
                     self.cancelled.clone(),
                 )?))
             }
@@ -596,12 +563,7 @@ pub(super) fn format_name(output: &MediaOutput) -> Result<String, String> {
         .map(str::to_owned)
         .map_err(|e| e.to_string())
 }
-pub(super) fn selected(
-    input: &format::context::Input,
-    selector: StreamSelector,
-    subtitle_codec: codec::Id,
-    force_subtitle: bool,
-) -> Option<usize> {
+pub(super) fn selected(input: &format::context::Input, selector: StreamSelector) -> Option<usize> {
     match selector {
         StreamSelector::AutoVideo => video_stream(input),
         StreamSelector::AutoAudio => audio_stream(input),
@@ -614,45 +576,15 @@ pub(super) fn selected(
             .streams()
             .find(|s| s.parameters().medium() == media::Type::Audio)
             .map(|s| s.index()),
-        StreamSelector::AutoSubtitle => {
-            // A global `-c copy` does not force subtitle selection. fftools
-            // requires a default subtitle encoder for this muxer, then picks
-            // the first stream with compatible text/bitmap properties.
-            if force_subtitle {
-                return input
-                    .streams()
-                    .find(|s| s.parameters().medium() == media::Type::Subtitle)
-                    .map(|s| s.index());
-            }
-            let encoder = ffmpeg::encoder::find(subtitle_codec)?;
-            let output = unsafe { ffi::avcodec_descriptor_get(encoder.id().into()) };
-            input.streams().find_map(|stream| {
-                let parameters = stream.parameters();
-                if parameters.medium() != media::Type::Subtitle {
-                    return None;
-                }
-                unsafe {
-                    let source = ffi::avcodec_descriptor_get(parameters.id().into());
-                    let mask = ffi::AV_CODEC_PROP_TEXT_SUB | ffi::AV_CODEC_PROP_BITMAP_SUB;
-                    let input_props = if source.is_null() {
-                        0
-                    } else {
-                        (*source).props & mask
-                    };
-                    let output_props = if output.is_null() {
-                        0
-                    } else {
-                        (*output).props & mask
-                    };
-                    (input_props & output_props != 0
-                        || (!source.is_null()
-                            && !output.is_null()
-                            && ((*source).props == 0 || (*output).props == 0)))
-                        .then_some(stream.index())
-                }
+        StreamSelector::Index(index) => input
+            .stream(index)
+            .filter(|s| {
+                matches!(
+                    s.parameters().medium(),
+                    media::Type::Audio | media::Type::Video
+                )
             })
-        }
-        StreamSelector::Index(index) => input.stream(index).map(|s| s.index()),
+            .map(|s| s.index()),
     }
 }
 
@@ -870,10 +802,6 @@ impl Processor<'_> {
                 stage.packet(&packet, &mut emit)?;
                 Ok(Vec::new())
             }
-            RouteMode::Subtitle(stage) => {
-                stage.packet(&packet, &mut emit)?;
-                Ok(Vec::new())
-            }
             RouteMode::Copy(state) => state.packet(
                 self.input,
                 packet,
@@ -896,7 +824,6 @@ impl Processor<'_> {
                 RouteMode::Copy(state) => state.done = true,
                 RouteMode::Video(stage) => stage.finish(&mut emit)?,
                 RouteMode::Audio(stage) => stage.finish(&mut emit)?,
-                RouteMode::Subtitle(stage) => stage.finish(&mut emit)?,
             }
             self.mux.submit(
                 index,
@@ -1008,7 +935,7 @@ fn encoded_totals(routes: &[Route]) -> (u64, u64) {
         match &route.mode {
             RouteMode::Video(stage) => video_frames += stage.frames(),
             RouteMode::Audio(stage) => audio_samples += stage.samples(),
-            RouteMode::Copy(_) | RouteMode::Subtitle(_) => (),
+            RouteMode::Copy(_) => (),
         }
     }
     (video_frames, audio_samples)

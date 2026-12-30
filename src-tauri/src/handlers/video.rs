@@ -369,7 +369,7 @@ mod copy_tests {
         let dir = tempfile::tempdir().unwrap();
         let state = crate::state::test_state(dir.path()).await;
         let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("crates/ffmpeg_utils/src/hls/fixtures/live.flv");
+            .join("crates/ffmpeg_utils/tests/fixtures/sample.flv");
         let original = dir.path().join("OBS.flv");
         std::fs::copy(&fixture, &original).unwrap();
         let video = import_external_video(

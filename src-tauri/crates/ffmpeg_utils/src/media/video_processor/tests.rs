@@ -45,35 +45,22 @@ fn plan(path: &Path, start: f64, duration: f64) -> MediaPlan {
         frame_rate_den: 1,
     });
     video.duration = Some(0.24);
-    let mut audio = MediaInput::generated_audio(SilenceSource {
-        sample_rate: 48_000,
-        channel_layout: "mono".into(),
-    });
-    audio.duration = Some(0.24);
     let mut output = MediaOutput::file(path);
     output.format = Some("matroska".into());
     output.options.insert("allow_raw_vfw".into(), "1".into());
     output.seek = Some(start);
     output.duration = Some(duration);
     MediaPlan {
-        inputs: vec![video, audio],
+        inputs: vec![video],
         outputs: vec![output],
         filter_graph: Some(FilterGraphPlan {
-            spec: "[video]null[base];[audio]anull[sound]".into(),
-            inputs: vec![
-                GraphInput {
-                    input: 0,
-                    selector: StreamSelector::AutoVideo,
-                    label: "video".into(),
-                    required: true,
-                },
-                GraphInput {
-                    input: 1,
-                    selector: StreamSelector::AutoAudio,
-                    label: "audio".into(),
-                    required: true,
-                },
-            ],
+            spec: "[video]null[base];anullsrc=r=48000:cl=mono:d=0.24[sound]".into(),
+            inputs: vec![GraphInput {
+                input: 0,
+                selector: StreamSelector::AutoVideo,
+                label: "video".into(),
+                required: true,
+            }],
             outputs: vec![
                 GraphOutput {
                     label: "base".into(),

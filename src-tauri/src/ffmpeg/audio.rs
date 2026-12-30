@@ -46,16 +46,6 @@ pub(crate) async fn extract_preview_audio(
     .await
 }
 
-/// Get the container duration in whole seconds, rounding up for audio chunks.
-#[cfg(test)]
-pub(crate) async fn get_audio_duration(file: &Path) -> Result<u64, String> {
-    probe_media(file)
-        .await?
-        .container_duration
-        .map(|seconds| seconds.ceil() as u64)
-        .ok_or_else(|| "Failed to read container duration".to_string())
-}
-
 #[cfg(test)]
 mod preview_audio_tests {
     use super::*;
@@ -65,7 +55,6 @@ mod preview_audio_tests {
         let aac = audio_timing(&AudioStreamMetadata {
             codec: "aac".to_string(),
             sample_rate: 48000,
-            channels: 2,
             start_time: Some(0.0),
         });
         assert_eq!(
@@ -80,7 +69,6 @@ mod preview_audio_tests {
         let mp3 = audio_timing(&AudioStreamMetadata {
             codec: "mp3".to_string(),
             sample_rate: 44100,
-            channels: 2,
             start_time: Some(0.025057),
         })
         .unwrap();
@@ -88,7 +76,6 @@ mod preview_audio_tests {
         let unknown = audio_timing(&AudioStreamMetadata {
             codec: "opus".to_string(),
             sample_rate: 48000,
-            channels: 2,
             start_time: None,
         })
         .unwrap();
@@ -97,7 +84,6 @@ mod preview_audio_tests {
             audio_timing(&AudioStreamMetadata {
                 codec: "aac".to_string(),
                 sample_rate: 0,
-                channels: 0,
                 start_time: None,
             }),
             None
@@ -105,9 +91,9 @@ mod preview_audio_tests {
     }
 
     #[tokio::test]
-    async fn native_audio_probe_keeps_sample_rate_duration_and_silent_video_behavior() {
+    async fn native_audio_probe_keeps_sample_rate_and_silent_video_behavior() {
         let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests");
-        let wav = fixtures.join("audio/test.wav");
+        let wav = fixtures.join("audio/silence.wav");
         assert_eq!(
             probe_audio_timing(&wav).await.unwrap(),
             Some(AudioTiming {
@@ -116,7 +102,6 @@ mod preview_audio_tests {
                 aac: false,
             })
         );
-        assert_eq!(get_audio_duration(&wav).await.unwrap(), 84);
         assert_eq!(
             probe_audio_timing(&fixtures.join("video/test.mp4"))
                 .await

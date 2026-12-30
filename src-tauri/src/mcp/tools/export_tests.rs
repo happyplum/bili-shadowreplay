@@ -7,11 +7,7 @@ async fn low_fps_project(root: &Path) -> (State, i64) {
     let output = root.join("output");
     fs::create_dir_all(&output).unwrap();
     let file = output.join("clip.mp4");
-    fs::write(
-        &file,
-        include_bytes!("../../../tests/video/subtitle-black.mp4"),
-    )
-    .unwrap();
+    fs::write(&file, include_bytes!("../../../tests/video/black-aac.mp4")).unwrap();
     state
         .db
         .add_video(
@@ -88,7 +84,7 @@ async fn local_material_references_allow_reading_by_id_without_disclosing_the_pa
     let source = root.path().join("OBS original.mp4");
     fs::write(
         &source,
-        include_bytes!("../../../tests/video/subtitle-black.mp4"),
+        include_bytes!("../../../tests/video/black-aac.mp4"),
     )
     .unwrap();
     fs::write(source.with_extension("jpg"), b"private photo").unwrap();

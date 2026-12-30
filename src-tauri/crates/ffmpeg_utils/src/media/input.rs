@@ -195,12 +195,7 @@ pub(super) fn progress_total(
             MediaSource::File(_) => inputs.get(index).and_then(|c| *c).and_then(|c| {
                 (c.duration() > 0).then(|| c.duration() as f64 / f64::from(ffi::AV_TIME_BASE))
             }),
-            MediaSource::RawVideo(spec) => Some(
-                spec.frame_count as f64 * f64::from(spec.frame_rate_den)
-                    / f64::from(spec.frame_rate_num),
-            ),
-            MediaSource::GainEnvelope(gain) => Some(gain.samples() as f64 / f64::from(gain.rate)),
-            MediaSource::GeneratedVideo(_) | MediaSource::GeneratedAudio(_) => source.duration,
+            MediaSource::GeneratedVideo(_) => source.duration,
         };
         if let Some(seek) = source.seek {
             duration = duration.map(|d| (d - seek.seconds).max(0.0));

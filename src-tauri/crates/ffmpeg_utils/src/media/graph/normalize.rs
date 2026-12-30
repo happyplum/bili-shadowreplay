@@ -1,5 +1,5 @@
 //! Only the converter for a changed file stream may restart. The shared
-//! graph must retain its trim counters, overlay frames and concat timeline.
+//! graph must retain its trim counters and concat timeline.
 use super::{util, DecodedFrame};
 use crate::audio::AudioFormat;
 use crate::media::audio_encoder::fixed_format_filter;

@@ -16,10 +16,7 @@ use ffmpeg_next::{self as ffmpeg, codec, ffi, format, frame, media, Packet};
 use crate::metadata::{open_input, run_media};
 
 mod range;
-pub use range::{
-    decode_audio_range, decode_audio_timeline, decode_local_audio_timeline,
-    decode_local_stereo_timeline, AudioRange,
-};
+pub use range::{decode_audio_timeline, AudioRange};
 mod graph;
 mod queue;
 pub(crate) use graph::describe_channel_layout;

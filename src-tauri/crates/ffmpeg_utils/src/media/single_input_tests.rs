@@ -704,7 +704,7 @@ async fn cancelled_native_media_plan_closes_input_and_cleans_worker_output_witho
 }
 
 #[tokio::test]
-async fn native_copy_trim_maps_subtitles_as_cli_and_rejects_explicit_incompatible_copies() {
+async fn copy_trim_keeps_only_video_and_audio_from_a_mixed_container() {
     if !has_cli() {
         return;
     }
@@ -714,7 +714,7 @@ async fn native_copy_trim_maps_subtitles_as_cli_and_rejects_explicit_incompatibl
     let subtitles = directory.path().join("source.srt");
     fs::write(
         &subtitles,
-        "1\n00:00:00,250 --> 00:00:00,750\nA copied subtitle\n",
+        "1\n00:00:00,250 --> 00:00:00,750\nIgnored cue\n",
     )
     .unwrap();
     let source = directory.path().join("subtitles.mkv");
@@ -730,12 +730,8 @@ async fn native_copy_trim_maps_subtitles_as_cli_and_rejects_explicit_incompatibl
             "0:a",
             "-map",
             "1:0",
-            "-c:v",
+            "-c",
             "copy",
-            "-c:a",
-            "copy",
-            "-c:s",
-            "srt",
         ]),
         &source,
     );
@@ -747,17 +743,7 @@ async fn native_copy_trim_maps_subtitles_as_cli_and_rejects_explicit_incompatibl
         accurate: true,
     });
     request.outputs[0].duration = Some(0.777);
-    request.routes.push(StreamRoute {
-        source: StreamSource::Input {
-            input: 0,
-            selector: StreamSelector::AutoSubtitle,
-        },
-        output: 0,
-
-        required: false,
-        mode: StreamMode::Copy,
-    });
-    execute_media_plan(request.clone(), None).await.unwrap();
+    execute_media_plan(request, None).await.unwrap();
     cli(
         &strings(&[
             "-ss",
@@ -766,287 +752,18 @@ async fn native_copy_trim_maps_subtitles_as_cli_and_rejects_explicit_incompatibl
             source.to_str().unwrap(),
             "-t",
             "0.777",
-            "-c",
-            "copy",
-        ]),
-        &oracle,
-    );
-    assert_movie(
-        &snapshot(&output),
-        &snapshot(&oracle),
-        "trim copies first subtitle",
-    );
-
-    let mp4 = directory.path().join("native.mp4");
-    request.outputs[0].path = mp4.clone();
-    execute_media_plan(request.clone(), None).await.unwrap();
-    let mp4_oracle = directory.path().join("oracle.mp4");
-    cli(
-        &strings(&[
-            "-ss",
-            "0.111",
-            "-i",
-            source.to_str().unwrap(),
-            "-t",
-            "0.777",
-            "-c",
-            "copy",
-        ]),
-        &mp4_oracle,
-    );
-    let mp4 = snapshot(&mp4);
-    assert!(mp4
-        .streams
-        .iter()
-        .all(|stream| stream.kind != media::Type::Subtitle));
-    assert_movie(
-        &mp4,
-        &snapshot(&mp4_oracle),
-        "MP4 automatic mapping omits subtitles",
-    );
-
-    let incompatible = directory.path().join("kept.mp4");
-    fs::write(&incompatible, b"previous video").unwrap();
-    request.outputs[0].path = incompatible.clone();
-    let subtitle = snapshot(&source)
-        .streams
-        .iter()
-        .position(|stream| stream.kind == media::Type::Subtitle)
-        .unwrap();
-    request.routes.retain(|route| {
-        !matches!(
-            route.source,
-            StreamSource::Input {
-                selector: StreamSelector::AutoSubtitle,
-                ..
-            }
-        )
-    });
-    request.routes.push(StreamRoute {
-        source: StreamSource::Input {
-            input: 0,
-            selector: StreamSelector::Index(subtitle),
-        },
-        output: 0,
-
-        required: true,
-        mode: StreamMode::Copy,
-    });
-    assert!(execute_media_plan(request, None).await.is_err());
-    assert_eq!(fs::read(&incompatible).unwrap(), b"previous video");
-    let result = Command::new("ffmpeg")
-        .args(["-v", "error", "-nostdin", "-y", "-ss", "0.111", "-i"])
-        .arg(&source)
-        .args([
-            "-t", "0.777", "-map", "0:v", "-map", "0:a", "-map", "0:s:0", "-c", "copy",
-        ])
-        .arg(directory.path().join("explicit.mp4"))
-        .output()
-        .unwrap();
-    assert!(
-        !result.status.success(),
-        "explicit SRT copy must reject the incompatible MP4 codec"
-    );
-    assert_clean(directory.path());
-}
-
-fn default_subtitle_plan(
-    input: &Path,
-    output: &Path,
-    video: StreamMode,
-    audio: StreamMode,
-) -> MediaPlan {
-    let mut request = plan(input, output, video, audio);
-    request.routes.push(StreamRoute {
-        source: StreamSource::Input {
-            input: 0,
-            selector: StreamSelector::AutoSubtitle,
-        },
-        output: 0,
-
-        required: false,
-        mode: StreamMode::Subtitle(SubtitleEncodeOptions::default()),
-    });
-    request
-}
-
-#[tokio::test]
-async fn native_subtitle_only_input_encodes_ass_without_cli() {
-    let directory = tempfile::tempdir().unwrap();
-    let input = directory.path().join("原生 字幕.srt");
-    fs::write(&input, "1\n00:00:00,000 --> 00:00:00,500\n原生字幕\n\n2\n00:00:01,000 --> 00:00:01,500\nSecond cue\n").unwrap();
-    let output = directory.path().join("subtitles.mkv");
-    execute_media_plan(
-        default_subtitle_plan(&input, &output, StreamMode::Copy, StreamMode::Copy),
-        None,
-    )
-    .await
-    .unwrap();
-    let actual = snapshot(&output);
-    assert_eq!(actual.streams.len(), 1);
-    let subtitles = &actual.streams[0];
-    assert_eq!(subtitles.kind, media::Type::Subtitle);
-    assert_eq!(subtitles.codec, ffmpeg::codec::Id::ASS);
-    assert_eq!(subtitles.time_base, (1, 1000));
-    assert_eq!(subtitles.packets.len(), 2);
-    assert_eq!(
-        (subtitles.packets[0].pts, subtitles.packets[0].duration),
-        (Some(0), 500)
-    );
-    assert_eq!(
-        (subtitles.packets[1].pts, subtitles.packets[1].duration),
-        (Some(1000), 500)
-    );
-    assert!(String::from_utf8_lossy(&subtitles.packets[0].payload).contains("原生字幕"));
-    assert!(String::from_utf8_lossy(&subtitles.extradata).contains("[Script Info]"));
-    assert_clean(directory.path());
-}
-
-#[tokio::test]
-async fn native_default_ass_subtitles_match_cli_input_and_output_seek_boundaries() {
-    if !has_cli() {
-        return;
-    }
-    let directory = tempfile::tempdir().unwrap();
-    let input = directory.path().join("source.mp4");
-    synthetic(&input);
-    let subtitles = directory.path().join("source.srt");
-    fs::write(&subtitles, "1\n00:00:00,250 --> 00:00:00,750\n原生 subtitle\n\n2\n00:00:01,500 --> 00:00:02,500\n<i>A cue across the trim end</i>\n\n3\n00:00:02,800 --> 00:00:03,500\nLast cue\n").unwrap();
-    let source = directory.path().join("subtitled.mkv");
-    cli(
-        &strings(&[
-            "-i",
-            input.to_str().unwrap(),
-            "-i",
-            subtitles.to_str().unwrap(),
             "-map",
             "0:v",
             "-map",
             "0:a",
-            "-map",
-            "1:0",
-            "-c:v",
-            "copy",
-            "-c:a",
-            "copy",
-            "-c:s",
-            "srt",
-            "-metadata",
-            "title=Subtitled source",
-            "-metadata:s:s:0",
-            "language=jpn",
-        ]),
-        &source,
-    );
-    let output = directory.path().join("native.mkv");
-    let oracle = directory.path().join("oracle.mkv");
-    for (input_seek, output_seek, duration) in [
-        (None, None, None),
-        (Some(0.111), None, Some(1.8)),
-        (Some(1.123), None, Some(0.777)),
-        (None, Some(0.111), Some(1.8)),
-    ] {
-        let encode = output_seek.is_some();
-        let mut request = if encode {
-            default_subtitle_plan(
-                &source,
-                &output,
-                StreamMode::Video(VideoEncodeOptions {
-                    threads: Some(1),
-                    gop: Some(120),
-                    options: [
-                        ("preset".into(), "medium".into()),
-                        ("crf".into(), "20".into()),
-                        ("x264-params".into(), ORACLE_X264_PARAMS.into()),
-                    ]
-                    .into_iter()
-                    .collect(),
-                    ..Default::default()
-                }),
-                StreamMode::Audio(AudioEncodeOptions::default()),
-            )
-        } else {
-            default_subtitle_plan(&source, &output, StreamMode::Copy, StreamMode::Copy)
-        };
-        request.inputs[0].seek = input_seek.map(|seconds| InputSeek {
-            seconds,
-            accurate: true,
-        });
-        request.outputs[0].seek = output_seek;
-        request.outputs[0].duration = duration;
-        let mut args = Vec::new();
-        if let Some(start) = input_seek {
-            args.extend(strings(&["-ss", &start.to_string()]));
-        }
-        args.extend(strings(&["-i", source.to_str().unwrap()]));
-        if let Some(start) = output_seek {
-            args.extend(strings(&["-ss", &start.to_string()]));
-        }
-        if let Some(duration) = duration {
-            args.extend(strings(&["-t", &duration.to_string()]));
-        }
-        if encode {
-            args.extend(strings(&[
-                "-c:v",
-                "libx264",
-                "-x264-params",
-                ORACLE_X264_PARAMS,
-                "-threads:v",
-                "1",
-                "-preset",
-                "medium",
-                "-crf",
-                "20",
-                "-g",
-                "120",
-                "-c:a",
-                "aac",
-                "-avoid_negative_ts",
-                "make_zero",
-            ]));
-            request.outputs[0].negative_ts = NegativeTs::MakeZero;
-        } else {
-            args.extend(strings(&["-c:v", "copy", "-c:a", "copy"]));
-        }
-        execute_media_plan(request, None).await.unwrap();
-        cli(&args, &oracle);
-        assert_movie(
-            &snapshot(&output),
-            &snapshot(&oracle),
-            &format!(
-                "default ASS input={input_seek:?} output={output_seek:?} duration={duration:?}"
-            ),
-        );
-    }
-    let output = directory.path().join("no-subtitle.mp4");
-    let oracle = directory.path().join("no-subtitle-oracle.mp4");
-    execute_media_plan(
-        default_subtitle_plan(&source, &output, StreamMode::Copy, StreamMode::Copy),
-        None,
-    )
-    .await
-    .unwrap();
-    cli(
-        &strings(&[
-            "-i",
-            source.to_str().unwrap(),
-            "-c:v",
-            "copy",
-            "-c:a",
+            "-c",
             "copy",
         ]),
         &oracle,
     );
     let actual = snapshot(&output);
-    assert!(actual
-        .streams
-        .iter()
-        .all(|stream| stream.kind != media::Type::Subtitle));
-    assert_movie(
-        &actual,
-        &snapshot(&oracle),
-        "MP4 has no default subtitle encoder",
-    );
+    assert_eq!(actual.streams.len(), 2);
+    assert_movie(&actual, &snapshot(&oracle), "trim copies video and audio");
     assert_clean(directory.path());
 }
 

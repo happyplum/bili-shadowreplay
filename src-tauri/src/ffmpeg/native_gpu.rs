@@ -607,7 +607,7 @@ mod tests {
     async fn native_gpu_moving_reference_samples_change_without_a_device() {
         let directory = tempfile::tempdir().unwrap();
         let source = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("crates/ffmpeg_utils/src/hls/fixtures/live.flv");
+            .join("crates/ffmpeg_utils/tests/fixtures/sample.flv");
         let reference = directory.path().join("reference.mp4");
         let result = ffmpeg_utils::execute_media_plan(reference_plan(&source, &reference), None)
             .await
@@ -861,7 +861,7 @@ mod tests {
             let output = directory.path().join("existing.mp4");
             std::fs::write(&output, b"preserve existing output").unwrap();
             let source = Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("crates/ffmpeg_utils/src/hls/fixtures/live.flv");
+                .join("crates/ffmpeg_utils/tests/fixtures/sample.flv");
             let plan = moving_plan(&source, &output, ENCODERS[1]);
             let options = match &plan.routes[0].mode {
                 StreamMode::Video(options) => options.clone(),
@@ -891,7 +891,6 @@ mod tests {
                     }),
                 )],
                 profiler: Some(profiler.clone()),
-                ..Default::default()
             };
             let error = ffmpeg_utils::execute_with_sources(plan, bindings, None)
                 .await
@@ -1075,7 +1074,7 @@ mod tests {
     async fn native_gpu_moving_video_keeps_every_frame_audio_and_temporal_content() {
         let directory = tempfile::tempdir().unwrap();
         let source = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("crates/ffmpeg_utils/src/hls/fixtures/live.flv");
+            .join("crates/ffmpeg_utils/tests/fixtures/sample.flv");
         assert!(ffmpeg_utils::video_supports_gpu_sdr(&source).await.unwrap());
         let reference = directory.path().join("reference.mp4");
         let reference_result =
@@ -1176,8 +1175,7 @@ mod tests {
         options.frame_processor = true;
         options.frame_rate = FrameRatePolicy::Constant { num: 60, den: 1 };
         let mut plan = super::probe_plan(encoder, output).unwrap();
-        plan.inputs =
-            vec![ffmpeg_utils::MediaInput::file(source).with_overlay_canvas(1920, 1080, true)];
+        plan.inputs = vec![ffmpeg_utils::MediaInput::file(source)];
         plan.normalize_graph_inputs = true;
         plan.routes[0].mode = StreamMode::Video(options);
         plan.routes.push(StreamRoute {
@@ -1189,8 +1187,10 @@ mod tests {
             required: false,
             mode: StreamMode::Copy,
         });
-        plan.filter_graph.as_mut().unwrap().spec =
-            "[0:v]fps=60,setparams=colorspace=bt709:range=limited:color_primaries=bt709:color_trc=bt709[outv]".into();
+        plan.filter_graph.as_mut().unwrap().spec = format!(
+            "[0:v]{},fps=60,setparams=colorspace=bt709:range=limited:color_primaries=bt709:color_trc=bt709[outv]",
+            ffmpeg_utils::scale_pad_filter(1920, 1080, true)
+        );
         plan
     }
 

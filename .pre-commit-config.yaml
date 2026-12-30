@@ -9,7 +9,7 @@ repos:
         # Preserve the pinned upstream patch verbatim, including blank context.
         exclude: '^scripts/ffmpeg-sdk-patches/0001-vulkan-encode-free-queued-picture-views\.patch$'
       - id: end-of-file-fixer
-        exclude: '(\.json$|public/|^src-tauri/crates/recorder/tests/fixtures/probe-[^/]+\.ts$|^scripts/ffmpeg-sdk-patches/0001-vulkan-encode-free-queued-picture-views\.patch$)'
+        exclude: '(\.json$|public/|^src-tauri/crates/ffmpeg_utils/tests/fixtures/probe-[^/]+\.ts$|^scripts/ffmpeg-sdk-patches/0001-vulkan-encode-free-queued-picture-views\.patch$)'
 
   - repo: local
     hooks:

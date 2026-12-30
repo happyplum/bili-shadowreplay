@@ -72,25 +72,6 @@ fn output(label: &str, video: bool) -> GraphOutput {
 }
 
 #[tokio::test]
-async fn maximum_bgra_overlay_canvas_fits_the_decoder_queue_with_padding() {
-    let directory = tempfile::tempdir().unwrap();
-    let input = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/video_frame/fixtures/seek.mp4");
-    let target = directory.path().join("overlay.mp4");
-    // The normalized frame is 64 MiB before FFmpeg alignment. Scale it back
-    // down after the decoder queue so the test only needs a small encoder.
-    let plan = graph_plan(
-        vec![MediaInput::file(input).with_overlay_canvas(4096, 4096, false)],
-        vec![MediaOutput::file(&target)],
-        "[0:v]trim=end_frame=2,scale=64:64[v]",
-        vec![binding(0, true)],
-        vec![graph_route("v", 0, StreamMode::Video(video_options()))],
-        vec![output("v", true)],
-    );
-    let result = execute_media_plan(plan, None).await.unwrap();
-    assert_eq!(result.video_frames, 2);
-}
-
-#[tokio::test]
 async fn native_concat_failure_retains_sar_diagnostic_and_previous_output() {
     let directory = tempfile::tempdir().unwrap();
     let target = directory.path().join("previous.mp4");
@@ -258,7 +239,7 @@ fn split_plan(source: &Path, video: &Path, audio: &Path) -> MediaPlan {
 #[tokio::test]
 async fn native_graph_writes_video_and_pcm_outputs_before_completion_without_cli() {
     let directory = tempfile::tempdir().unwrap();
-    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/video/subtitle-black.mp4");
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/video/black-aac.mp4");
     let video = directory.path().join("video.mp4");
     let audio = directory.path().join("audio.wav");
     let expected = pcm(&source).await;
@@ -288,7 +269,7 @@ async fn native_graph_writes_video_and_pcm_outputs_before_completion_without_cli
 #[tokio::test]
 async fn invalid_second_graph_output_keeps_all_existing_outputs() {
     let directory = tempfile::tempdir().unwrap();
-    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/video/subtitle-black.mp4");
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/video/black-aac.mp4");
     let video = directory.path().join("kept.mp4");
     fs::write(&video, b"previous video").unwrap();
     let bad = directory.path().join("directory.wav");
@@ -305,7 +286,7 @@ async fn invalid_second_graph_output_keeps_all_existing_outputs() {
 #[tokio::test]
 async fn late_graph_output_failure_does_not_publish_another_file() {
     let directory = tempfile::tempdir().unwrap();
-    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/video/subtitle-black.mp4");
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/video/black-aac.mp4");
     let video = directory.path().join("kept.mp4");
     fs::write(&video, b"previous video").unwrap();
     let other = directory.path().join("other");
@@ -370,7 +351,7 @@ async fn graph_resource_lease_remains_alive_until_after_output_publication() {
     }
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().to_path_buf();
-    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/video/subtitle-black.mp4");
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/video/black-aac.mp4");
     let video = path.join("video.mp4");
     let audio = path.join("audio.wav");
     let alive = Arc::new(AtomicBool::new(true));
@@ -611,7 +592,7 @@ async fn global_graph_explicit_cfr_30_preserves_cli_duplicate_frames() {
 #[tokio::test]
 async fn graph_mixes_all_flac_samples_before_a_trailing_tag() {
     let directory = tempfile::tempdir().unwrap();
-    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/video/subtitle-black.mp4");
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/video/black-aac.mp4");
     let music = directory.path().join("music.flac");
     let target = directory.path().join("mix.wav");
     let audio = crate::probe_media(&source).await.unwrap().audio.unwrap();
@@ -669,7 +650,7 @@ async fn graph_mixes_all_flac_samples_before_a_trailing_tag() {
 #[tokio::test]
 async fn empty_audio_apad_gets_continuous_pts_and_accepts_a_terminal_semicolon() {
     let directory = tempfile::tempdir().unwrap();
-    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/video/subtitle-black.mp4");
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/video/black-aac.mp4");
     let target = directory.path().join("silence.wav");
     let spec = "[0:a]atrim=end_sample=0,apad=whole_len=4800[a];\n";
     let options = AudioEncodeOptions {

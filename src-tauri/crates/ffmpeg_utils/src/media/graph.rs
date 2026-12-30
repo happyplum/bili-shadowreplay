@@ -6,7 +6,6 @@ use super::{
     audio_encoder::AudioEncoderStage,
     decode::{DecodedFrame, GraphDecoder},
     execute::{self, Progress},
-    raw_video::RawVideoReader,
     util::{self, Device, Limits},
     video::VideoStage,
     video_encoder::VideoEncoderStage,
@@ -29,14 +28,6 @@ use tempfile::NamedTempFile;
 mod device_graph;
 mod normalize;
 
-struct LiveGuard(Vec<RawVideoCancelHandle>);
-impl Drop for LiveGuard {
-    fn drop(&mut self) {
-        for h in &self.0 {
-            h.close();
-        }
-    }
-}
 struct Completed {
     files: Vec<(NamedTempFile, PathBuf)>,
     result: MediaJobResult,
@@ -48,15 +39,6 @@ pub(super) async fn run(
     sources: MediaBindings,
     progress: Option<MediaProgressCallback>,
 ) -> Result<MediaJobResult, String> {
-    // This guard lives outside the worker: dropping a queued future must also
-    // release a producer blocked on a full BGRA queue immediately.
-    let _live = LiveGuard(
-        sources
-            .raw_video
-            .iter()
-            .map(|(_, s)| s.cancel_handle())
-            .collect(),
-    );
     let mut completed = run_media(move |cancelled| {
         let _session = sources.profiler.as_ref().map(|profile| profile.start());
         crate::profiling::measure("worker", || {
@@ -325,14 +307,11 @@ impl Output {
 struct Binding {
     input: usize,
     decoder: Option<usize>,
-    raw: Option<RawVideoReader>,
-    gain_cursor: u64,
     template: Option<DecodedFrame>,
     normalizer: Option<normalize::InputNormalizer>,
     rate: Rational,
     base: Rational,
     rotation: Option<[i32; 9]>,
-    eof: bool,
     flushed: bool,
 }
 struct Graph {
@@ -440,10 +419,8 @@ impl Job {
                 StreamSource::Input { input, selector } => {
                     let file = files[*input]
                         .as_ref()
-                        .ok_or("生成/原始帧输入必须通过滤镜图输出")?;
-                    let Some(index) =
-                        execute::selected(&file.context, *selector, codec::Id::None, false)
-                    else {
+                        .ok_or("生成视频输入必须通过滤镜图输出")?;
+                    let Some(index) = execute::selected(&file.context, *selector) else {
                         if route.required {
                             return Err(format!("输入{input}没有匹配流 {selector:?}"));
                         }
@@ -537,7 +514,6 @@ impl Job {
                                 cancelled.clone(),
                             )?))
                         }
-                        StreamMode::Subtitle(_) => return Err("多输入字幕路由尚未实现".into()),
                     };
                     (Some((*input, index)), mode)
                 }
@@ -593,10 +569,6 @@ impl Job {
         }
         let mut decoders = Vec::new();
         let mut bindings = Vec::new();
-        let mut raw = sources
-            .raw_video
-            .into_iter()
-            .collect::<std::collections::BTreeMap<_, _>>();
         let mut used_streams = BTreeSet::new();
         if let Some(graph) = &plan.filter_graph {
             for binding in &graph.inputs {
@@ -604,28 +576,24 @@ impl Job {
                 let mut state = Binding {
                     input: binding.input,
                     decoder: None,
-                    raw: None,
-                    gain_cursor: 0,
                     template: None,
                     normalizer: None,
                     rate: Rational(0, 1),
                     base: Rational(1, ffi::AV_TIME_BASE),
                     rotation: None,
-                    eof: false,
                     flushed: false,
                 };
                 match &input.source {
                     MediaSource::File(_) => {
                         let context = &files[binding.input].as_ref().unwrap().context;
-                        let stream =
-                            execute::selected(context, binding.selector, codec::Id::None, false)
-                                .and_then(|i| context.stream(i))
-                                .ok_or_else(|| {
-                                    format!(
-                                        "滤镜输入{}没有匹配流 {:?}",
-                                        binding.label, binding.selector
-                                    )
-                                })?;
+                        let stream = execute::selected(context, binding.selector)
+                            .and_then(|i| context.stream(i))
+                            .ok_or_else(|| {
+                                format!(
+                                    "滤镜输入{}没有匹配流 {:?}",
+                                    binding.label, binding.selector
+                                )
+                            })?;
                         if !used_streams.insert((binding.input, stream.index())) {
                             return Err(
                                 "同一媒体流只能绑定一个滤镜输入；请在图中使用split/asplit".into()
@@ -637,24 +605,6 @@ impl Job {
                         state.rotation = decoder.rotation;
                         state.decoder = Some(decoders.len());
                         decoders.push(decoder);
-                    }
-                    MediaSource::RawVideo(spec) => {
-                        if !matches!(
-                            binding.selector,
-                            StreamSelector::FirstVideo
-                                | StreamSelector::AutoVideo
-                                | StreamSelector::Index(0)
-                        ) {
-                            return Err("原始视频输入只能选择视频0".into());
-                        }
-                        state.template = Some(DecodedFrame::Video(spec.template()?));
-                        state.rate = spec.rate();
-                        state.base = spec.time_base();
-                        state.raw = Some(
-                            raw.remove(&binding.input)
-                                .ok_or("原始视频缺少绑定")?
-                                .into_reader(),
-                        );
                     }
                     MediaSource::GeneratedVideo(s) => {
                         if !matches!(
@@ -668,26 +618,9 @@ impl Job {
                         state.rate = Rational(s.frame_rate_num as i32, s.frame_rate_den as i32);
                         state.base = state.rate.invert();
                     }
-                    MediaSource::GeneratedAudio(_) | MediaSource::GainEnvelope(_) => {
-                        if !matches!(
-                            binding.selector,
-                            StreamSelector::FirstAudio
-                                | StreamSelector::AutoAudio
-                                | StreamSelector::Index(0)
-                        ) {
-                            return Err("生成音频输入只能选择音频0".into());
-                        }
-                        if let MediaSource::GainEnvelope(gain) = &input.source {
-                            state.base = Rational(1, gain.rate as i32);
-                            state.template = Some(DecodedFrame::Audio(gain.template()));
-                        }
-                    }
                 }
                 bindings.push(state);
             }
-        }
-        if !raw.is_empty() {
-            return Err("原始视频绑定未连接至滤镜图".into());
         }
         let mut device = None;
         let mut device_key = None;
@@ -736,7 +669,7 @@ impl Job {
             let name = format!("_native_source_{index}");
             let mut filters = Vec::new();
             match &source.source {
-                MediaSource::File(_) | MediaSource::RawVideo(_) | MediaSource::GainEnvelope(_) => {
+                MediaSource::File(_) => {
                     let template = binding.template.as_ref().ok_or("图输入没有可用的格式帧")?;
                     let kind = match template {
                         DecodedFrame::Audio(_) => "abuffer",
@@ -753,26 +686,12 @@ impl Job {
                         let matrix = template.rotation().or(binding.rotation);
                         filters.extend(crate::video_frame::rotation_filters(matrix));
                     }
-                    if let Some(file) = &self.files[binding.input] {
-                        let limits = file.limits(source, &MediaOutput::file(PathBuf::new()))?;
-                        if let Some(trim) =
-                            limits.trim(matches!(template, DecodedFrame::Audio(_)), true)
-                        {
-                            filters.push(trim);
-                        }
-                    } else if let Some(duration) = source.duration {
-                        let limits = Limits {
-                            input_start: None,
-                            input_duration: Some(util::time(duration)?),
-                            output_start: 0,
-                            output_seek: false,
-                            output_duration: None,
-                        };
-                        if let Some(trim) =
-                            limits.trim(matches!(template, DecodedFrame::Audio(_)), true)
-                        {
-                            filters.push(trim);
-                        }
+                    let file = self.files[binding.input].as_ref().unwrap();
+                    let limits = file.limits(source, &MediaOutput::file(PathBuf::new()))?;
+                    if let Some(trim) =
+                        limits.trim(matches!(template, DecodedFrame::Audio(_)), true)
+                    {
+                        filters.push(trim);
                     }
                 }
                 MediaSource::GeneratedVideo(s) => {
@@ -787,25 +706,10 @@ impl Job {
                         .add(&filter::find("color").ok_or("缺少color滤镜")?, &name, &args)
                         .map_err(|e| util::error("创建生成视频源失败", e))?;
                 }
-                MediaSource::GeneratedAudio(s) => {
-                    let mut args = format!("r={}:cl={}", s.sample_rate, s.channel_layout);
-                    if let Some(duration) = source.duration {
-                        args.push_str(&format!(":d={}us", util::time(duration)?));
-                    }
-                    graph
-                        .add(
-                            &filter::find("anullsrc").ok_or("缺少anullsrc滤镜")?,
-                            &name,
-                            &args,
-                        )
-                        .map_err(|e| util::error("创建静音源失败", e))?;
-                }
             }
             if filters.is_empty() {
                 filters.push(
-                    if matches!(source.source, MediaSource::GeneratedAudio(_))
-                        || matches!(binding.template, Some(DecodedFrame::Audio(_)))
-                    {
+                    if matches!(binding.template, Some(DecodedFrame::Audio(_))) {
                         "anull".into()
                     } else {
                         "null".into()
@@ -1347,37 +1251,16 @@ impl Job {
         if self.bindings[index].flushed {
             return Ok(false);
         }
-        let frame = if let Some(decoder) = self.bindings[index].decoder {
-            if let Some(frame) = self.decoders[decoder].pop() {
-                Some(frame)
-            } else if self.decoders[decoder].eof {
-                self.bindings[index].eof = true;
-                None
-            } else {
-                if self.decoders[decoder].advance(&self.cancelled)? {
-                    return Ok(true);
-                }
-                let input = self.decoders[decoder].input;
-                return self.read_input(input);
-            }
-        } else if let Some(raw) = self.bindings[index].raw.as_mut() {
-            match raw.next(&self.cancelled)? {
-                Some(frame) => Some(DecodedFrame::Video(frame)),
-                None => {
-                    self.bindings[index].eof = true;
-                    None
-                }
-            }
-        } else if let MediaSource::GainEnvelope(gain) =
-            &self.plan.inputs[self.bindings[index].input].source
-        {
-            let binding = &mut self.bindings[index];
-            let next = gain.next(&mut binding.gain_cursor)?;
-            binding.eof = next.is_none();
-            next.map(DecodedFrame::Audio)
-        } else {
+        let Some(decoder) = self.bindings[index].decoder else {
             return Ok(false);
         };
+        let frame = self.decoders[decoder].pop();
+        if frame.is_none() && !self.decoders[decoder].eof {
+            if self.decoders[decoder].advance(&self.cancelled)? {
+                return Ok(true);
+            }
+            return self.read_input(self.decoders[decoder].input);
+        }
         let binding = &mut self.bindings[index];
         let graph = self.graph.as_mut().unwrap();
         let mut source = graph
@@ -1432,7 +1315,7 @@ impl Job {
                 f.remove_side_data(frame::side_data::Type::DisplayMatrix);
             }
             perf::measure("cpu_filter", || {
-                if self.plan.normalize_graph_inputs && binding.decoder.is_some() {
+                if self.plan.normalize_graph_inputs {
                     normalize::feed(
                         &mut binding.normalizer,
                         frame,
@@ -1447,18 +1330,15 @@ impl Job {
             })?;
             return Ok(true);
         }
-        if binding.eof {
-            if let Some(mut normalizer) = binding.normalizer.take() {
-                normalizer.drain(&mut submit)?;
-            }
-            source
-                .source()
-                .flush()
-                .map_err(|e| util::error("结束共享图输入失败", e))?;
-            binding.flushed = true;
-            return Ok(true);
+        if let Some(mut normalizer) = binding.normalizer.take() {
+            normalizer.drain(&mut submit)?;
         }
-        Ok(false)
+        source
+            .source()
+            .flush()
+            .map_err(|e| util::error("结束共享图输入失败", e))?;
+        binding.flushed = true;
+        Ok(true)
     }
     fn run(mut self) -> Result<Completed, String> {
         perf::measure("initialize_graph", || {
@@ -1497,12 +1377,7 @@ impl Job {
                         let graph = self.graph.as_mut().unwrap();
                         let mut requests = Vec::new();
                         for (index, binding) in self.bindings.iter().enumerate() {
-                            if binding.flushed
-                                || matches!(
-                                    self.plan.inputs[binding.input].source,
-                                    MediaSource::GeneratedVideo(_) | MediaSource::GeneratedAudio(_)
-                                )
-                            {
+                            if binding.flushed || binding.decoder.is_none() {
                                 continue;
                             }
                             let mut source = graph
@@ -1512,14 +1387,6 @@ impl Job {
                             let failed = unsafe {
                                 ffi::av_buffersrc_get_nb_failed_requests(source.as_mut_ptr())
                             };
-                            // A future overlay may already have a frame waiting
-                            // in framesync. Do not queue speculative renders while
-                            // the graph is waiting on another input (e.g. audio).
-                            if failed == 0
-                                && binding.raw.as_ref().is_some_and(RawVideoReader::is_pull)
-                            {
-                                continue;
-                            }
                             requests.push((failed, index));
                         }
                         requests.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
