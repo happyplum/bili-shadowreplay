@@ -84,7 +84,7 @@ export PATH="$(brew --prefix ffmpeg-full)/bin:$PATH"
 cargo test --manifest-path src-tauri/Cargo.toml -p ffmpeg_utils
 ```
 
-本地构建示例使用提供完整编解码组件的 `ffmpeg-full`。自定义 SDK 也必须满足上述组件要求。不应把机器上的 `/opt/homebrew` 或 Cellar 绝对路径提交到共享 Cargo 配置。Intel 和 Apple Silicon 发布任务分别固定使用 `macos-15-intel` 和 `macos-15` 原生 runner，并通过 `.github/actions/setup-macos-ffmpeg` 从校验过的 FFmpeg 9.0.2 源码构建 SDK，部署目标读取应用配置。发布 SDK 保留内置编解码器和滤镜，并启用 libmp3lame、libx264、libx265、libdav1d、libaom、Vulkan 和 VideoToolbox。构建时排除应用未使用的 OCR/ML 依赖，避免其 Homebrew bottle 抬高最低系统版本。最终打包仍检查所有传递依赖的真实最低版本。
+本地构建示例使用提供完整编解码组件的 `ffmpeg-full`。自定义 SDK 也必须满足上述组件要求。不应把机器上的 `/opt/homebrew` 或 Cellar 绝对路径提交到共享 Cargo 配置。最终打包会检查所有传递依赖的真实最低版本。
 
 `tauri.macos.conf.json` 的 `beforeBundleCommand` 会运行 `scripts/bundle-macos-ffmpeg.mjs`，从最终可执行文件递归收集非系统动态库，将 install name 改为应用内部路径并签名，然后通过 `bundle.macOS.files` 放入 `Contents/Frameworks`。脚本会先读取可执行文件及每个传递依赖的 Mach-O 最低系统版本，若高于产品的 `minimumSystemVersion`（当前 15.8.1）则拒绝打包；验包时还会按包内 `LSMinimumSystemVersion` 复查。较新 macOS 上安装的 Homebrew bottle 可能要求 26/27，不能仅设置 `MACOSX_DEPLOYMENT_TARGET=15.8.1` 将其降级，应使用 macOS 15 发布 runner 或为该最低版本构建的完整 FFmpeg SDK 及匹配依赖。该步骤不修改 Homebrew 原件，也不会改写 Mach-O 最低版本来伪装兼容。打包后的检查命令为：
 
@@ -105,7 +105,7 @@ Ubuntu 24.04 / Debian 的开发依赖：
 sudo apt install clang libclang-dev pkg-config libavformat-dev libavcodec-dev libavutil-dev libswresample-dev libavfilter-dev
 ```
 
-Linux 的 Tests、Lint 和 Release 通过共享的 `setup-ffmpeg` action 构建并缓存固定版本 FFmpeg 9.0.2，校验源包 SHA-256，并统一配置头文件、共享库和 CLI 的搜索路径。首次缓存未命中时需要编译 SDK；后续复用缓存。CLI 对照测试保留逐包比较，避免 Ubuntu 24.04 自带的 FFmpeg 6.1 与开发 SDK 版本不同。
+进行 CLI 对照测试时，请让头文件、共享库和命令行工具使用同一版 FFmpeg 9.0.2 SDK，避免混用 Ubuntu 24.04 自带的 FFmpeg 6.1。
 
 Linux 的 `beforeBundleCommand` 运行 `scripts/bundle-linux-ffmpeg.mjs`，收集 SDK 的媒体库和非基础传递依赖，复制到 `src-tauri/target/ffmpeg-runtime` 并设置相对运行库路径；系统 loader、glibc 和 C/C++ 运行库不打包。
 

@@ -108,4 +108,4 @@ yarn --cwd docs test:export
 yarn docs:preview
 ```
 
-`docs/out/` 是完整静态产物，包含页面、客户端搜索索引、图片和首页演示。Pages 工作流会在 PR 上验证构建，合入 `main` 后部署到 `https://bsr.powerlive.io`。使用 GitHub Actions 部署时，自定义域名需要同时在仓库 Settings → Pages 设置；`docs/public/CNAME` 仅记录预期域名，不能代替该设置。DNS 的 `bsr` CNAME 应指向 `powerlive-io.github.io`。
+`docs/out/` 是完整静态产物，包含页面、客户端搜索索引、图片和首页演示。仓库仅提供[手动 Windows 构建与发布](../docs/development/updater.md)，文档在本地构建和预览。

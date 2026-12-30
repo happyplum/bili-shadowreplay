@@ -19,7 +19,6 @@ test("CI Rust installations match the repository toolchain", async () => {
     }
   }
   assert.ok(installations > 0);
-  assert.match(await read(".github/workflows/lint.yml"), /- 'rust-toolchain\.toml'/);
 });
 
 test("the development container matches the repository toolchain", async () => {

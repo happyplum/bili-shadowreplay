@@ -29,11 +29,8 @@ a genuine blocker, an unsafe scope, an ambiguous conflict, or a failed required 
 - There is no repository pull-request template or documented CLA, signing requirement,
   mandatory reviewer, changelog entry, or issue reference requirement. Do not invent
   any of these requirements.
-- Pull requests trigger the `Lint` and `Tests` workflows. The active repository ruleset
-  currently prevents deletion and non-fast-forward updates to the default branch; it
-  does not define required status checks. Treat the project `Lint` and `Tests` jobs,
-  plus any status checks explicitly required by the current ruleset, as required for
-  this workflow.
+- This checkout has only the manual Windows x64 release workflow. Determine required
+  pull-request checks from the target repository's current ruleset.
 - Use non-interactive commands. Never print credentials, tokens, or complete
   environment dumps.
 
@@ -69,18 +66,18 @@ a genuine blocker, an unsafe scope, an ambiguous conflict, or a failed required 
 Run the repository-defined checks that are available before staging and committing.
 Record each command and its result for the pull-request body.
 
-- The exact lint workflow command is `pre-commit run --all-files
-  --show-diff-on-failure`, from `.github/workflows/lint.yml` lines 62-66. Run it when
+- The local lint command is `pre-commit run --all-files
+  --show-diff-on-failure`. Run it when
   `pre-commit` is installed. If it is unavailable, record that local lint was not run;
   do not claim it passed or install packages into the user's environment without an
   explicit request.
-- From `src-tauri`, run the workspace tests used by `.github/workflows/test.yml`.
+- From `src-tauri`, run the workspace tests.
 
   ```sh
   cargo test --workspace --locked
   ```
 
-  Preserve the workflow's `PKG_CONFIG_PATH` and `RUST_BACKTRACE` environment settings
+  Preserve the host's `PKG_CONFIG_PATH` and `RUST_BACKTRACE` environment settings
   when they are needed by the host. If a required local command cannot run, record the
   reason and continue only if the corresponding remote check can provide the
   verification; never report an unrun check as passed.
@@ -191,11 +188,9 @@ intended result is clear, and to pause when it is ambiguous.
 After the PR exists, verify all checks required by the current repository configuration.
 Do not treat the PR's existence, a successful push, or a pending check as success.
 
-1. Use `gh pr checks <url> --watch` (with a non-interactive interval if needed) and
-   inspect the named workflow/job results. The project jobs are `Lint`/`pr-check` and
-   `Tests`/`Run Tests`, as defined in `.github/workflows/lint.yml` lines 12-15 and
-   `.github/workflows/test.yml` lines 9-12. Also inspect any checks explicitly required
-   by the current GitHub ruleset.
+1. Inspect the target repository's ruleset. If checks are required, use
+   `gh pr checks <url> --watch` to verify them. The manual Windows release
+   does not run on pull requests.
 2. A required check that is pending, failing, skipped unexpectedly, missing, or
    unverifiable is a blocker. If a failure is directly caused by the requested code and
    the repair is clear, add a corrective commit, push it normally, and wait for the new

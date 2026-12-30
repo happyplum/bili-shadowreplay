@@ -2,9 +2,9 @@
 
 <img src="docs/public/images/icon.png" width="80" alt="BiliBili ShadowReplay">
 
-![GitHub Actions Workflow Status](https://img.shields.io/github/actions/workflow/status/powerlive-io/bili-shadowreplay/main.yml?label=Application%20Build)
-![GitHub Release](https://img.shields.io/github/v/release/powerlive-io/bili-shadowreplay)
-![GitHub Downloads (all assets, all releases)](https://img.shields.io/github/downloads/powerlive-io/bili-shadowreplay/total)
+[![Windows x64](https://github.com/happyplum/bili-shadowreplay/actions/workflows/windows.yml/badge.svg)](https://github.com/happyplum/bili-shadowreplay/actions/workflows/windows.yml)
+[![GitHub Release](https://img.shields.io/github/v/release/happyplum/bili-shadowreplay)](https://github.com/happyplum/bili-shadowreplay/releases/latest)
+![GitHub Downloads (all assets, all releases)](https://img.shields.io/github/downloads/happyplum/bili-shadowreplay/total)
 
 BiliBili ShadowReplay 是一款本地视频剪辑和 B 站投稿桌面工具。用 OBS 等软件录完视频后，在「素材」页导入文件，选择要保留的片段，按需要拼接、补帧、导出或投稿。
 
@@ -28,6 +28,8 @@ BiliBili ShadowReplay 是一款本地视频剪辑和 B 站投稿桌面工具。�
 参阅[桌面安装](docs/getting-started/installation/desktop.md)、[工作流程](docs/usage/features/workflow.md)和[常见问题](docs/usage/faq.md)。导入时请将 OBS 录像保留在固定位置，BSR 按路径读取原片。FLV 转换出的 MP4 和「导出为素材」生成的视频由素材库管理。
 
 ## 参与开发
+
+在 [Windows x64](https://github.com/happyplum/bili-shadowreplay/actions/workflows/windows.yml) 中手动运行构建。勾选「发布正式版」会自动递增版本号、创建标签并发布签名安装包，详情见[更新与发布](docs/development/updater.md)。
 
 可以通过 [DeepWiki](https://deepwiki.com/powerlive-io/bili-shadowreplay) 了解本项目。
 

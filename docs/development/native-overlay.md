@@ -36,7 +36,7 @@ node scripts/prepare-windows-skia.mjs
 - 地址必须是 `file://D:/...` 形式（0.82 直接去掉 `file://` 前缀读取路径），并保留 `{key}` 占位符，由 skia-bindings 填入。
 - 若压缩包的 key 与当前构建不一致（例如修改了 Skia feature），skia-bindings 会改为源码构建未处理的 Skia，最终仍会链接失败。
 - 升级 `skia-safe`/`skia-bindings`后，需重新比对需隔离的 ICU 符号，更新脚本中的 key、SHA-256 和符号列表；脚本会在锁定版本不符或符号不存在时报错。
-- Release workflow 会在 Windows 任务中自动执行这一步。
+- Windows x64 工作流通过 `scripts/tauri.mjs` 自动准备 Skia。
 
 Windows 应用默认构建 Vulkan 后端，启动器默认准备同版本的 `textlayout-vulkan` 包。独立脚本也使用相同默认值：
 
@@ -153,8 +153,8 @@ yarn tauri dev
 
 Ubuntu 24.04 的 `.deb` 在 Tauri 自动添加的桌面依赖之外，显式声明 Skia 所需的运行库：`libicu74`、`libharfbuzz0b`、`libharfbuzz-subset0`、`libfreetype6`、`libfontconfig1`、`libpng16-16t64`、`libjpeg-turbo8`、`libexpat1` 和 `zlib1g`。开发包（`*-dev`）、Clang、Ninja 和 Python 仅用于构建，不应作为最终用户的运行依赖。
 
-Linux 桌面发布与 Tests/Lint 共用校验过的 FFmpeg 9.0.2 SDK。deb、RPM 和 AppImage 携带应用私有的媒体运行库及非基础传递依赖，不使用 Ubuntu 24.04 的 FFmpeg 6，也不替换系统库。基础 glibc 和 C/C++ 运行库仍由系统提供；详见 [FFmpeg 配置](../getting-started/config/ffmpeg.md)。
+本地构建 Linux 桌面包需要 FFmpeg 9.0.2 SDK。deb、RPM 和 AppImage 携带应用私有的媒体运行库及非基础传递依赖，不使用 Ubuntu 24.04 的 FFmpeg 6，也不替换系统库。基础 glibc 和 C/C++ 运行库仍由系统提供；详见 [FFmpeg 配置](../getting-started/config/ffmpeg.md)。
 
 AppImage 也受到构建系统 ABI 和系统运行库的限制，不代表兼容 Ubuntu 22.04。其他发行版需自行确认相应的共享库名称、ABI 和版本；Ubuntu 包名不能直接用于 Debian。
 
-发布前仍需在 Linux CI 或目标系统上从源码编译，执行原生渲染测试和安装包冒烟测试，并用 `ldd` 等工具确认目标系统能解析二进制文件的所有动态依赖。这些步骤不能用检查 workflow、配置或文档代替。
+自行打包时，在目标系统上执行原生渲染和安装包冒烟测试，用 `ldd` 等工具确认系统能解析所有动态依赖。
