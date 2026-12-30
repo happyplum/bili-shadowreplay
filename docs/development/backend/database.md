@@ -4,6 +4,8 @@ title: "数据库与启动恢复"
 
 数据库文件为应用配置目录中的 `shadowreplay.db`。`src-tauri/src/main.rs` 通过 Tauri SQL 插件注册 `sqlite:shadowreplay.db`，首次建库时用 `src-tauri/src/database/schema.sql` 初始化表和索引。Rust 数据访问使用 SQLx，入口在 `src-tauri/src/database/`。
 
+SQLx 会校验建表脚本的原始字节，换行符也参与校验。`.gitattributes` 固定 `schema.sql` 的检出格式为 CRLF，与 Windows 正式版一致。在已有工作区用 `git ls-files --eol src-tauri/src/database/schema.sql` 检查，工作区列应为 `w/crlf`。
+
 | 表 | 当前用途 |
 | --- | --- |
 | `accounts` | 账号身份和本地登录凭据 |
