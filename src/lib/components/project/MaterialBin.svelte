@@ -17,11 +17,12 @@
 
   interface Props {
     materials: BinMaterial[];
+    currentMaterialId?: number;
     onAdd: (material: BinMaterial) => void;
     onPreview: (material: BinMaterial) => void;
   }
 
-  let { materials, onAdd, onPreview }: Props = $props();
+  let { materials, currentMaterialId, onAdd, onPreview }: Props = $props();
 
   let search = $state("");
 
@@ -57,6 +58,7 @@
       <div
         class="item"
         role="listitem"
+        aria-current={material.id === currentMaterialId ? "true" : undefined}
         draggable="true"
         ondragstart={(event) => dragStart(event, material)}
         title="拖到时间轴可插入片段，点击 ＋ 追加到末尾"
@@ -158,6 +160,11 @@
 
   .item:hover {
     background: rgb(255 255 255 / 4%);
+  }
+
+  .item[aria-current="true"] {
+    background: rgb(var(--c-accent-soft));
+    box-shadow: inset 0 0 0 1px rgb(var(--c-accent-fg) / 30%);
   }
 
   .length {

@@ -610,6 +610,7 @@
     <div class="relative flex min-h-0 flex-1 overflow-hidden">
       <MaterialBin
         materials={binMaterials}
+        currentMaterialId={currentClip?.material_id}
         onAdd={(material) => addMaterial(material.id)}
         onPreview={previewMaterial}
       />
