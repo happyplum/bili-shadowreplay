@@ -391,6 +391,11 @@
     player?.seek(time);
   }
 
+  function jumpTo(target: number) {
+    player?.pause();
+    seek(target);
+  }
+
   function togglePlay() {
     player?.toggle();
   }
@@ -418,8 +423,7 @@
     const value = frameInput.value.trim();
     frameDraft = null;
     if (event.key === "Enter" && frames && /^-?\d+$/.test(value) && Number.isSafeInteger(Number(value))) {
-      player?.pause();
-      seek(frames.timeOf(Number(value)));
+      jumpTo(frames.timeOf(Number(value)));
     }
     frameInput.blur();
   }
@@ -713,7 +717,7 @@
           {currentClip}
           {placed}
           {materials}
-          onJump={(position) => { player?.pause(); seek(position); }}
+          onJump={jumpTo}
           onHighlight={(ranges) => (highlightedRanges = ranges)}
           onPreview={(cut) => openPreview(projectPreview(cut))}
           onCollapse={() => (showCuts = false)}
@@ -851,6 +855,8 @@
       {outPoint}
       {selectedClipIds}
       onSeek={seek}
+      onJump={jumpTo}
+      onMoveMarks={rangeExport?.canMoveMarks() ? rangeExport.setMarks : undefined}
       onScrub={(active) => (scrubbing = active)}
       onGesture={timelineGesture}
       onCommit={commitGesture}

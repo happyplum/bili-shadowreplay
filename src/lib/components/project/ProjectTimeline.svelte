@@ -37,6 +37,8 @@
     outPoint?: number | null;
     selectedClipIds: string[];
     onSeek: (time: number) => void;
+    onJump: (time: number) => void;
+    onMoveMarks?: (start: number | null, end: number | null) => void;
     onScrub?: (active: boolean) => void;
     /** Also covers edits that only draw a ghost until pointer-up. */
     onGesture: (active: boolean) => void;
@@ -57,10 +59,12 @@
     highlightedRanges = [],
     time,
     zoom,
-    inPoint = null,
-    outPoint = null,
+    inPoint: savedIn = null,
+    outPoint: savedOut = null,
     selectedClipIds,
     onSeek,
+    onJump,
+    onMoveMarks,
     onScrub,
     onGesture,
     onCommit,
@@ -74,6 +78,7 @@
   const EDGE_PX = 7;
   const SNAP_PX = 8;
   const DRAG_THRESHOLD_PX = 4;
+  const MARK_WIDTH = 10;
   /**
    * Narrower than this, a block shows no text, which it has no room for:
    * laid out again at every zoom, thousands of truncated texts cost the most.
@@ -113,10 +118,14 @@
   let cleanupSelectionGesture = () => {};
 
   let duration = $derived(timelineDuration(timeline));
+  let markPreview = $state.raw<{ start: number | null; end: number | null } | null>(null);
+  let inPoint = $derived(markPreview ? markPreview.start : savedIn);
+  let outPoint = $derived(markPreview ? markPreview.end : savedOut);
   let pxPerSecond = $derived(
     Math.max(0.0005, ((viewportWidth - 48) / Math.max(duration, 10)) * zoom),
   );
   let contentWidth = $derived(Math.max(viewportWidth, duration * pxPerSecond + TRAILING_PX));
+  let closeMarks = $derived(inPoint !== null && outPoint !== null && Math.abs(inPoint - outPoint) * pxPerSecond < MARK_WIDTH);
   let placed = $derived(placeClips(timeline));
   let selected = $derived(new Set(selectedClipIds));
   // Keep hit testing on the saved positions while showing the proposed order.
@@ -142,7 +151,7 @@
   // Keep the playhead in view while it moves on its own.
   $effect(() => {
     const x = time * pxPerSecond;
-    if (!viewport || drag || marquee) return;
+    if (!viewport || drag || marquee || markPreview) return;
     const { scrollLeft, clientWidth } = viewport;
     if (x < scrollLeft || x > scrollLeft + clientWidth - 40) {
       viewport.scrollLeft = Math.max(0, x - clientWidth * 0.2);
@@ -190,25 +199,74 @@
   // Drags follow the pointer through window listeners, so they continue
   // outside the timeline without pointer capture.
 
-  // Ruler: scrub the playhead.
   let stopScrub = () => {};
-  function startScrub(event: PointerEvent) {
-    if (event.button !== 0) return;
-    stopScrub();
+  function trackScrub(pointerId: number, update: (x: number) => void, finish?: (commit: boolean) => void) {
     onScrub?.(true);
-    onSeek(Math.min(timeAt(event.clientX), duration));
-    const move = (e: PointerEvent) => onSeek(Math.min(timeAt(e.clientX), duration));
-    const up = () => {
+    const move = (e: PointerEvent) => {
+      if (e.pointerId === pointerId) update(e.clientX);
+    };
+    const up = (e?: PointerEvent) => {
+      if (e && e.pointerId !== pointerId) return;
       window.removeEventListener("pointermove", move);
       window.removeEventListener("pointerup", up);
       window.removeEventListener("pointercancel", up);
       stopScrub = () => {};
       onScrub?.(false);
+      finish?.(e?.type === "pointerup");
     };
     stopScrub = up;
     window.addEventListener("pointermove", move);
     window.addEventListener("pointerup", up);
     window.addEventListener("pointercancel", up);
+  }
+
+  // The entire ruler, including the coloured lines, seeks without snapping.
+  function startScrub(event: PointerEvent) {
+    if (event.button !== 0) return;
+    stopScrub();
+    const scrub = (x: number) => onSeek(Math.min(timeAt(x), duration));
+    scrub(event.clientX);
+    trackScrub(event.pointerId, scrub);
+  }
+
+  function startMarkDrag(event: PointerEvent, edge: "in" | "out") {
+    if (event.button !== 0 || cancelEdit) return;
+    stopScrub();
+    const start = savedIn;
+    const end = savedOut;
+    const point = edge === "in" ? start : end;
+    const other = edge === "in" ? end : start;
+    if (point === null) return;
+    onJump(point);
+    if (!onMoveMarks) return;
+
+    // Apply the grab offset before timeAt clamps to zero, so either side can reach the start.
+    const grabOffsetPx = (timeAt(event.clientX) - point) * pxPerSecond;
+    let moved = false;
+    markPreview = { start, end };
+    trackScrub(event.pointerId, (x) => {
+      if (!moved && Math.abs(x - event.clientX) < DRAG_THRESHOLD_PX) return;
+      moved = true;
+      const next = Math.min(timeAt(x - grabOffsetPx), duration);
+      if (other !== null) {
+        markPreview = { start: Math.min(next, other), end: Math.max(next, other) };
+      } else if (next === duration || (edge === "out" && next > 0)) {
+        markPreview = { start: null, end: next };
+      } else {
+        markPreview = { start: next, end: null };
+      }
+      onSeek(next);
+    }, (commit) => {
+      const preview = markPreview;
+      markPreview = null;
+      if (!moved || !preview) return;
+      const collapsed = preview.start !== null && preview.end !== null && preview.end - preview.start < 1e-6;
+      if (commit && onMoveMarks && savedIn === start && savedOut === end && !collapsed) {
+        onMoveMarks(preview.start, preview.end);
+      } else {
+        onSeek(point);
+      }
+    });
   }
 
   /** Block remote replacement during an edit. Drag previews never change the saved timeline. */
@@ -523,6 +581,32 @@
 
 <svelte:window onkeydown={cancelGesture} onblur={cancelGesture} ondragend={() => (materialDropIndex = null)} />
 
+{#snippet pointMark(point: number, edge: "in" | "out")}
+  {@const isIn = edge === "in"}
+  {@const label = (isIn ? "入点 " : "出点 ") + formatTimecode(point, 2)}
+  <!-- When both lines fit under the pointer, give each half of the track. -->
+  <button
+    type="button"
+    class="point-mark"
+    class:in-mark={isIn}
+    class:out-mark={!isIn}
+    class:movable={!!onMoveMarks}
+    style:left="{point * pxPerSecond}px"
+    style:width="{MARK_WIDTH}px"
+    style:--hit-top="{RULER_HEIGHT + (closeMarks && !isIn ? TRACK_HEIGHT / 2 : 0)}px"
+    style:height="{closeMarks ? TRACK_HEIGHT / 2 : TRACK_HEIGHT}px"
+    style:--line-height="{RULER_HEIGHT + TRACK_HEIGHT}px"
+    title="{label} · 点击定位{onMoveMarks ? '，拖动调整，按 M 取消该点' : ''}"
+    aria-label="跳到{label}"
+    data-in-mark={isIn ? "" : undefined}
+    data-out-mark={isIn ? undefined : ""}
+    onpointerdown={(event) => startMarkDrag(event, edge)}
+    onclick={(event) => { if (event.detail === 0) onJump(point); }}
+  >
+    <span>{isIn ? "{" : "}"}</span>
+  </button>
+{/snippet}
+
 <div class="timeline" title="在轨道空白处拖动框选，Ctrl / Cmd / Shift 点击增减选择，拖动所选片段一起移动，Esc 取消选择">
   <div class="labels">
     <div class="label ruler-label" style:height="{RULER_HEIGHT}px">时间</div>
@@ -655,16 +739,10 @@
         <div class="range-span" style:left="{inPoint * pxPerSecond}px" style:width="{(outPoint - inPoint) * pxPerSecond}px" style:top="{RULER_HEIGHT}px" data-range-span></div>
       {/if}
       {#if inPoint !== null}
-        <!-- svelte-ignore a11y_click_events_have_key_events -->
-        <!-- svelte-ignore a11y_no_static_element_interactions -->
-        <button type="button" class="point-mark in-mark" style:left="{inPoint * pxPerSecond}px" title="入点 {formatTimecode(inPoint, 2)}" aria-label="跳到入点 {formatTimecode(inPoint, 2)}" onclick={() => onSeek(inPoint)} data-in-mark>
-          <span>{"{"}</span>
-        </button>
+        {@render pointMark(inPoint, "in")}
       {/if}
       {#if outPoint !== null}
-        <button type="button" class="point-mark out-mark" style:left="{outPoint * pxPerSecond}px" title="出点 {formatTimecode(outPoint, 2)}" aria-label="跳到出点 {formatTimecode(outPoint, 2)}" onclick={() => onSeek(outPoint)} data-out-mark>
-          <span>{"}"}</span>
-        </button>
+        {@render pointMark(outPoint, "out")}
       {/if}
       <div class="playhead" style:left="{time * pxPerSecond}px">
         <span></span>
@@ -996,36 +1074,39 @@
     background: #0a84ff;
   }
 
-  /* Export in/out points: the bracket face sits on the ruler, the stem runs the tracks. */
+  /* Only the track catches the pointer. The line and bracket extend over the ruler. */
   .point-mark {
     position: absolute;
-    top: 0;
-    bottom: 0;
+    top: var(--hit-top);
     z-index: 39;
-    width: 0;
+    transform: translateX(-50%);
     padding: 0;
     border: 0;
     background: none;
     color: #22c55e;
     cursor: pointer;
-    pointer-events: auto;
+    touch-action: none;
   }
+
+  .point-mark.movable { cursor: ew-resize; }
+  .point-mark:hover, .point-mark:focus-visible { background: rgb(255 255 255 / 16%); }
 
   .point-mark::before {
     content: "";
     position: absolute;
-    top: 0;
-    bottom: 0;
-    left: 0;
+    top: calc(-1 * var(--hit-top));
+    height: var(--line-height);
+    left: 50%;
     width: 2px;
     margin-left: -1px;
     background: currentColor;
+    pointer-events: none;
   }
 
   .point-mark span {
     position: absolute;
-    top: 0;
-    left: 0;
+    top: calc(-1 * var(--hit-top));
+    left: 50%;
     transform: translateX(-50%);
     font: 700 13px/24px ui-monospace, monospace;
     pointer-events: none;

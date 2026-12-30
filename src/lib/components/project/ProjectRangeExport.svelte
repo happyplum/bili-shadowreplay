@@ -68,14 +68,18 @@
     if (inPoint === null || outPoint === null) return "移到另一端按 M 完成选区，原位再按可取消打点。";
     if (outPoint <= inPoint) return "出点必须晚于入点，请在入点之后重新设出点。";
     if (outPoint > duration) return "出点超出了切片长度，请重新设出点。";
-    return `选中 ${formatTimecode(outPoint - inPoint, 2)} · 按 M 调整较近的一端。原位再按可取消该点。`;
+    return `选中 ${formatTimecode(outPoint - inPoint, 2)} · 按 M 调整较近的一端。主轨上的标记线可拖动，点击后按 M 取消该点。`;
   });
 
   function currentPosition() {
     return Math.max(0, Math.min(time, duration));
   }
 
-  function setMarks(start: number | null, end: number | null) {
+  export function canMoveMarks() {
+    return canMark;
+  }
+
+  export function setMarks(start: number | null, end: number | null) {
     if (!canMark) return;
     createdId = null;
     result = "";

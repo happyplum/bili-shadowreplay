@@ -24,9 +24,15 @@ dom.window.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener() {} };
 for (const key of ["window", "document", "navigator", "localStorage", "location", "Element", "Node", "Text", "Comment", "HTMLElement", "HTMLMediaElement", "HTMLVideoElement", "HTMLCanvasElement", "MutationObserver", "getComputedStyle", "requestAnimationFrame", "cancelAnimationFrame"]) {
   Object.defineProperty(globalThis, key, { configurable: true, value: key === "window" ? dom.window : dom.window[key] });
 }
-// jsdom has no layout, so the timeline's waveform-resize observer never fires.
+// Give the 60-second timeline a scale of 10 px/s. jsdom has no layout.
 dom.window.HTMLCanvasElement.prototype.getContext = () => null;
-globalThis.ResizeObserver = class { observe() {} unobserve() {} disconnect() {} };
+globalThis.ResizeObserver = class {
+  observe(element) {
+    if (element.classList.contains("viewport")) Object.defineProperty(element, "clientWidth", { value: 648 });
+  }
+  unobserve() {}
+  disconnect() {}
+};
 
 // Compile the real components to real ES modules on disk, so every import is a
 // real Node module with live bindings (no vm, no export snapshots).
@@ -95,6 +101,8 @@ test("the one in point and out point land on the timeline as marks and export as
         get outPoint() { return state.outPoint; },
         selectedClipIds: [],
         onSeek: (time) => (state.time = time),
+        onJump: (time) => (state.time = time),
+        get onMoveMarks() { return toolbar.canMoveMarks() ? toolbar.setMarks : undefined; },
         onGesture() {}, onCommit() {}, onSelectClips() {}, onDropMaterial() {}, onZoom() {},
       },
     });
@@ -140,6 +148,33 @@ test("the one in point and out point land on the timeline as marks and export as
     assert.equal(exportButton().disabled, false);
     assert.match(button("设入点").textContent, /0:0?5\.00/);
 
+    // Scrubbing just beside the mark is precise. A drag on the mark preserves
+    // the grab offset, previews before release, and doesn't change the clips.
+    const pointer = (target, type, clientX) => flushSync(() => {
+      target.dispatchEvent(new window.MouseEvent(type, { clientX, bubbles: true }));
+    });
+    assert.equal(pps(), 10);
+    pointer(doc.querySelector(".ruler"), "pointerdown", 52);
+    pointer(window, "pointerup", 52);
+    assert.equal(state.time, 5.2);
+    pointer(doc.querySelector("[data-in-mark]"), "pointerdown", 52);
+    assert.equal(state.time, 5);
+    pointer(window, "pointermove", 82);
+    assert.deepEqual(marks(), { in: [8], out: [20], span: [[8, 12]] });
+    assert.equal(state.inPoint, 5);
+    pointer(window, "pointercancel", 82);
+    assert.deepEqual(marks(), { in: [5], out: [20], span: [[5, 15]] });
+    pointer(doc.querySelector("[data-out-mark]"), "pointerdown", 200);
+    pointer(window, "pointermove", 30);
+    pointer(window, "pointerup", 30);
+    assert.deepEqual([state.inPoint, state.outPoint, state.time], [3, 5, 3]);
+    // Grabbing three pixels left of the line must still allow reaching zero.
+    pointer(doc.querySelector("[data-in-mark]"), "pointerdown", 27);
+    pointer(window, "pointermove", -15);
+    pointer(window, "pointerup", -15);
+    assert.deepEqual([state.inPoint, state.outPoint, state.time], [0, 5, 0]);
+    assert.equal(timeline.clips[0].end, duration);
+
     // SC2: re-marking replaces the earlier point; one mark each, never two.
     state.time = 8;
     flushSync(() => button("设入点").click());
@@ -177,6 +212,7 @@ test("the one in point and out point land on the timeline as marks and export as
     assert.equal(button("设入点").disabled, true);
     assert.equal(button("设出点").disabled, true);
     assert.equal(button("快速打点").disabled, true);
+    assert.equal(doc.querySelector("[data-in-mark]").classList.contains("movable"), false);
     assert.match(doc.querySelector(".range-result").textContent, /正在导出/);
     state.time = 12;
     flushSync(() => button("设入点").click());
