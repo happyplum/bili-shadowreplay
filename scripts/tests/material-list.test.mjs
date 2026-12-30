@@ -18,7 +18,7 @@ before(async () => {
         if (id === entry) return `\0${id}`;
         if (id === "./events" && importer?.endsWith("/invoker.ts")) return "\0events";
         if (id === "lucide-svelte") return "\0icons";
-        if (/\/(ImportVideoDialog|UploadEditor|UploadSourceDialog)\.svelte$/.test(id)) return "\0dialog";
+        if (/\/(ImportVideoDialog|UploadEditor|UploadSourceDialog|MaterialPlaybackControls)\.svelte$/.test(id)) return "\0dialog";
       },
       load(id) {
         if (id === "\0events") return "export async function listen() { return () => {}; }";
@@ -188,6 +188,32 @@ test("material covers skip empty paths and recover on the next list refresh", as
   window.document.dispatchEvent(new window.Event("visibilitychange"));
   await settle();
   assert.deepEqual(covers(), [shared, shared, ""]);
+});
+
+test("clicking a material thumbnail plays that source in place without selecting the checkbox", async t => {
+  const window = await materialPage(t);
+  const media = window.HTMLMediaElement.prototype;
+  const played = [];
+  media.play = async function () { played.push(this.src); };
+  media.pause = media.load = () => {};
+  const button = window.document.querySelector('button[aria-label="封面预览「clip 1」"]');
+  button.querySelector("img").click();
+  await settle();
+  assert.deepEqual(played, ["http://127.0.0.1:7777/output/1.mp4"]);
+  assert.equal(window.localStorage.getItem("material:last-clicked-id"), "1");
+  assert.equal(button.closest("tr").querySelector('input[type="checkbox"]').checked, false);
+  window.document.querySelector('button[aria-label="关闭预览"]').click();
+  await settle();
+  assert.equal(window.document.querySelector("video"), null);
+});
+
+test("empty projects keep editing available but cannot start thumbnail playback", async t => {
+  const window = await materialPage(t, () => [{
+    id: 3, title: "empty", note: "", clip_count: 0, duration: 0, display_cover: "",
+  }], "project");
+  const row = window.document.querySelector("tbody tr");
+  assert.equal(row.querySelector('button[aria-label="封面预览「empty」"]').disabled, true);
+  assert.equal(row.querySelector('button[title="编辑切片"]').disabled, false);
 });
 
 test("upload covers share encoded paths but keep each draft's own version", async t => {

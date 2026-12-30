@@ -4,6 +4,9 @@
   import { createNoteEditor } from "../lib/note-editor.svelte";
   import { invoke, withOutputCovers } from "../lib/invoker";
   import type { ProjectItem } from "../lib/interface";
+  import { projectPreview, type PreviewSource } from "../lib/video-preview";
+  import PreviewThumbnail from "../lib/components/PreviewThumbnail.svelte";
+  import VideoPreview from "../lib/components/VideoPreview.svelte";
   import PageTitlebar from "../lib/components/PageTitlebar.svelte";
   import BatchActionLayout from "../lib/components/BatchActionLayout.svelte";
   import DeleteConfirmModal from "../lib/components/DeleteConfirmModal.svelte";
@@ -29,6 +32,7 @@
   }
 
   let projects: ProjectRow[] = $state([]);
+  let playback = $state.raw<PreviewSource | null>(null);
   let loading = $state(true);
   let loadError = $state("");
   let search = $state("");
@@ -282,27 +286,32 @@
                     />
                   </td>
                   <td class="px-4 py-2.5">
-                    <button
-                      class="flex w-full items-center gap-3 text-left"
-                      title="编辑切片"
-                      onclick={() => openProject(project.id)}
-                    >
-                      <div class="flex h-10 w-16 flex-shrink-0 items-center justify-center overflow-hidden rounded-[6px] border border-line bg-sunken">
+                    <div class="flex items-center gap-3">
+                      <PreviewThumbnail
+                        label={`封面预览「${project.title || "未命名切片"}」`}
+                        disabledReason={project.clip_count > 0 ? "" : "切片暂无片段"}
+                        onclick={() => (playback = projectPreview(project))}
+                      >
                         {#if project.coverUrl}
-                          <img src={project.coverUrl} alt="封面" class="h-full w-full object-cover" />
-                        {:else}
+                          <img src={project.coverUrl} alt="封面" class="h-full w-full object-cover" onerror={() => (project.coverUrl = "")} />
+                        {:else if !project.clip_count}
                           <Clapperboard class="h-4 w-4 text-fg-faint" />
                         {/if}
-                      </div>
-                      <div class="min-w-0 flex-1">
+                      </PreviewThumbnail>
+                      <button
+                        type="button"
+                        class="min-w-0 flex-1 text-left"
+                        title="编辑切片"
+                        onclick={() => openProject(project.id)}
+                      >
                         <p class="truncate text-[12px] font-medium text-fg" title={project.title}>
                           {project.title || "未命名切片"}
                         </p>
                         <p class="truncate text-[11px] text-fg-muted" title={project.note}>
                           {project.note || "无备注"}
                         </p>
-                      </div>
-                    </button>
+                      </button>
+                    </div>
                   </td>
                   <td class="px-4 py-2.5">
                     <div class="flex items-center gap-2 text-[12px] text-fg-secondary">
@@ -373,6 +382,10 @@
     </div>
   </div>
 </BatchActionLayout>
+
+{#if playback}
+  <VideoPreview source={playback} onClose={() => (playback = null)} />
+{/if}
 
 {#if projectsToDelete}
   <DeleteConfirmModal

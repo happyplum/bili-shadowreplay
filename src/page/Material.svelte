@@ -5,6 +5,9 @@
   import { createNoteEditor } from "../lib/note-editor.svelte";
   import { invoke, withOutputCovers } from "../lib/invoker";
   import type { VideoItem } from "../lib/interface";
+  import { materialPreview, type PreviewSource } from "../lib/video-preview";
+  import PreviewThumbnail from "../lib/components/PreviewThumbnail.svelte";
+  import VideoPreview from "../lib/components/VideoPreview.svelte";
   import ImportVideoDialog from "../lib/components/ImportVideoDialog.svelte";
   import PageTitlebar from "../lib/components/PageTitlebar.svelte";
   import BatchActionLayout from "../lib/components/BatchActionLayout.svelte";
@@ -32,6 +35,7 @@
   import { requestUpload } from "../lib/uploads";
 
   type MaterialRow = VideoItem & { coverUrl: string };
+  let playback = $state.raw<PreviewSource | null>(null);
   const sortOptions = [
     ["title", "文件名"],
     ["note", "备注"],
@@ -423,8 +427,10 @@
 
                   <td class="px-4 py-2.5 w-64">
                     <div class="flex items-center space-x-3 w-full">
-                      <div
-                        class="flex h-8 w-12 flex-shrink-0 items-center justify-center overflow-hidden rounded-[6px] border border-line bg-sunken"
+                      <PreviewThumbnail
+                        class="h-8 w-12"
+                        label={`封面预览「${video.title || video.file}」`}
+                        onclick={() => (playback = materialPreview(video))}
                       >
                         {#if video.coverUrl}
                           <img
@@ -433,11 +439,8 @@
                             class="w-full h-full object-cover"
                             onerror={() => (video.coverUrl = "")}
                           />
-                        {:else}
-                          <!-- 默认视频图标 -->
-                          <Video class="h-5 w-5 text-fg-faint" />
                         {/if}
-                      </div>
+                      </PreviewThumbnail>
                       <div class="min-w-0 flex-1 w-64">
                         <p
                           class="w-full truncate text-[12px] font-medium text-fg"
@@ -548,6 +551,10 @@
     </div>
   </div>
 </BatchActionLayout>
+
+{#if playback}
+  <VideoPreview source={playback} onClose={() => (playback = null)} />
+{/if}
 
 <!-- Delete Confirmation Modal -->
 {#if pendingDelete}
