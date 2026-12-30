@@ -12,6 +12,16 @@ const middle = { x: 960, y: 540 };
 const text = (overrides = {}) => ({ ...api.newText([], middle, api.TEXT_STYLES[0]), ...overrides });
 const sticker = (overrides = {}) => ({ ...api.newSticker([], middle, "/stickers/1f600.svg"), ...overrides });
 
+test("opening a project requires a known design on cards in either ratio", () => {
+  const card = { design: "live", detail: "", icon: "none", accent: "#98F5D6" };
+  const project = { version: 1, covers: { wide: [text()], home: [text({ card })] } };
+  assert.equal(api.readCoverProject(project), project);
+  delete card.design;
+  assert.throws(() => api.readCoverProject(project), /信息卡样式/);
+  project.covers = { wide: [text({ card: { ...card, design: "unknown" } })], home: [] };
+  assert.throws(() => api.readCoverProject(project), /信息卡样式/);
+});
+
 test("text is as wide as its widest line plus the outline", () => {
   const t = text({ content: "ab\nabcd", fontSize: 100, stroke: "#000", strokeWidth: 0.1, background: null });
   const layout = api.layoutText(t, measure);

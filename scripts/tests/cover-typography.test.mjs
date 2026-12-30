@@ -43,18 +43,6 @@ const text = () => ({
   rotation: 30, align: "left", bold: false,
 });
 
-test("old cover cards without a design keep their original metrics", () => {
-  const el = { ...text(), content: "导航", fontSize: 60, background: "#10223A",
-    card: { detail: "原路返回", icon: "signal", accent: "#98F5D6" } };
-  const card = api.layoutCard(el, (s, font) => s.length * parseFloat(font.replace("bold ", "")));
-  assert.equal(card.width, 60 * 0.68 * 4 + 60 * 1.65 + 60);
-  assert.equal(card.height, 171);
-  assert.equal(card.tracking, 0);
-  assert.equal(card.plates.length, 1);
-  assert.equal(card.plates[0].radius, 60 * 0.28);
-  assert.equal(card.mark.size, 72);
-});
-
 test("broadcast plates, glyph tracking and detail baselines match while editing and drawing", async (t) => {
   const measure = (s, font, tracking = 0) => s.length * (parseFloat(font.replace("bold ", "")) + tracking);
   t.mock.method(window.HTMLCanvasElement.prototype, "getContext", () => ({
@@ -162,7 +150,8 @@ test("shared toolbar edits tracking and emphasis without exposing them on cards"
   input("强调文字", "");
   assert.equal(edits.at(-1).emphasis, undefined);
   await cleanup();
-  const removeCard = api.panel({ ...props, text: { ...el, card: {} } }, api.ElementToolbar);
+  const card = { design: "story", detail: "", icon: "none", accent: "#98F5D6" };
+  const removeCard = api.panel({ ...props, text: { ...el, card } }, api.ElementToolbar);
   assert.equal(query(button), null);
   await removeCard();
 });

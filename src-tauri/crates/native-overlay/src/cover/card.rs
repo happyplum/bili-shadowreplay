@@ -38,7 +38,6 @@ struct Metrics {
 
 #[derive(Deserialize)]
 struct Designs {
-    legacy: Metrics,
     live: Metrics,
     story: Metrics,
     punch: Metrics,
@@ -48,11 +47,10 @@ static DESIGNS: LazyLock<Designs> = LazyLock::new(|| {
     serde_json::from_str(include_str!("../card-designs.json")).expect("bundled card designs")
 });
 
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Card {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub design: Option<CardDesign>,
+    pub design: CardDesign,
     #[serde(default)]
     pub detail: String,
     #[serde(default)]
@@ -85,10 +83,9 @@ impl Card {
         }
         let em = text.font_size;
         let metrics = match self.design {
-            None => &DESIGNS.legacy,
-            Some(CardDesign::Live) => &DESIGNS.live,
-            Some(CardDesign::Story) => &DESIGNS.story,
-            Some(CardDesign::Punch) => &DESIGNS.punch,
+            CardDesign::Live => &DESIGNS.live,
+            CardDesign::Story => &DESIGNS.story,
+            CardDesign::Punch => &DESIGNS.punch,
         };
         let mark = self.icon();
         let gutter = if mark.is_some() {
@@ -104,30 +101,20 @@ impl Card {
             .set_font_style(FontStyle::normal());
         let bg = text.ink.background.as_deref().map(color).transpose()?;
         let accent = match self.accent.as_deref() {
-            Some(rgb) if mark.is_some() || self.design.is_some() => color(rgb)?,
-            _ => title_style.color(),
+            Some(rgb) => color(rgb)?,
+            None => title_style.color(),
         };
-        let punch = self.design == Some(CardDesign::Punch) && bg.is_some();
-        if let (Some(bg), Some(design)) = (bg, self.design) {
-            detail_style.set_color(if design == CardDesign::Punch {
-                bg
-            } else {
-                accent
-            });
+        let punch = self.design == CardDesign::Punch && bg.is_some();
+        if let Some(bg) = bg {
+            detail_style.set_color(if punch { bg } else { accent });
         }
         let rows = text
             .content
             .split('\n')
             .map(|s| line(s, &title_style, fonts))
             .collect::<Vec<_>>();
-        let detail = (!self.detail.trim().is_empty()).then(|| {
-            let copy = if self.design.is_some() {
-                self.detail.trim()
-            } else {
-                &self.detail
-            };
-            line(copy, &detail_style, fonts)
-        });
+        let copy = self.detail.trim();
+        let detail = (!copy.is_empty()).then(|| line(copy, &detail_style, fonts));
         let top = metrics.pad_y * em;
         let line_height = 1.25 * em;
         let face_height = line_height * rows.len() as f32 + 2. * top;
@@ -163,20 +150,20 @@ impl Card {
                 canvas.draw_round_rect(Rect::from_xywh(x, y, w, h), r, r, &pen);
             };
             match self.design {
-                Some(CardDesign::Live) => {
+                CardDesign::Live => {
                     let rail = if mark.is_some() { gutter } else { rule };
                     plate(0., 0., width, height, radius, accent);
                     plate(rail, 0., width - rail, height, radius, bg);
                     icon_center = rail / 2.;
                     icon_fill = bg;
                 }
-                Some(CardDesign::Punch) => {
+                CardDesign::Punch => {
                     plate(0., 0., width, height, radius, accent);
                     plate(gutter, 0., width - gutter, face_height, radius, bg);
                     icon_center = gutter / 2.;
                     icon_fill = bg;
                 }
-                Some(CardDesign::Story) => {
+                CardDesign::Story => {
                     plate(0., 0., width, height, radius, bg);
                     let length = (1.6 * em).min(width / 2.);
                     plate((width - length) / 2., 0., length, rule, 0., accent);
@@ -191,7 +178,6 @@ impl Card {
                         );
                     }
                 }
-                None => plate(0., 0., width, height, radius, bg),
             }
         }
         if let Some(path) = mark {
@@ -227,30 +213,33 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_explicit_card_designs_draw_broadcast_plates() {
+    fn cards_require_a_known_design() {
+        for value in [
+            serde_json::json!({}),
+            serde_json::json!({"design":"unknown"}),
+        ] {
+            assert!(serde_json::from_value::<Card>(value).is_err());
+        }
+    }
+
+    #[test]
+    fn card_designs_draw_distinct_broadcast_plates() {
         let mut text: Text = serde_json::from_value(serde_json::json!({
             "font":"","fontSize":60,"align":"left","bold":true,"fill":"#FFFFFF",
             "background":"#10223A","strokeWidth":0,"shadow":false,"content":"Go",
-            "card":{"detail":"Replay","accent":"#98F5D6","icon":"signal"}
+            "card":{"design":"live","detail":"Replay","accent":"#98F5D6","icon":"signal"}
         }))
         .unwrap();
-        let legacy = serde_json::to_value(&text).unwrap();
-        assert!(legacy["card"].get("design").is_none());
-        let mut invalid = legacy["card"].clone();
-        invalid["design"] = serde_json::json!("unknown");
-        assert!(serde_json::from_value::<Card>(invalid).is_err());
 
         let fonts = fonts();
         let accent = color("#98F5D6").unwrap();
         let base = color("#10223A").unwrap();
         for (design, left, top, foot) in [
-            (None, base, base, base),
-            (Some("live"), accent, base, base),
-            (Some("story"), base, accent, base),
-            (Some("punch"), accent, base, accent),
+            (CardDesign::Live, accent, base, base),
+            (CardDesign::Story, base, accent, base),
+            (CardDesign::Punch, accent, base, accent),
         ] {
-            text.card.as_mut().unwrap().design =
-                serde_json::from_value(serde_json::json!(design)).unwrap();
+            text.card.as_mut().unwrap().design = design;
             let mut surface = surfaces::raster_n32_premul((1000, 400)).unwrap();
             let canvas = surface.canvas();
             canvas.translate((500., 200.));
@@ -269,7 +258,7 @@ mod tests {
         let mut value = serde_json::json!({
             "kind":"text","id":1,"x":400,"y":300,"rotation":0,"font":"","fontSize":60,
             "align":"left","bold":true,"fill":"#FFFFFE","strokeWidth":0,"shadow":false,
-            "background":"#10223A","content":"Go","card":{}
+            "background":"#10223A","content":"Go","card":{"design":"live"}
         });
         let size = |value: &serde_json::Value| {
             let e: Element = serde_json::from_value(value.clone()).unwrap();
@@ -284,7 +273,7 @@ mod tests {
             value["card"]["icon"] = serde_json::json!(icon);
             let marked = size(&value);
             assert_eq!(marked.1, full.1);
-            assert!((marked.0 - full.0 - 49.5).abs() <= 0.5);
+            assert!((marked.0 - full.0 - 54.).abs() <= 0.5);
         }
     }
 }

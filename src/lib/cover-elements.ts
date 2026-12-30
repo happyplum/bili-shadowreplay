@@ -63,14 +63,9 @@ interface Placement {
 
 import cardIcons from "../../src-tauri/crates/native-overlay/src/card-icons.json";
 import cardDesigns from "../../src-tauri/crates/native-overlay/src/card-designs.json";
-export { cardIcons };
-export function isCardDesign(value: unknown): value is NonNullable<TextCard["design"]> {
-  return typeof value === "string" && value !== "legacy" && Object.prototype.hasOwnProperty.call(cardDesigns, value);
-}
 
 export interface TextCard {
-  /** Frozen at application time. Missing on cards created before broadcast layouts. */
-  design?: Exclude<keyof typeof cardDesigns, "legacy">;
+  design: keyof typeof cardDesigns;
   icon: keyof typeof cardIcons | "none";
   detail: string;
   accent: string;
@@ -173,6 +168,21 @@ export interface CoverProject {
   syncCovers: boolean;
 }
 
+/** Reject unsupported layouts before either cover reaches the renderer. */
+export function readCoverProject(project: CoverProject): CoverProject {
+  if (project?.version !== 1) throw new Error("不支持的封面工程版本");
+  for (const elements of [project.covers.wide, project.covers.home]) {
+    for (const element of elements) {
+      if (element.kind !== "text" || !element.card) continue;
+      const { design } = element.card;
+      if (typeof design !== "string" || !Object.prototype.hasOwnProperty.call(cardDesigns, design)) {
+        throw new Error("不支持的封面信息卡样式");
+      }
+    }
+  }
+  return project;
+}
+
 export function styleOf(style: TextStyle): TextStyle {
   const { fill, stroke, strokeWidth, background, shadow } = style;
   return { fill, stroke, strokeWidth, background, shadow };
@@ -249,7 +259,7 @@ export function layoutText(text: TextElement, measure: Measure, cardTracking?: n
 export function layoutCard(text: TextElement, measure: Measure) {
   const em = text.fontSize;
   const { design, icon } = text.card;
-  const metrics = isCardDesign(design) ? cardDesigns[design] : cardDesigns.legacy;
+  const metrics = cardDesigns[design];
   const tracking = metrics.tracking * em;
   const title = layoutText(text, measure, tracking);
   const detail = text.card.detail?.trim() ?? "";
@@ -287,13 +297,11 @@ export function layoutCard(text: TextElement, measure: Measure) {
     iconFill = detailFill = bg;
   } else if (bg) {
     plates.push({ x: 0, y: 0, width, height, radius, fill: bg });
-    if (design === "story") {
-      // A short chapter rule on the center axis and a hairline after the mark.
-      const length = Math.min(1.6 * em, width / 2);
-      plates.push({ x: (width - length) / 2, y: 0, width: length, height: rule, radius: 0, fill: accent });
-      if (marked) plates.push({ x: gutter + 0.18 * em, y: top, width: rule / 2, height: height - 2 * top, radius: 0, fill: accent });
-      detailFill = accent;
-    }
+    // Story: a short chapter rule on the center axis and a hairline after the mark.
+    const length = Math.min(1.6 * em, width / 2);
+    plates.push({ x: (width - length) / 2, y: 0, width: length, height: rule, radius: 0, fill: accent });
+    if (marked) plates.push({ x: gutter + 0.18 * em, y: top, width: rule / 2, height: height - 2 * top, radius: 0, fill: accent });
+    detailFill = accent;
   }
   const iconSize = metrics.iconSize * em;
   const mark = marked ? {

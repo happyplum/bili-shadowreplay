@@ -41,7 +41,7 @@
     targetBlocker,
   } from "../../uploads";
   import type { AccountOption } from "../../account-options";
-  import type { CoverProject } from "../../cover-elements";
+  import { readCoverProject, type CoverProject } from "../../cover-elements";
   import CoverEditor from "../cover/CoverEditor.svelte";
   import TypeSelect from "../TypeSelect.svelte";
   import TagInput from "../TagInput.svelte";
@@ -216,8 +216,7 @@
       if (!editorProject && base.cover_project) {
         const response = await fetch(await get_static_url("output", base.cover_project));
         if (!response.ok) throw new Error(`HTTP ${response.status}`);
-        editorProject = await response.json();
-        if (editorProject?.version !== 1) throw new Error("不支持的封面工程版本");
+        editorProject = readCoverProject(await response.json());
       }
       showCoverEditor = true;
     } catch (error) {
