@@ -55,7 +55,7 @@ ring = "0.17"
 keyring = { version = "4.2", optional = true }
 async-trait = { workspace = true }
 uuid = { workspace = true }
-axum = { version = "0.7", features = ["macros"] }
+axum = "0.7"
 tower-http = { version = "0.6", features = ["cors", "fs"] }
 futures = "0.3"
 url = "2.5.4"
@@ -65,19 +65,13 @@ tempfile = "3.20.0"
 fontdb = { version = "0.23", default-features = false, features = ["fs", "fontconfig"] }
 ttf-parser = { version = "0.25", default-features = false, features = ["std"] }
 sentry = { version = "0.46.0", features = ["log", "logs"] }
-# Use Rig's core crate directly. The facade crate enables every provider and
-# vector-store integration by default, which would add unnecessary native
-# dependencies to the desktop application.
-rig-core = { version = "0.40.0", default-features = false, features = ["derive", "rustls"] }
 
 [dev-dependencies]
 hound = "3.5.1"
 axum = { version = "0.7", features = ["multipart"] }
 # Dependency crates do not inherit cfg(test); opt in only for application tests.
 ffmpeg_utils = { path = "crates/ffmpeg_utils", features = ["cli-test-oracles"] }
-rig-core = { version = "0.40.0", default-features = false, features = ["test-utils"] }
 tokio = { version = "1.27.0", features = ["test-util"] }
-tower = { version = "0.5", features = ["util"] }
 
 [target.'cfg(windows)'.dependencies]
 # The normal Windows application includes GPU composition. Runtime probes
@@ -89,7 +83,6 @@ native-overlay = { path = "crates/native-overlay", features = ["vulkan"] }
 ffmpeg_utils = { path = "crates/ffmpeg_utils", features = ["vulkan-video"] }
 native-overlay = { path = "crates/native-overlay", features = ["vulkan"] }
 libc = "0.2"
-plist = "1.7"
 
 [features]
 # this feature is used for production builds or when `devPath` points to the filesystem

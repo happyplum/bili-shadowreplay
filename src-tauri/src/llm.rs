@@ -1,14 +1,7 @@
 //! Single-request text and vision calls for upload covers.
 
 use crate::config::{LlmConfig, LlmConnection, LlmProvider};
-use rig_core::{
-    agent::AgentBuilder,
-    client::{CompletionClient, Nothing},
-    completion::{CompletionModel, Message, Prompt},
-    message::{ImageMediaType, UserContent},
-    providers::{ollama, openai, openrouter},
-    OneOrMany,
-};
+use serde_json::{json, Value};
 
 pub(crate) struct LlmImage {
     pub mime_type: String,
@@ -40,15 +33,13 @@ pub(crate) async fn llm_prompt_with_images(
     .await
 }
 
-fn image_media_type(mime_type: &str) -> Result<ImageMediaType, String> {
+fn image_media_type(mime_type: &str) -> Result<&'static str, String> {
     match mime_type.trim().to_ascii_lowercase().as_str() {
-        "image/png" => Ok(ImageMediaType::PNG),
-        "image/jpg" | "image/jpeg" => Ok(ImageMediaType::JPEG),
-        "image/gif" => Ok(ImageMediaType::GIF),
-        "image/webp" => Ok(ImageMediaType::WEBP),
-        mime => Err(format!(
-            "Unsupported image media type: {mime}. Use PNG, JPEG, GIF, or WebP."
-        )),
+        "image/png" => Ok("image/png"),
+        "image/jpg" | "image/jpeg" => Ok("image/jpeg"),
+        "image/gif" => Ok("image/gif"),
+        "image/webp" => Ok("image/webp"),
+        _ => Err("不支持的图片格式，请使用 PNG、JPEG、GIF 或 WebP".into()),
     }
 }
 
@@ -59,86 +50,103 @@ async fn complete(
     prompt: &str,
     images: &[LlmImage],
 ) -> Result<String, String> {
-    let mut contents = Vec::with_capacity(1 + images.len());
-    contents.push(UserContent::text(prompt.to_string()));
+    let ollama = connection.provider == LlmProvider::Ollama;
+    let mut body = json!({
+        "model": model,
+        "stream": false,
+        "messages": [
+            {"role": "system", "content": preamble},
+            {"role": "user", "content": prompt},
+        ],
+    });
+    let mut parts = Vec::with_capacity(images.len() + 1);
     for image in images {
         let data = image
             .data
             .split_once("base64,")
             .map_or(image.data.as_str(), |(_, payload)| payload)
             .trim();
-        if !data.is_empty() {
-            let media_type = image_media_type(&image.mime_type)?;
-            contents.push(UserContent::image_base64(
-                data.to_string(),
-                Some(media_type),
-                None,
-            ));
+        if data.is_empty() {
+            continue;
+        }
+        let media_type = image_media_type(&image.mime_type)?;
+        parts.push(if ollama {
+            json!(data)
+        } else {
+            json!({"type": "image_url", "image_url": {
+                "url": format!("data:{media_type};base64,{data}")
+            }})
+        });
+    }
+    if !parts.is_empty() {
+        let user = &mut body["messages"][1];
+        if ollama {
+            user["images"] = Value::Array(parts);
+        } else {
+            parts.insert(0, json!({"type": "text", "text": prompt}));
+            user["content"] = Value::Array(parts);
         }
     }
-    let message = Message::User {
-        content: OneOrMany::many(contents).map_err(|e| e.to_string())?,
-    };
-    let LlmConnection {
-        provider,
-        endpoint,
-        api_key,
-    } = connection;
-    match provider {
-        LlmProvider::Ollama => {
-            let client = ollama::Client::builder()
-                .api_key(Nothing)
-                .base_url(endpoint)
-                .build()
-                .map_err(|e| e.to_string())?;
-            prompt_model(client.completion_model(model), preamble, message).await
-        }
-        LlmProvider::OpenRouter => {
-            let client = openrouter::Client::builder()
-                .api_key(api_key)
-                .base_url(endpoint)
-                .build()
-                .map_err(|e| e.to_string())?;
-            prompt_model(client.completion_model(model), preamble, message).await
-        }
-        _ => {
-            let client = openai::CompletionsClient::builder()
-                .api_key(api_key)
-                .base_url(endpoint)
-                .build()
-                .map_err(|e| e.to_string())?;
-            prompt_model(client.completion_model(model), preamble, message).await
-        }
-    }
-}
 
-async fn prompt_model<M: CompletionModel + 'static>(
-    model: M,
-    preamble: &str,
-    message: Message,
-) -> Result<String, String> {
-    let client = AgentBuilder::new(model).preamble(preamble).build();
-    client
-        .prompt(message)
-        .max_turns(1)
+    let endpoint = connection.endpoint;
+    let client = reqwest::Client::builder()
+        .build()
+        .map_err(|_| "无法初始化 AI 请求客户端")?;
+    let request = if ollama {
+        client.post(format!("{endpoint}/api/chat"))
+    } else {
+        client
+            .post(format!("{endpoint}/chat/completions"))
+            .bearer_auth(connection.api_key)
+    };
+    // Cover warnings are logged and shown to the user. Keep URLs and response bodies private.
+    let response = request
+        .json(&body)
+        .send()
         .await
-        .map_err(|e| e.to_string())
+        .map_err(|_| "AI 请求失败，请检查网络和服务地址")?;
+    if !response.status().is_success() {
+        return Err(format!(
+            "AI 请求失败（HTTP {}）",
+            response.status().as_u16()
+        ));
+    }
+    let response = response
+        .json::<Value>()
+        .await
+        .map_err(|_| "AI 服务未返回有效的 JSON")?;
+    let content = if ollama {
+        &response["message"]["content"]
+    } else {
+        &response["choices"][0]["message"]["content"]
+    };
+    let text = match content {
+        Value::String(text) => text.clone(),
+        Value::Array(parts) => parts
+            .iter()
+            .filter_map(|part| part["text"].as_str())
+            .collect(),
+        _ => String::new(),
+    };
+    if text.trim().is_empty() {
+        return Err("AI 服务未返回文本内容".into());
+    }
+    Ok(text)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use axum::{http::HeaderMap, routing::post, Json, Router};
-    use serde_json::{json, Value};
 
     #[test]
     fn cover_image_types() {
         for (mime, expected) in [
-            ("image/png", ImageMediaType::PNG),
-            (" IMAGE/JPG ", ImageMediaType::JPEG),
-            ("image/jpeg", ImageMediaType::JPEG),
-            ("image/gif", ImageMediaType::GIF),
-            ("image/webp", ImageMediaType::WEBP),
+            ("image/png", "image/png"),
+            (" IMAGE/JPG ", "image/jpeg"),
+            ("image/jpeg", "image/jpeg"),
+            ("image/gif", "image/gif"),
+            ("image/webp", "image/webp"),
         ] {
             assert_eq!(image_media_type(mime).unwrap(), expected);
         }
@@ -153,8 +161,15 @@ mod tests {
             "/v1/chat/completions",
             post(|headers: HeaderMap, Json(body): Json<Value>| async move {
                 assert_eq!(headers["authorization"], "Bearer fixture-key");
+                assert_eq!(body["model"], "fixture-model");
+                assert_eq!(
+                    body["messages"][0],
+                    json!({"role":"system", "content":"挑选封面"})
+                );
                 let user = &body["messages"][1];
                 assert_eq!(user["role"], "user");
+                assert_eq!(user["content"][0], json!({"type":"text","text":"候选画面"}));
+                assert_eq!(user["content"][1]["type"], "image_url");
                 assert_eq!(
                     user["content"][1]["image_url"]["url"],
                     "data:image/png;base64,AA=="
@@ -197,6 +212,87 @@ mod tests {
                 "收到"
             );
         }
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn ollama_uses_raw_images_and_a_plain_text_repair_without_auth() {
+        let app = Router::new().route(
+            "/local/api/chat",
+            post(|headers: HeaderMap, Json(body): Json<Value>| async move {
+                assert!(!headers.contains_key("authorization"));
+                assert_eq!(body["model"], "fixture-model");
+                assert_eq!(body["stream"], false);
+                assert_eq!(
+                    body["messages"][0],
+                    json!({"role":"system","content":"挑选封面"})
+                );
+                let user = &body["messages"][1];
+                let reply = if user["content"] == "候选画面" {
+                    assert_eq!(user["images"], json!(["AA==", "AQ=="]));
+                    "需要修复"
+                } else {
+                    assert_eq!(user, &json!({"role":"user","content":"修复 JSON"}));
+                    "已修复"
+                };
+                Json(json!({"message":{"role":"assistant","content":reply}}))
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = format!("http://{}/local/", listener.local_addr().unwrap());
+        let server = tokio::spawn(async { axum::serve(listener, app).await.unwrap() });
+        let config = LlmConfig::default()
+            .with_settings(
+                "ollama".into(),
+                Some(endpoint),
+                None,
+                "fixture-model".into(),
+            )
+            .unwrap();
+        let images = ["data:image/jpeg;base64,AA==", " ", " AQ== "].map(|data| LlmImage {
+            mime_type: "image/jpeg".into(),
+            data: data.into(),
+        });
+        assert_eq!(
+            llm_prompt_with_images(&config, "挑选封面", "候选画面", &images)
+                .await
+                .unwrap(),
+            "需要修复"
+        );
+        assert_eq!(
+            llm_prompt(&config, "挑选封面", "修复 JSON").await.unwrap(),
+            "已修复"
+        );
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn cloud_errors_do_not_echo_sensitive_response_data() {
+        let app = Router::new().route(
+            "/v1/chat/completions",
+            post(|Json(body): Json<Value>| async move {
+                assert_eq!(body["messages"][1]["content"], "修复 JSON");
+                (
+                    axum::http::StatusCode::UNAUTHORIZED,
+                    "fixture-key: 修复 JSON",
+                )
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = format!("http://{}/v1/", listener.local_addr().unwrap());
+        let server = tokio::spawn(async { axum::serve(listener, app).await.unwrap() });
+        let config = LlmConfig::default()
+            .with_settings(
+                "custom".into(),
+                Some(endpoint),
+                Some("fixture-key".into()),
+                "fixture-model".into(),
+            )
+            .unwrap();
+        let error = llm_prompt(&config, "挑选封面", "修复 JSON")
+            .await
+            .unwrap_err();
+        assert_eq!(error, "AI 请求失败（HTTP 401）");
         server.abort();
     }
 }

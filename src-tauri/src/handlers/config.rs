@@ -1,4 +1,4 @@
-use crate::config::{Config, LlmConfig, LlmProvider};
+use crate::config::{Config, LlmProvider};
 use crate::events::{AppEvent, DataChange};
 use crate::state::State;
 use tauri::State as TauriState;
@@ -25,11 +25,6 @@ pub async fn update_mcp_server(
         .mcp_server
         .set_enabled(state.inner().clone(), enabled, port)
         .await
-}
-
-#[tauri::command]
-pub async fn get_llm_config(state: TauriState<'_, State>) -> Result<LlmConfig, ()> {
-    Ok(state.config.read().await.llm.redacted())
 }
 
 #[tauri::command]

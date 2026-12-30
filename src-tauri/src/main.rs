@@ -339,7 +339,6 @@ fn setup_invoke_handlers(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<
         crate::handlers::config::get_config,
         crate::handlers::config::get_mcp_server_status,
         crate::handlers::config::update_mcp_server,
-        crate::handlers::config::get_llm_config,
         crate::handlers::config::list_llm_models,
         crate::handlers::config::get_static_port,
         crate::handlers::config::set_output_path,

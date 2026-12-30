@@ -137,7 +137,7 @@ async fn request_frame_suggestion(
                 "请把下面的响应修复成指定结构的合法 JSON。不得增加原响应中没有的内容。\n\n错误：{first_error}\n\n响应：\n{first}\n\n结构：{{\"frame_index\":0,\"style\":\"yellow\",\"position\":{{\"x\":0.5,\"y\":0.78}}}}"
             );
             let repaired = llm_prompt(config, COVER_PREAMBLE, &repair_prompt).await?;
-            parse_json_response(&repaired)
+            parse_json_response(&repaired).map_err(|_| "模型未返回有效的封面设计".to_string())
         }
     }
 }
