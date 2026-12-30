@@ -39,7 +39,7 @@ test("sidebar seeks use source offsets, clip boundaries and the current repeat o
   assert.equal(start(2), null);
 });
 
-test("output settings default for old projects and merge without losing local edits", () => {
+test("omitted output settings use defaults and merge without losing local edits", () => {
   const base = api.parseTimeline('{"clips":[{"id":"a","material_id":1,"start":0,"end":30}]}');
   assert.deepEqual(plain(base.render_settings), { codec: "hevc", priority: "speed", bitrate_kbps: 10000, resolution: "original" });
   const remote = { ...base, render_settings: { codec: "h264", priority: "quality", bitrate_kbps: 12000, resolution: "2k", frame_interpolation: true } };
@@ -50,29 +50,10 @@ test("output settings default for old projects and merge without losing local ed
   assert.deepEqual(plain(api.parseTimeline(JSON.stringify(merged)).render_settings), remote.render_settings);
 });
 
-test("legacy render settings gain codec and priority without losing a chosen bitrate", () => {
-  for (const quality of ["high", "balanced", "compact"]) {
-    for (const bitrate_kbps of [0, 12000]) {
-      const timeline = api.parseTimeline(JSON.stringify({ render_settings: { quality, bitrate_kbps } }));
-      assert.deepEqual(plain(timeline.render_settings), {
-        codec: "hevc",
-        priority: quality === "high" ? "quality" : "speed",
-        bitrate_kbps: bitrate_kbps || 10000,
-        resolution: "original",
-      });
-    }
-  }
-  const explicit = { codec: "h264", priority: "speed", bitrate_kbps: 6000, resolution: "1080p", frame_interpolation: true };
-  assert.deepEqual(plain(api.normalizeRenderSettings({ ...explicit, quality: "high" })), explicit);
-  assert.deepEqual(plain(api.normalizeRenderSettings({ codec: "h264", quality: "high", bitrate_kbps: 0, frame_interpolation: false })), {
-    codec: "h264", priority: "speed", bitrate_kbps: 0, resolution: "original",
-  });
-});
-
-test("timeline settings keep a disabled backend preference and canonicalize CPU to absence", () => {
-  for (const engine of ["amd_frc", "rife_vulkan", "cpu", undefined, "unknown"]) {
+test("timeline settings keep a disabled backend preference and default to CPU", () => {
+  for (const engine of ["amd_frc", "rife_vulkan", undefined]) {
     const parsed = api.parseTimeline(JSON.stringify({
-      render_settings: { frame_interpolation: false, frame_interpolation_engine: engine },
+      clips: [], render_settings: { ...api.defaultRenderSettings(), frame_interpolation: false, frame_interpolation_engine: engine },
     }));
     const expected = plain(api.defaultRenderSettings());
     if (engine === "amd_frc" || engine === "rife_vulkan") expected.frame_interpolation_engine = engine;
@@ -175,13 +156,15 @@ test("trimming stays within the material and keeps a minimum length", () => {
 });
 
 test("invalid saved input cannot silently become an empty edit", () => {
-  assert.deepEqual(plain(api.parseTimeline("")), plain(api.emptyTimeline()));
-  for (const data of ["not json", "null", "[]", '{"clips":{}}']) {
+  assert.deepEqual(plain(api.parseTimeline('{"clips":[]}')), plain(api.emptyTimeline()));
+  for (const data of ["", "not json", "null", "[]", "{}", '{"clips":{}}']) {
     assert.throws(() => api.parseTimeline(data));
   }
-  const previous = { ...timeline([clip("a", 1, 0, 5)]), subtitle_style: { fontSize: 48 } };
-  const opened = api.parseTimeline(JSON.stringify(previous));
-  assert.deepEqual(plain(api.trimClip(opened, "a", "end", 3, 5).subtitle_style), previous.subtitle_style);
+  const current = timeline([clip("a", 1, 0, 5)]);
+  const opened = api.parseTimeline(JSON.stringify({
+    ...current, extra: true, clips: [{ ...current.clips[0], extra: true }],
+  }));
+  assert.deepEqual(plain(opened), plain(current));
 });
 
 test("removing a library material merges into local splits without touching other edits", () => {
@@ -321,7 +304,8 @@ test("fixed output canvases are independent of source orientation and survive re
     for (const [sourceWidth, sourceHeight] of [[1280, 720], [720, 1280], [1080, 1080]]) {
       assert.deepEqual(plain(api.renderDimensions(resolution, sourceWidth, sourceHeight)), { width, height });
     }
-    assert.equal(api.parseTimeline(JSON.stringify({ render_settings: { resolution } })).render_settings.resolution, resolution);
+    const settings = { ...api.defaultRenderSettings(), resolution };
+    assert.equal(api.parseTimeline(JSON.stringify({ clips: [], render_settings: settings })).render_settings.resolution, resolution);
   }
 });
 
@@ -331,5 +315,4 @@ test("original resolution preserves source dimensions and rounds up to even size
   assert.deepEqual(plain(api.renderDimensions("original", 853, 479)), { width: 854, height: 480 });
   assert.deepEqual(plain(api.renderDimensions("original", 479, 853)), { width: 480, height: 854 });
   assert.deepEqual(plain(api.renderDimensions("original", 1080, 1080)), { width: 1080, height: 1080 });
-  assert.equal(api.normalizeRenderSettings({ resolution: "unknown" }).resolution, "original");
 });

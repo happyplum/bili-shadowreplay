@@ -87,23 +87,6 @@ for (const [tab, source] of [["素材", "material"], ["切片", "project"]]) {
   });
 }
 
-test("old projects stay listed with a reason but cannot be submitted as plain clips", async t => {
-  const reason = "旧工程包含独立音轨";
-  const { window, button, picked } = await picker(t, {
-    invoke: async command => command === "get_projects"
-      ? [{ id: 1, title: "旧切片", note: "", duration: 5, clip_count: 1, unavailable_reason: reason }]
-      : [],
-  });
-  button("切片").click();
-  await settle();
-  const project = window.document.querySelector('span[title="旧切片"]').closest("button");
-  assert.equal(project.disabled, true);
-  assert.ok(project.textContent.includes(reason));
-  project.click();
-  assert.equal(button("下一步").disabled, true);
-  assert.deepEqual(picked, []);
-});
-
 test("closing the picker silences pending source and desktop picker errors", async t => {
   let failList, failDialog;
   const { button, alerts } = await picker(t, {

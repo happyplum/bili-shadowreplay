@@ -80,16 +80,16 @@ async fn project_fixture() -> (
     let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/video/test.mp4");
     std::fs::copy(fixture, output.join("clip.mp4")).unwrap();
     let video = serde_json::from_value(json!({
-        "id":0, "file":"clip.mp4", "room_id":"", "cover":"", "note":"",
-        "length":5, "duration":5.45, "size":1024, "status":1, "bvid":"", "title":"clip",
-        "desc":"", "tags":"", "area":0, "created_at":"2026-12-01", "platform":"imported"
+        "id":0, "file":"clip.mp4", "external_path":"", "cover":"", "note":"",
+        "duration":5.45, "size":1024, "status":1, "bvid":"", "title":"clip",
+        "created_at":"2026-12-01"
     }))
     .unwrap();
     let material = state.db.add_video(&video).await.unwrap();
     let timeline = Timeline::from_materials(&[(material.id, material.duration)]);
     let row = serde_json::from_value(json!({
-        "id":0, "room_id":"", "platform":"imported", "cover":"", "note":"",
-        "title":"clip", "status":0, "bvid":"", "profile":"{}", "timeline":timeline.to_json(),
+        "id":0, "cover":"", "note":"",
+        "title":"clip", "status":0, "bvid":"", "timeline":timeline.to_json(),
         "created_at":"2026-12-01", "updated_at":"2026-12-01"
     }))
     .unwrap();

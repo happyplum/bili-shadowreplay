@@ -51,8 +51,7 @@ pub(crate) async fn install_delta(
     if webview.label() != "main" {
         return Err("Only the main webview can install updates".into());
     }
-    // Windows can spend time draining active recorders after handing off the
-    // installer. Don't let a webview reload start a second one during shutdown.
+    // A webview reload during shutdown must not start a second installer.
     static COMMITTED: tokio::sync::Mutex<bool> = tokio::sync::Mutex::const_new(false);
     let mut committed = COMMITTED.try_lock().map_err(|_| "Update in progress")?;
     if *committed {

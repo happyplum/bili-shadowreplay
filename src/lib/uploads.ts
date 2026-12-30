@@ -56,9 +56,6 @@ export async function draftFromRequest({ source, id }: UploadRequest, getUploads
  * running upload of it is left as it is.
  */
 export async function draftUpload(pick: UploadPick, uploads: UploadItem[]): Promise<UploadItem> {
-  if (pick.source === "project" && pick.item.unavailable_reason) {
-    throw new Error(pick.item.unavailable_reason);
-  }
   if (pick.source !== "file") {
     const draft = findDraft(uploads, pick.source, pick.item.id);
     if (draft) return draft;
@@ -66,15 +63,22 @@ export async function draftUpload(pick: UploadPick, uploads: UploadItem[]): Prom
   const source = { source: pick.source, sourceId: pick.source === "file" ? 0 : pick.item.id,
     file: pick.source === "file" ? pick.file : "" };
   const profile = pick.source === "file" ? { ...default_profile(), title: fileStem(pick.file) }
-    : pick.source === "project" ? draftProfile(pick.item.title, pick.item.profile)
+    : pick.source === "project" ? draftProfile(pick.item.title)
     : draftProfile(pick.item.title || fileStem(pick.item.external_path || pick.item.file));
   return invoke<UploadItem>("preview_upload", { source, profile });
 }
 
-/** An upload's stored form, completed with the defaults it may lack. */
+/** Reopen the form without reusing any files from a previous submission. */
 export function parseProfile(json: string): Profile {
+  const profile = default_profile();
+  if (!json) return profile;
   try {
-    return { ...default_profile(), ...(json ? JSON.parse(json) : {}), videos: [] };
+    const stored = JSON.parse(json);
+    for (const field of Object.keys(profile)) {
+      if (field !== "videos" && stored[field] !== undefined) profile[field] = stored[field];
+    }
+    if (stored.target?.kind === "append" || stored.target?.kind === "season") profile.target = stored.target;
+    return profile;
   } catch {
     return default_profile();
   }
@@ -91,22 +95,16 @@ function withoutTarget({ target: _, ...profile }: Profile): Profile {
   return profile;
 }
 
-// Reuse the existing template for imported videos, without changing older sources' saved forms.
 const IMPORT_TEMPLATE = "profile-bsr:import";
 
 export function saveUploadTemplate(profile: Profile) {
   localStorage.setItem(IMPORT_TEMPLATE, JSON.stringify(withoutTarget(profile)));
 }
 
-/** A saved project form takes precedence over the last template for imported videos. */
-export function draftProfile(title: string, saved = ""): Profile {
-  if (saved) {
-    const profile = withoutTarget(parseProfile(saved));
-    return { ...profile, title: profile.title || title };
-  }
+/** Materials and projects start from the last saved template with their own title. */
+export function draftProfile(title: string): Profile {
   const template = localStorage.getItem(IMPORT_TEMPLATE);
-  const profile = template?.includes("videos") ? parseProfile(template) : default_profile();
-  return { ...withoutTarget(profile), title, videos: [] };
+  return { ...withoutTarget(parseProfile(template ?? "")), title };
 }
 
 export function uploadTitle(upload: UploadItem) {
@@ -115,7 +113,7 @@ export function uploadTitle(upload: UploadItem) {
 
 /** Drafts and failed attempts can be edited and reused for another attempt. */
 export function isUploadEditable(upload: UploadItem) {
-  return upload.source_state !== "unsupported" && (upload.status === "draft" || upload.status === "failed");
+  return upload.status === "draft" || upload.status === "failed";
 }
 
 export function isUploadActive(upload: UploadItem) {
@@ -157,23 +155,16 @@ export const sourceLabels: Record<UploadItem["source"], string> = {
 };
 
 /** How the video to upload is found, for the source's current state. */
-export function sourceDescription(
-  upload: Pick<UploadItem, "source" | "source_state" | "unavailable_reason">,
-) {
-  if (upload.source_state === "unsupported") {
-    return upload.unavailable_reason || "旧稿件使用了当前版本不支持的功能，仅可查看。";
-  }
+export function sourceDescription(upload: Pick<UploadItem, "source" | "source_state">) {
   if (upload.source_state === "missing") {
-    return upload.source === "file" ? "视频文件已不存在，无法投稿。" : "来源已被删除，无法投稿。";
+    return upload.source === "file" ? "视频文件已不存在，无法投稿。" : "投稿来源不可用，请检查切片和素材文件。";
   }
   switch (upload.source) {
     case "material":
       return "直接使用素材的视频文件投稿。";
     case "file":
       return "直接使用选定的视频文件投稿。";
-    default:
-      return upload.source_state === "render"
-        ? "投稿时按切片的时间轴和导出设置生成视频。"
-        : "切片只包含一个完整素材，直接使用素材文件投稿。";
+    case "project":
+      return "投稿时按切片的时间轴和导出设置生成视频。";
   }
 }

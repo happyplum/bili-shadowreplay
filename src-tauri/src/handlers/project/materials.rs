@@ -23,20 +23,7 @@ pub(super) async fn queue(
     }
     validate_ranges(&ranges, timeline.duration())?;
     let output = output_dir(state).await;
-    // Legacy lengths can be probed here without updating a source DB row.
-    // Carry successful probes into rendering instead of reading the files twice.
-    let mut probes = MaterialProbes::new();
-    let mut materials = HashMap::new();
-    for mut material in state.db.project_videos(&timeline.material_ids()).await? {
-        if material.duration <= 0.0 {
-            if let Ok(probe) =
-                probe_material(&mut probes, &material.source_path(&output), false).await
-            {
-                material.duration = probe.metadata.duration;
-            }
-        }
-        materials.insert(material.id, material);
-    }
+    let materials = materials_by_id(state, &timeline.material_ids()).await?;
     validate_timeline(&timeline, &materials)?;
     let count = ranges.len();
     let job = ExportJob::new(&output, timeline, &materials, None);
@@ -63,7 +50,7 @@ pub(super) async fn queue(
         json!({ "project_id": id, "title": project.title, "range_count": count }).to_string(),
     );
     enqueue(state, task, output, move |reporter, output| async move {
-        render_batch(&reporter, job, project, probes, &output, ranges).await
+        render_batch(&reporter, job, project, &output, ranges).await
     })
     .await
 }
@@ -119,7 +106,6 @@ async fn render_batch(
     reporter: &ProgressReporter,
     job: ExportJob,
     project: ProjectRow,
-    mut probes: MaterialProbes,
     output: &Path,
     ranges: Vec<ProjectExportRange>,
 ) -> Result<MaterialBatch, String> {
@@ -129,6 +115,7 @@ async fn render_batch(
         .await
         .map_err(|error| format!("创建素材目录失败: {error}"))?;
     let mut batch = MaterialBatch::new(output, count)?;
+    let mut probes = MaterialProbes::new();
     for (index, range) in ranges.into_iter().enumerate() {
         let index = index + 1;
         let stage = BatchProgress {
@@ -157,25 +144,16 @@ async fn render_batch(
         let cover = format!("project-material-{}-{index:02}.jpg", batch.uuid);
         batch.videos.push(VideoRow {
             id: 0,
-            room_id: String::new(),
-            platform: String::new(),
             cover,
             file: name,
             external_path: String::new(),
             note: String::new(),
-            length: duration as i64,
             size,
             status: 0,
             bvid: String::new(),
             title: format!("{} - 范围 {index}", project.title),
-            desc: String::new(),
-            tags: String::new(),
-            area: 0,
             created_at: Local::now().to_rfc3339(),
-            live_id: String::new(),
-            source: String::new(),
             duration,
-            danmu_embedded: false,
         });
     }
     reporter.update(&format!("正在发布 {count} 个素材")).await;
@@ -401,14 +379,7 @@ mod tests {
     }
 
     async fn setup() -> (Database, TaskRow, tempfile::TempDir) {
-        let pool = sqlx::sqlite::SqlitePoolOptions::new()
-            .max_connections(1)
-            .connect("sqlite::memory:")
-            .await
-            .unwrap();
-        for migration in crate::get_migrations() {
-            sqlx::raw_sql(migration.sql).execute(&pool).await.unwrap();
-        }
+        let pool = crate::database::memory_pool().await;
         let db = Database::new(
             pool,
             CredentialCipher::new(&[0; 32]).unwrap(),
@@ -427,25 +398,16 @@ mod tests {
             std::fs::write(batch.staging.join(&cover), b"placeholder").unwrap();
             batch.videos.push(VideoRow {
                 id: 0,
-                room_id: "123".into(),
-                platform: "bilibili".into(),
                 cover,
                 file,
                 external_path: String::new(),
                 note: String::new(),
-                length: 1,
                 size: 11,
                 status: 0,
                 bvid: String::new(),
                 title: format!("Range {index}"),
-                desc: String::new(),
-                tags: String::new(),
-                area: 0,
                 created_at: Local::now().to_rfc3339(),
-                live_id: String::new(),
-                source: String::new(),
                 duration: 1.75,
-                danmu_embedded: false,
             });
         }
         batch
@@ -467,7 +429,8 @@ mod tests {
         assert!(rows[0].id < rows[1].id);
         for (index, row) in rows.iter().enumerate() {
             assert_eq!(row.title, format!("Range {}", index + 1));
-            assert!(row.live_id.is_empty() && row.source.is_empty() && row.bvid.is_empty());
+            assert!(!row.is_external() && row.bvid.is_empty());
+            assert_eq!(row.duration, 1.75);
             assert!(output.path().join(&row.file).is_file());
             assert!(output.path().join(&row.cover).is_file());
         }

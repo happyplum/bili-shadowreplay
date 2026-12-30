@@ -17,9 +17,6 @@ pub struct UploadRow {
     pub source_id: i64,
     /// Absolute path of a `file` source.
     pub file: String,
-    /// Historical source ID. Preserve it in storage when updating old drafts.
-    #[serde(skip)]
-    pub room_id: String,
     /// Bilibili account that posts it.
     pub uid: String,
     /// Cover relative to the output directory; empty to use the source's.
@@ -28,16 +25,9 @@ pub struct UploadRow {
     /// empty to let Bilibili crop `cover`.
     pub cover43: String,
     /// Self-contained editable source for this exact pair of JPEGs, relative to output.
-    #[serde(default)]
     pub cover_project: String,
     /// Bilibili `Profile` JSON.
     pub profile: String,
-    /// These fields identify unsupported historical material settings.
-    /// Current project render options live on the timeline.
-    #[serde(skip)]
-    pub danmu: bool,
-    #[serde(skip)]
-    pub render_settings_json: String,
     /// `posting` prepares the media; only `submitting` can have sent the
     /// non-idempotent request. `unconfirmed` requires manual verification.
     pub status: String,
@@ -61,26 +51,25 @@ const EDITABLE: &str = "status IN ('draft', 'failed')";
 const ACTIVE: &str = "status IN ('exporting', 'posting', 'submitting')";
 pub(crate) const UNCONFIRMED: &str = "投稿结果待确认，请到 B 站创作中心核实，切勿重复投稿";
 
-pub(super) fn insert_upload(upload: &UploadRow) -> Query<'_, Sqlite, SqliteArguments<'_>> {
+fn insert_upload(upload: &UploadRow) -> Query<'_, Sqlite, SqliteArguments<'_>> {
     sqlx::query(
-        "INSERT INTO uploads (source, source_id, file, room_id, uid, cover, cover43, profile, danmu, status, message, bvid, created_at, updated_at, render_settings_json, cover_project) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)",
+        "INSERT INTO uploads (source, source_id, file, uid, cover, cover43, cover_project,
+                              profile, status, message, bvid, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
     )
     .bind(&upload.source)
     .bind(upload.source_id)
     .bind(&upload.file)
-    .bind(&upload.room_id)
     .bind(&upload.uid)
     .bind(&upload.cover)
     .bind(&upload.cover43)
+    .bind(&upload.cover_project)
     .bind(&upload.profile)
-    .bind(upload.danmu)
     .bind(&upload.status)
     .bind(&upload.message)
     .bind(&upload.bvid)
     .bind(&upload.created_at)
     .bind(&upload.updated_at)
-    .bind(&upload.render_settings_json)
-    .bind(&upload.cover_project)
 }
 
 impl Database {
@@ -152,6 +141,7 @@ impl Database {
         )
     }
 
+    #[cfg(test)]
     pub async fn add_upload(&self, upload: &UploadRow) -> Result<UploadRow, DatabaseError> {
         let result = insert_upload(upload).execute(&self.pool).await?;
         self.notify_change(DataChange::Uploads);
@@ -159,48 +149,6 @@ impl Database {
             id: result.last_insert_rowid(),
             ..upload.clone()
         })
-    }
-
-    pub async fn upload_file_in_use(&self, file: &str) -> Result<bool, DatabaseError> {
-        Ok(sqlx::query_scalar(
-            "SELECT EXISTS(SELECT 1 FROM uploads WHERE source = 'file' AND file = ?)",
-        )
-        .bind(file)
-        .fetch_one(&self.pool)
-        .await?)
-    }
-
-    /// Relocation is all-or-nothing and must not race a claim to post, deletion,
-    /// or a cover edit. Unrelated form edits do not invalidate the source snapshot.
-    pub async fn relocate_upload_sources(
-        &self,
-        rows: &[(UploadRow, UploadRow)],
-    ) -> Result<bool, DatabaseError> {
-        let mut tx = self.pool.begin().await?;
-        for (old, next) in rows {
-            let updated = sqlx::query(&format!(
-                "UPDATE uploads SET file=?,cover=?,cover43=?,cover_project=? WHERE id=? AND source='file' \
-                 AND file=? AND cover=? AND cover43=? AND cover_project=? AND NOT {ACTIVE}",
-            ))
-            .bind(&next.file)
-            .bind(&next.cover)
-            .bind(&next.cover43)
-            .bind(&next.cover_project)
-            .bind(old.id)
-            .bind(&old.file)
-            .bind(&old.cover)
-            .bind(&old.cover43)
-            .bind(&old.cover_project)
-            .execute(&mut *tx)
-            .await?
-            .rows_affected();
-            if updated != 1 {
-                return Ok(false);
-            }
-        }
-        tx.commit().await?;
-        self.notify_change(DataChange::Uploads);
-        Ok(true)
     }
 
     // Each update writes only its own columns. Edits of a draft only apply
@@ -240,26 +188,6 @@ impl Database {
             .bind(id)
             .bind(base_uid)
             .bind(base_profile),
-        )
-        .await
-    }
-
-    /// False when the upload is no longer editable.
-    pub async fn set_upload_cover(
-        &self,
-        id: i64,
-        cover: &str,
-        cover43: &str,
-        updated_at: &str,
-    ) -> Result<bool, DatabaseError> {
-        self.apply_upload_update(
-            sqlx::query(&format!(
-                "UPDATE uploads SET cover = $1, cover43 = $2, cover_project = '', updated_at = $3 WHERE id = $4 AND {EDITABLE}"
-            ))
-            .bind(cover)
-            .bind(cover43)
-            .bind(updated_at)
-            .bind(id),
         )
         .await
     }
@@ -389,16 +317,6 @@ impl Database {
         .await
     }
 
-    /// Point a `file` source to where the file has moved.
-    pub async fn set_upload_file(&self, id: i64, file: &str) -> Result<bool, DatabaseError> {
-        self.apply_upload_update(
-            sqlx::query("UPDATE uploads SET file = $1 WHERE id = $2 AND source = 'file'")
-                .bind(file)
-                .bind(id),
-        )
-        .await
-    }
-
     /// Only pre-submit work is safe to repeat after a crash.
     pub async fn fail_interrupted_uploads(&self) -> Result<(), DatabaseError> {
         sqlx::query(&format!(
@@ -421,25 +339,12 @@ mod tests {
     use crate::database::credentials::CredentialCipher;
     use crate::events::EventBus;
 
-    /// A database migrated up to uploads, and the SQL of the later migrations.
-    async fn database_before_uploads() -> (Database, Vec<&'static str>) {
-        let pool = sqlx::sqlite::SqlitePoolOptions::new()
-            .max_connections(1)
-            .connect("sqlite::memory:")
-            .await
-            .unwrap();
-        let (before, after): (Vec<_>, Vec<_>) = crate::get_migrations()
-            .into_iter()
-            .partition(|m| m.version < 19);
-        for migration in before {
-            sqlx::raw_sql(migration.sql).execute(&pool).await.unwrap();
-        }
-        let db = Database::new(
-            pool,
+    async fn database() -> Database {
+        Database::new(
+            crate::database::memory_pool().await,
             CredentialCipher::new(&[0; 32]).unwrap(),
             EventBus::new(),
-        );
-        (db, after.into_iter().map(|m| m.sql).collect())
+        )
     }
 
     fn draft(status: &str) -> UploadRow {
@@ -448,14 +353,11 @@ mod tests {
             source: "file".into(),
             source_id: 0,
             file: "/videos/a.mp4".into(),
-            room_id: String::new(),
             uid: "1".into(),
             cover: String::new(),
             cover43: String::new(),
             cover_project: String::new(),
             profile: "{}".into(),
-            danmu: false,
-            render_settings_json: "{}".to_string(),
             status: status.into(),
             message: String::new(),
             bvid: String::new(),
@@ -465,16 +367,16 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn upload_list_matches_single_views_with_shared_and_unreadable_materials() {
+    async fn upload_list_matches_single_views_with_shared_and_missing_materials() {
         use crate::handlers::upload::{get_upload, get_uploads};
 
         let root = tempfile::tempdir().unwrap();
         let state = crate::state::test_state(root.path()).await;
         let db = &state.db;
         sqlx::raw_sql(
-            "INSERT INTO videos (id, room_id, cover, file, note, length, size, status, bvid, title, desc, tags, area, created_at, platform)
-             VALUES (1, '1', 'a.jpg', 'a.mp4', '', 10, 1, 0, '', 'A', '', '', 0, '', 'bilibili'),
-                    (2, '1', 'b.jpg', 'b.mp4', '', 20, 1, 0, '', '', '', '', 0, '', 'bilibili');",
+            "INSERT INTO videos (id, cover, file, external_path, note, duration, size, status, bvid, title, created_at)
+             VALUES (1, 'a.jpg', 'a.mp4', '', '', 10, 1, 0, '', 'A', ''),
+                    (2, 'b.jpg', 'b.mp4', '', '', 20, 1, 0, '', '', '');",
         )
         .execute(&db.pool)
         .await
@@ -505,58 +407,15 @@ mod tests {
         assert_eq!(views[0].display_cover, "custom.jpg");
         assert_eq!(views[4].display_cover, "b.jpg");
 
-        sqlx::query("UPDATE videos SET length = 'invalid' WHERE id = 1")
-            .execute(&db.pool)
-            .await
-            .unwrap();
-        let views = get_uploads(state).await.unwrap();
-        assert_eq!(views[1].source_state, "missing");
+        assert_eq!(views[2].source_state, "missing");
+        assert_eq!(views[3].source_state, "missing");
         assert_eq!(views[0].source_title, "b");
         assert_eq!(views[4].source_title, "b");
     }
 
     #[tokio::test]
-    async fn posted_projects_keep_their_submission_as_an_upload() {
-        let (db, after) = database_before_uploads().await;
-        sqlx::raw_sql(
-            "INSERT INTO projects (room_id, title, profile, bvid, status, created_at, updated_at)
-             VALUES ('1', 'Posted', '{\"title\":\"Posted\"}', 'BV1xx', 1, '2026-01-01', '2026-01-02'),
-                    ('1', 'Draft', '', '', 0, '2026-01-01', '2026-01-03');",
-        )
-        .execute(&db.pool)
-        .await
-        .unwrap();
-        for sql in after {
-            sqlx::raw_sql(sql).execute(&db.pool).await.unwrap();
-        }
-
-        let uploads = db.get_uploads().await.unwrap();
-        assert_eq!(uploads.len(), 1);
-        let upload = &uploads[0];
-        assert_eq!(
-            (
-                upload.source.as_str(),
-                upload.source_id,
-                upload.status.as_str()
-            ),
-            ("project", 1, "posted")
-        );
-        assert_eq!(
-            (
-                upload.bvid.as_str(),
-                upload.profile.as_str(),
-                upload.room_id.as_str()
-            ),
-            ("BV1xx", "{\"title\":\"Posted\"}", "1")
-        );
-    }
-
-    #[tokio::test]
     async fn only_one_request_claims_an_upload_for_posting() {
-        let (db, after) = database_before_uploads().await;
-        for sql in after {
-            sqlx::raw_sql(sql).execute(&db.pool).await.unwrap();
-        }
+        let db = database().await;
         let unposted = db.add_upload(&draft("draft")).await.unwrap();
         let posted = db.add_upload(&draft("posted")).await.unwrap();
 
@@ -572,17 +431,28 @@ mod tests {
 
     #[tokio::test]
     async fn saves_keep_each_others_columns_and_cannot_undo_a_claim() {
-        let (db, after) = database_before_uploads().await;
-        for sql in after {
-            sqlx::raw_sql(sql).execute(&db.pool).await.unwrap();
-        }
-        let id = db.add_upload(&draft("draft")).await.unwrap().id;
+        use crate::handlers::upload::draft::save_upload_draft;
+        use serde_json::json;
+        let root = tempfile::tempdir().unwrap();
+        let state = crate::state::test_state(root.path()).await;
+        let db = &state.db;
+        let row = db.add_upload(&draft("draft")).await.unwrap();
+        let id = row.id;
+        let save_covers = |current: &UploadRow| {
+            let edit = json!({
+                "id": id, "expectedAt": current.updated_at, "uid": current.uid,
+                "profile": serde_json::from_str::<serde_json::Value>(&current.profile).unwrap(),
+                "covers": {
+                    "cover": "data:image/jpeg;base64,YQ==",
+                    "cover43": "data:image/jpeg;base64,Yg=="
+                }
+            });
+            save_upload_draft(state.clone(), serde_json::from_value(edit).unwrap())
+        };
 
         // A pending form save must not overwrite a cover chosen in the meantime.
-        assert!(db
-            .set_upload_cover(id, "first.jpg", "", "t1")
-            .await
-            .unwrap());
+        let first = save_covers(&row).await.unwrap().upload;
+        assert!(!first.cover.is_empty());
         assert!(db
             .update_upload_form(id, ("2", "{\"title\":\"t\"}"), ("1", "{}"), "t2")
             .await
@@ -590,7 +460,7 @@ mod tests {
         let saved = db.get_upload(id).await.unwrap();
         assert_eq!(
             (saved.cover.as_str(), saved.uid.as_str()),
-            ("first.jpg", "2")
+            (first.cover.as_str(), "2")
         );
 
         // A save from a form loaded before that one is refused, not applied
@@ -606,19 +476,13 @@ mod tests {
         );
 
         // Both covers are saved together, without touching the form.
-        assert!(db
-            .set_upload_cover(id, "uploads/1/c.jpg", "uploads/1/c43.jpg", "t2")
-            .await
-            .unwrap());
+        let pair = save_covers(&saved).await.unwrap().upload;
+        assert_ne!(pair.cover, first.cover);
+        assert!(!pair.cover43.is_empty());
         let saved = db.get_upload(id).await.unwrap();
-        assert_eq!(
-            (
-                saved.cover.as_str(),
-                saved.cover43.as_str(),
-                saved.uid.as_str()
-            ),
-            ("uploads/1/c.jpg", "uploads/1/c43.jpg", "2")
-        );
+        assert_eq!(saved.cover, pair.cover);
+        assert_eq!(saved.cover43, pair.cover43);
+        assert_eq!(saved.uid, "2");
 
         // Once claimed, late saves and deletion are refused and it stays posting.
         assert!(db.claim_upload(id, "t3").await.unwrap());
@@ -626,10 +490,7 @@ mod tests {
             .update_upload_form(id, ("3", "{}"), ("2", "{\"title\":\"t\"}"), "t4")
             .await
             .unwrap());
-        assert!(!db
-            .set_upload_cover(id, "c.jpg", "c43.jpg", "t4")
-            .await
-            .unwrap());
+        assert!(save_covers(&saved).await.is_err());
         assert!(!db.delete_upload(id).await.unwrap());
         let running = db.get_upload(id).await.unwrap();
         assert_eq!(
@@ -638,7 +499,7 @@ mod tests {
                 running.uid.as_str(),
                 running.cover.as_str()
             ),
-            ("posting", "2", "uploads/1/c.jpg")
+            ("posting", "2", saved.cover.as_str())
         );
 
         assert!(db.begin_submission(id, "t4").await.unwrap());
@@ -659,10 +520,7 @@ mod tests {
 
     #[tokio::test]
     async fn restart_only_retries_pre_submit_work() {
-        let (db, after) = database_before_uploads().await;
-        for sql in after {
-            sqlx::raw_sql(sql).execute(&db.pool).await.unwrap();
-        }
+        let db = database().await;
         let mut ids = Vec::new();
         for status in ["draft", "exporting", "posting", "posted", "submitting"] {
             ids.push(db.add_upload(&draft(status)).await.unwrap().id);
@@ -676,7 +534,11 @@ mod tests {
         assert_eq!(db.get_task(&task.id).await.unwrap().status, "unconfirmed");
         db.delete_task(&task.id).await.unwrap();
         assert!(!db.claim_upload(ids[4], "t").await.unwrap());
-        assert!(!db.set_upload_cover(ids[4], "cover", "", "t").await.unwrap());
+        let unconfirmed = db.get_upload(ids[4]).await.unwrap();
+        assert!(db
+            .begin_upload_edit(&unconfirmed, Some(&unconfirmed.updated_at), None)
+            .await
+            .is_err());
 
         let mut statuses = Vec::new();
         for id in ids {
@@ -692,10 +554,7 @@ mod tests {
 
     #[tokio::test]
     async fn separate_drafts_cannot_duplicate_an_unconfirmed_upload() {
-        let (db, after) = database_before_uploads().await;
-        for sql in after {
-            sqlx::raw_sql(sql).execute(&db.pool).await.unwrap();
-        }
+        let db = database().await;
         let mut material = draft("draft");
         material.source = "material".into();
         material.source_id = 42;

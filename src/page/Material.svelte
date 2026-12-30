@@ -77,7 +77,7 @@
     if (!search.trim() || !selectedVideos.size) return 0;
     return selectedVideos.size - filteredVideos.filter((video) => selectedVideos.has(video.id)).length;
   });
-  type ProjectUsage = { id: number; title: string; unavailable_reason?: string | null };
+  type ProjectUsage = { id: number; title: string };
   type DeleteTarget = { id: number; projects: ProjectUsage[] };
   let deleteRequest = 0;
   let pendingDelete = $state<{
@@ -147,7 +147,7 @@
       case "note":
         return (video[field] ?? "").toLowerCase();
       case "length":
-        return video.duration || video.length;
+        return video.duration;
       case "created_at":
         return Date.parse(video.created_at) || 0;
       default:
@@ -204,11 +204,6 @@
       return;
     }
     if (!isCurrent()) return;
-    const protectedProject = targets.flatMap((target) => target.projects).find((project) => project.unavailable_reason);
-    if (protectedProject) {
-      alert(`无法删除素材，切片「${protectedProject.title || "未命名切片"}」仍在使用它。\n${protectedProject.unavailable_reason}`);
-      return;
-    }
     pendingDelete = { video, targets };
   }
 
@@ -481,7 +476,7 @@
                     <div class="flex items-center space-x-2">
                       <Clock class="table-icon text-fg-faint" />
                       <span class="text-[12px] tabular-nums text-fg-secondary"
-                        >{formatTimecode(video.duration || video.length, 0)}</span
+                        >{formatTimecode(video.duration, 0)}</span
                       >
                     </div>
                   </td>

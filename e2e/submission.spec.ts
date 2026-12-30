@@ -1,4 +1,5 @@
 import { renameSync } from "node:fs";
+import { default_profile } from "../src/lib/interface";
 import { test, expect } from "./fixtures";
 import { bvid, title } from "./submission";
 
@@ -13,9 +14,16 @@ for (const [source, code] of [["file", 0], ["file", 21001], ["material", 0]] as 
           eventId: "submit-original", filePath: bsr.media, title: "OBS",
         })
       : null;
-    const draft = await bsr.invoke<{ id: number }>("create_upload", {
-      source, sourceId: material?.id ?? 0, file: material ? "" : bsr.media,
-      profile: { title: "E2E local draft" },
+    const draftSource = { source, sourceId: material?.id ?? 0, file: material ? "" : bsr.media };
+    const profile = { ...default_profile(), title: "E2E local draft" };
+    const preview = await bsr.invoke<{ display_cover: string }>("preview_upload", {
+      source: draftSource, profile,
+    });
+    const draft = await bsr.invoke<{ id: number }>("save_upload_draft", {
+      edit: {
+        id: 0, source: draftSource, uid: "", profile,
+        covers: material ? null : { cover: preview.display_cover },
+      },
     });
     if (material) {
       const getDraft = () => bsr.invoke("get_upload", { id: draft.id });

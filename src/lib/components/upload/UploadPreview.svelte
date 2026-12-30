@@ -64,7 +64,7 @@
         media = cut;
         // As in the editor, a delayed first picture need not delay opening the player.
         void invoke<{ video_starts: Record<number, number> }>("get_project_frame_rate", {
-          materialIds, includeVideoStarts: true,
+          materialIds,
         }).then(({ video_starts }) => cut.setVideoStarts(video_starts))
           .catch((cause) => console.warn("读取切片画面起点失败", cause));
       } else {

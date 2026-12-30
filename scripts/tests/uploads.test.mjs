@@ -45,23 +45,9 @@ test("imported drafts keep their existing template while direct files start fres
   assert.deepEqual(plain(file.profile), { ...DEFAULT_PROFILE, title: "视频文件" });
 });
 
-test("a project's own saved form wins and keeps its title", async () => {
-  const api = await loadModule({ "profile-bsr:import": JSON.stringify({ ...DEFAULT_PROFILE, tid: 171 }) });
-  // Projects posted before uploads existed saved only part of the form.
-  const legacy = JSON.stringify({ title: "已投稿", desc: "简介", tag: "a,b", tid: 21 });
-  assert.deepEqual(plain(api.draftProfile("切片标题", legacy)), {
-    ...DEFAULT_PROFILE,
-    title: "已投稿",
-    desc: "简介",
-    tag: "a,b",
-    tid: 21,
-  });
-  assert.equal(api.draftProfile("切片标题", JSON.stringify({ desc: "x" })).title, "切片标题");
-});
-
 test("stored forms are completed and broken ones fall back to defaults", async () => {
   const api = await loadModule();
-  assert.deepEqual(plain(api.parseProfile('{"title":"t","videos":[{"cid":1}]}')), { ...DEFAULT_PROFILE, title: "t" });
+  assert.deepEqual(plain(api.parseProfile('{"title":"t","videos":[{"cid":1}],"extra":123}')), { ...DEFAULT_PROFILE, title: "t" });
   assert.deepEqual(plain(api.parseProfile("")), DEFAULT_PROFILE);
   assert.deepEqual(plain(api.parseProfile("not json")), DEFAULT_PROFILE);
   assert.equal(api.uploadTitle({ profile: "" }), "未命名投稿");
@@ -82,24 +68,10 @@ test("an account destination survives its draft but is never inherited by anothe
     api.saveUploadTemplate(profile);
     assert.equal(JSON.parse(storage["profile-bsr:import"]).target, undefined);
     assert.equal(api.draftProfile("next").tag, "视频");
-    assert.equal(api.draftProfile("next", saved).target, undefined);
+    assert.equal(api.draftProfile("next").target, undefined);
   }
   assert.ok(api.targetBlocker({ kind: "season", season: { id: 1, title: "合集" } }));
   assert.equal(api.targetBlocker(), "");
-});
-
-test("legacy projects and drafts explain why they are unavailable without losing the original data", async () => {
-  const calls = [];
-  const api = await loadModule({}, async cmd => calls.push(cmd));
-  const reason = "旧版工程包含叠加轨道，请用原版本导出。";
-  const old = { source: "project", status: "draft", source_state: "unsupported", unavailable_reason: reason };
-  assert.equal(api.isUploadEditable(old), false);
-  assert.equal(api.sourceDescription(old), reason);
-  await assert.rejects(api.draftUpload({ source: "project", item: { id: 3, unavailable_reason: reason } }, []), /旧版工程/);
-  assert.deepEqual(calls, []);
-  // The original local video remains usable even if a historical draft required removed effects.
-  await api.draftUpload({ source: "material", item: { id: 1, title: "原视频" } }, [{ ...old, source: "material", source_id: 1 }]);
-  assert.deepEqual(calls, ["preview_upload"]);
 });
 
 test("posted uploads stay read-only even though they are no longer active", async () => {
@@ -178,7 +150,7 @@ test("a source's unposted draft is reused, and a new one started once it is post
     calls.push({ command, args: plain(args) });
     return { id: 9 };
   });
-  const project = { id: 3, title: "切片", profile: "" };
+  const project = { id: 3, title: "切片" };
   const upload = (id, status, source = "project", source_id = 3) => ({ id, status, source, source_id });
   const pick = { source: "project", item: project };
 
@@ -212,7 +184,7 @@ test("requests reuse the first editable draft before fetching a material or proj
   const api = await loadModule({}, async command => assert.fail(`unexpected ${command}`));
   for (const source of ["material", "project"]) {
     const request = { source, id: 3 };
-    const draft = { id: 1, source, source_id: 3, status: "failed", source_state: "render" };
+    const draft = { id: 1, source, source_id: 3, status: "failed", source_state: source === "project" ? "render" : "material" };
     const uploads = [
       { ...draft, id: 2, status: "posted" },
       { ...draft, id: 3, source: source === "material" ? "project" : "material" },
@@ -230,10 +202,10 @@ test("requests with no editable draft preview the saved project after loading it
     calls.push(command);
     if (command === "get_project") {
       assert.equal(args.id, 3);
-      return { id: 3, title: "project", profile: '{"title":"saved"}' };
+      return { id: 3, title: "project" };
     }
     assert.deepEqual(plain(args.source), { source: "project", sourceId: 3, file: "" });
-    assert.equal(args.profile.title, "saved");
+    assert.equal(args.profile.title, "project");
     return { id: 0 };
   });
   const posted = { id: 1, source: "project", source_id: 3, status: "posted" };
@@ -261,9 +233,8 @@ test("requests recheck drafts after fetching a source and still report missing s
 test("the source description says how the video is found", async () => {
   const api = await loadModule();
   assert.match(api.sourceDescription({ source: "material", source_state: "material" }), /素材的视频文件/);
-  assert.match(api.sourceDescription({ source: "project", source_state: "material" }), /直接使用素材文件/);
   assert.match(api.sourceDescription({ source: "project", source_state: "render" }), /按切片的时间轴和导出设置生成视频/);
   assert.match(api.sourceDescription({ source: "file", source_state: "file" }), /选定的视频文件/);
   assert.match(api.sourceDescription({ source: "file", source_state: "missing" }), /不存在/);
-  assert.match(api.sourceDescription({ source: "project", source_state: "missing" }), /已被删除/);
+  assert.match(api.sourceDescription({ source: "project", source_state: "missing" }), /来源不可用/);
 });

@@ -5,11 +5,11 @@ title: "桌面应用内更新"
 
 关于页在启动时读取 GitHub 最新正式 Release 的 `latest.json`。如果有适配当前系统和架构的新版本，页面会显示「更新至」按钮。请先保存工程并等待后台任务完成，再安装更新。应用会依次下载更新、验证签名、安装并自动重启。下载或安装失败可以重试；如果只有重启失败，单独重试重启即可。
 
-Windows 桌面包保留 `windows-x86_64-cpu` 更新键以兼容现有安装。Linux 应用内更新适用于 AppImage，deb 和 rpm 安装请使用对应的软件包升级。
+Windows 桌面包使用 `windows-x86_64-cpu` 更新键。Linux 应用内更新适用于 AppImage，deb 和 rpm 安装请使用对应的软件包升级。
 
 ## 差分更新
 
-macOS（Apple Silicon、Intel）和 Windows（当前用户 NSIS 安装）优先使用 HDiffPatch。首次升级到包含差分更新器的版本仍需下载一次全量包。Linux、Windows MSI、提权运行及不适合差分的安装继续使用 Tauri 的全量更新。
+macOS（Apple Silicon、Intel）和 Windows（当前用户 NSIS 安装）优先使用 HDiffPatch。Linux、Windows MSI、提权运行及不适合差分的安装使用 Tauri 的全量更新。
 
 每个正式版本只为上一个已发布的正式版生成一份补丁。例如从 A 升到 C，客户端依次下载并应用 A → B、B → C，不会安装或启动 B。进度条显示整条链的下载量。只在最终版本验证通过后替换程序并重启一次。不会按版本号猜测下一个版本，也不要求版本号连续。
 
@@ -65,7 +65,5 @@ Release workflow 为各个桌面目标生成签名安装包和独立 manifest，
 4. 首个支持差分的版本、Windows 安装文件增删或单份补丁不划算时，以空的 `deltas` 开始新链。**保留旧 Release 的补丁资产**，历史记录仍指向各自的 Release。发布下一版前请先发布上一版草稿。预发布和部分构建不发布差分索引。
 
 Git tag 必须与 `package.json` 版本完全一致（例如 `v2.25.0-rc.1` 对应 `2.25.0-rc.1`）。包含预发布标识的版本会标记为 GitHub prerelease，并跳过稳定版 `latest.json` 的上传；更新索引合并脚本也拒绝预发布版本。Tauri Action 固定在 v0.6.2 的提交，以保持更新包下载名称稳定。
-
-旧版本 Release 没有签名更新包和 `latest.json`，无法通过更新器安装。首次使用此功能需要手动安装包含更新器的版本；后续签名版本才可应用内升级。
 
 官方更新器配置：[Tauri Updater](https://v2.tauri.app/plugin/updater/)。

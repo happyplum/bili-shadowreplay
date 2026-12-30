@@ -49,16 +49,15 @@ async fn window_sheet_follows_the_saved_cut_without_modifying_it() {
     )
     .unwrap();
     let video = serde_json::from_value(json!({
-        "id":0,"room_id":"1","cover":"","file":file,"note":"","length":1,"size":12048,
-        "status":0,"bvid":"","title":"Clip","desc":"","tags":"","area":0,"created_at":"",
-        "platform":"bilibili","duration":0
+        "id":0,"cover":"","file":file,"external_path":"","note":"","duration":1.0,"size":12048,
+        "status":0,"bvid":"","title":"Clip","created_at":""
     }))
     .unwrap();
     let video = state.db.add_video(&video).await.unwrap();
     let timeline = Timeline::from_materials(&[(video.id, 0.5), (video.id, 0.5)]).to_json();
     let row = serde_json::from_value(json!({
-        "id":0,"room_id":"1","platform":"bilibili","title":"Review","note":"","cover":"",
-        "timeline":timeline,"profile":"","status":0,"bvid":"","created_at":"","updated_at":"saved"
+        "id":0,"title":"Review","note":"",
+        "timeline":timeline,"status":0,"bvid":"","created_at":"","updated_at":"saved"
     }))
     .unwrap();
     let id = state.db.add_project(&row).await.unwrap().id;

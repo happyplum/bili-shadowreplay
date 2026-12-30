@@ -14,14 +14,27 @@ pub mod task;
 pub mod upload;
 pub mod video;
 
-// The account key may also protect saved credentials from earlier releases.
-// Never replace it just because accounts are empty after removing recording.
-async fn has_legacy_storage_credentials(pool: &SqlitePool) -> Result<bool, sqlx::Error> {
-    sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM recording_storage_credentials WHERE encrypted = 1)",
+/// Check the build's storage mode before opening the keychain or reading any login.
+async fn check_credential_mode(pool: &SqlitePool) -> std::io::Result<()> {
+    let mismatch: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM accounts WHERE credentials_encrypted <> ?)",
     )
+    .bind(credentials::CredentialCipher::ENCRYPTED)
     .fetch_one(pool)
     .await
+    .map_err(std::io::Error::other)?;
+    if mismatch {
+        let message = if credentials::CredentialCipher::ENCRYPTED {
+            "Saved accounts are plaintext. Open this database with credential-encryption disabled."
+        } else {
+            "Saved accounts are encrypted. Open this database with credential-encryption enabled."
+        };
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            message,
+        ));
+    }
+    Ok(())
 }
 
 pub struct Database {
@@ -38,8 +51,6 @@ pub enum DatabaseError {
     TaskNotFinished,
     #[error("Credential storage error: {0}")]
     Credentials(#[from] std::io::Error),
-    #[error("Database contains encrypted credentials; enable the credential-encryption feature")]
-    EncryptionRequired,
     #[error("DB error: {0}")]
     DB(#[from] sqlx::Error),
 }
@@ -53,7 +64,7 @@ impl From<DatabaseError> for String {
 #[cfg(test)]
 mod event_tests;
 
-/// An in-memory database with every embedded migration applied.
+/// Apply the same schema as the application to an isolated in-memory database.
 #[cfg(test)]
 pub(crate) async fn memory_pool() -> SqlitePool {
     let pool = sqlx::sqlite::SqlitePoolOptions::new()
@@ -69,19 +80,9 @@ pub(crate) async fn memory_pool() -> SqlitePool {
 
 impl Database {
     pub(crate) async fn recover_on_startup(&self) -> Result<(), DatabaseError> {
-        self.migrate_account_credentials().await?;
         // Task recovery reads each upload's last known submission state.
         self.finish_pending_tasks().await?;
         self.fail_interrupted_uploads().await
-    }
-
-    /// Keep older projects' assets with their videos when changing directories.
-    pub(crate) async fn legacy_audio_paths(&self) -> Result<Vec<String>, DatabaseError> {
-        Ok(
-            sqlx::query_scalar("SELECT file FROM audio_files WHERE file <> ''")
-                .fetch_all(&self.pool)
-                .await?,
-        )
     }
 
     pub fn notify_change(&self, change: DataChange) {

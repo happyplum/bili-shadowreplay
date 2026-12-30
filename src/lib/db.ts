@@ -3,8 +3,6 @@ export interface AccountItem {
   uid: string;
   name: string;
   avatar: string;
-  csrf: string;
-  cookies: string;
   created_at: string;
 }
 

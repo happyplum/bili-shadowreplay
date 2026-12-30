@@ -8,7 +8,7 @@ use std::{
 use axum::{
     body::Body,
     extract::{Query, Request},
-    http::{header, HeaderValue, StatusCode},
+    http::StatusCode,
     response::IntoResponse,
     routing::get,
     Router,
@@ -62,7 +62,6 @@ pub(crate) fn router(
         .nest_service(
             "/output",
             get(move |request: Request| async move {
-                let screenshot = request.uri().path().starts_with("/screenshots/");
                 let key = request.uri().path().trim_start_matches('/');
                 let result = match reference(&db, key).await {
                     Ok(Some(path)) => ServeFile::new(path).try_call(request).await,
@@ -73,17 +72,7 @@ pub(crate) fn router(
                     Err(status) => return status.into_response(),
                 };
                 match result {
-                    Ok(response) => {
-                        let mut response = response.map(Body::new);
-                        if screenshot {
-                            // Different roots can contain different PNGs at the same URL.
-                            response.headers_mut().insert(
-                                header::CACHE_CONTROL,
-                                HeaderValue::from_static("no-store"),
-                            );
-                        }
-                        response
-                    }
+                    Ok(response) => response.map(Body::new),
                     Err(error) => {
                         log::warn!("Cannot serve material: {error}");
                         StatusCode::INTERNAL_SERVER_ERROR.into_response()

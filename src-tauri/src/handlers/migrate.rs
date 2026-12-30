@@ -1,20 +1,18 @@
 //! Copy output assets before publishing a directory change. A filename in the
 //! output root alone is never evidence that BSR owns a video.
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::BTreeSet;
 use std::fs;
 use std::io::{self, ErrorKind, Read};
 use std::path::{Path, PathBuf};
 
-use super::{screenshot, sticker};
+use super::sticker;
 use crate::database::Database;
 
 #[derive(Default)]
 struct OutputManifest {
-    // Relative keys, including absent sidecars: a new clip must not inherit
-    // another file's subtitles, thumbnail, danmaku or waveform.
+    // Include absent waveforms so a clip never inherits a stale cache.
     files: BTreeSet<PathBuf>,
-    sidecars: HashSet<PathBuf>,
 }
 
 impl OutputManifest {
@@ -26,12 +24,13 @@ impl OutputManifest {
         Ok(())
     }
 
-    fn video(&mut self, file: &str, cover: &str) -> io::Result<()> {
+    fn video(&mut self, file: &str, cover: &str, external: bool) -> io::Result<()> {
+        crate::safe_path::validate_key(file)?;
         self.add(cover)?;
-        if !file.is_empty() {
-            self.add(file)?;
-            self.sidecars
-                .extend(crate::material::all_sidecar_paths(Path::new(file)));
+        self.files
+            .insert(crate::material::peaks_path(Path::new(file)));
+        if !external {
+            self.files.insert(PathBuf::from(file));
         }
         Ok(())
     }
@@ -39,27 +38,9 @@ impl OutputManifest {
     async fn load(db: &Database, upload_covers: &[String]) -> Result<Self, String> {
         let mut manifest = Self::default();
         for video in db.get_all_videos().await? {
-            if video.is_external() {
-                // The original and its neighbors never participate in a library move.
-                manifest.add(&video.cover).map_err(|e| e.to_string())?;
-                crate::safe_path::validate_key(&video.file).map_err(|e| e.to_string())?;
-                manifest
-                    .files
-                    .insert(crate::material::peaks_path(Path::new(&video.file)));
-            } else {
-                manifest
-                    .video(&video.file, &video.cover)
-                    .map_err(|e| e.to_string())?;
-            }
-        }
-        for project in db.get_projects().await? {
-            manifest.add(&project.cover).map_err(|e| e.to_string())?;
-        }
-        for file in db.legacy_audio_paths().await? {
-            manifest.add(&file).map_err(|e| e.to_string())?;
             manifest
-                .files
-                .insert(crate::material::peaks_path(Path::new(&file)));
+                .video(&video.file, &video.cover, video.is_external())
+                .map_err(|e| e.to_string())?;
         }
         for cover in upload_covers {
             manifest.add(cover).map_err(|e| e.to_string())?;
@@ -67,66 +48,29 @@ impl OutputManifest {
         Ok(manifest)
     }
 
-    fn collect_files(&mut self, root: &Path) -> io::Result<Vec<PathBuf>> {
-        // Preserve legacy uppercase extensions, but only for the exact stems
-        // and compound suffixes derived from database materials.
-        if !self.sidecars.is_empty() && root.try_exists()? {
-            for entry in fs::read_dir(root)? {
-                let name = PathBuf::from(entry?.file_name());
-                if let Some(ext) = name.extension() {
-                    let key = name.with_extension(ext.to_ascii_lowercase());
-                    if name == key || !self.sidecars.contains(&key) {
-                        continue;
-                    }
-                    // Don't plan the recorded thumbnail twice on a
-                    // case-insensitive volume. On Linux both may exist.
-                    let conventional = root.join(&key);
-                    let actual = root.join(&name);
-                    if is_regular_file(&conventional)?
-                        && is_regular_file(&actual)?
-                        && conventional.canonicalize()? == actual.canonicalize()?
-                    {
-                        if self.files.contains(&name) {
-                            self.sidecars.remove(&key);
-                        }
-                    } else {
-                        self.files.insert(name);
-                    }
-                }
+    fn collect_stickers(&mut self, root: &Path) -> io::Result<()> {
+        let dir = Path::new(sticker::STICKER_DIR);
+        let path = root.join(dir);
+        match path.symlink_metadata() {
+            Ok(meta) if meta.is_dir() => (),
+            Ok(_) => return Ok(()),
+            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(()),
+            Err(e) => return Err(e),
+        }
+        for entry in fs::read_dir(path)? {
+            let entry = entry?;
+            let name = entry.file_name();
+            if name.to_str().is_some_and(sticker::is_sticker_name) && entry.file_type()?.is_file() {
+                self.files.insert(dir.join(name));
             }
         }
-        self.files.extend(self.sidecars.drain());
-        self.files.extend(gallery_files(
-            root,
-            sticker::STICKER_DIR,
-            sticker::is_sticker_name,
-        )?);
-        gallery_files(root, screenshot::SCREENSHOTS, screenshot::gallery_name)
+        Ok(())
     }
-}
-
-fn gallery_files(root: &Path, dir: &str, valid: fn(&str) -> bool) -> io::Result<Vec<PathBuf>> {
-    let path = root.join(dir);
-    match path.symlink_metadata() {
-        Ok(meta) if meta.is_dir() => (),
-        Ok(_) => return Ok(Vec::new()),
-        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(e) => return Err(e),
-    }
-    let mut files = Vec::new();
-    for entry in fs::read_dir(path)? {
-        let entry = entry?;
-        if entry.file_name().to_str().is_some_and(valid) && entry.file_type()?.is_file() {
-            files.push(Path::new(dir).join(entry.file_name()));
-        }
-    }
-    files.sort();
-    Ok(files)
 }
 
 /// The configured root may itself be an alias. Below it, never follow links
 /// when reading, creating directories, or cleaning up a file.
-pub(crate) fn check_directory(root: &Path, relative: &Path) -> io::Result<()> {
+fn check_directory(root: &Path, relative: &Path) -> io::Result<()> {
     let mut path = root.to_owned();
     for part in relative {
         path.push(part);
@@ -178,7 +122,7 @@ fn identical(source: &Path, target: &Path) -> io::Result<bool> {
     }
 }
 
-pub(crate) fn remove_if_identical(remove: &Path, keep: &Path) -> io::Result<()> {
+fn remove_if_identical(remove: &Path, keep: &Path) -> io::Result<()> {
     if !is_regular_file(remove)? || !is_regular_file(keep)? || !identical(remove, keep)? {
         return Err(io::Error::other("迁移文件已更改"));
     }
@@ -215,10 +159,6 @@ impl PendingMigration {
             created: !reuse,
         });
         Ok(())
-    }
-
-    pub(super) fn preserve_copies(&mut self) {
-        self.copies.clear();
     }
 
     // On failure, clean up only copies this attempt actually created. On
@@ -269,7 +209,7 @@ fn run_plan(
         target: target.to_owned(),
         copies: Vec::new(),
     };
-    let screenshots = manifest.collect_files(source)?;
+    manifest.collect_stickers(source)?;
     // Preflight the full namespace before copying potentially large files.
     let mut files = Vec::new();
     for key in manifest.files {
@@ -291,31 +231,6 @@ fn run_plan(
         pending.stage(from, to, reuse)?;
     }
 
-    if !screenshots.is_empty() {
-        let gallery = screenshot::ensure_gallery(target)?;
-        let mut claimed = HashSet::new();
-        for key in screenshots {
-            let from = source.join(&key);
-            let name = key
-                .file_name()
-                .unwrap()
-                .to_str()
-                .expect("validated gallery name");
-            for to in screenshot::image_paths(&gallery, name) {
-                if claimed.contains(&to) {
-                    continue;
-                }
-                let reuse = match is_regular_file(&to) {
-                    Ok(true) if !identical(&from, &to)? => continue,
-                    Err(e) if e.kind() == ErrorKind::AlreadyExists => continue,
-                    result => result?,
-                };
-                claimed.insert(to.clone());
-                pending.stage(from, to, reuse)?;
-                break;
-            }
-        }
-    }
     Ok(pending)
 }
 
@@ -348,38 +263,32 @@ mod tests {
 
     fn manifest() -> OutputManifest {
         let mut manifest = OutputManifest::default();
-        manifest.video("直播.01.mkv", "thumbnail.png").unwrap();
+        manifest
+            .video("直播.01.mkv", "thumbnail.png", false)
+            .unwrap();
         manifest
     }
 
     #[test]
-    fn only_managed_files_and_their_exact_sidecars_move() {
+    fn only_managed_files_recorded_covers_and_waveforms_move() {
         let src = tempdir().unwrap();
         let dst = tempdir().unwrap();
         let owned = [
             "直播.01.mkv",
-            "直播.01.JPG",
-            "直播.01.opus",
-            "直播.01.ass",
-            "直播.01.srt",
-            "直播.01.danmu.json",
             "直播.01.peaks.json",
             "thumbnail.png",
             "cover_stickers/123-aa.png",
-            "screenshots/改名.PNG",
         ];
         let unrelated = [
             "vacation.mp4",
             "vacation.jpg",
-            "vacation.srt",
+            "直播.01.jpg",
+            "直播.01.srt",
             "直播.01.tmp.mp4",
             "直播.01.json",
-            "直播.danmu.json",
             "直播.02.peaks.json",
             "cover_stickers/notes.png",
-            "screenshots/.hidden.png",
-            "screenshots/subdir.png/nested.png",
-            "screenshots/readme.txt",
+            "cover_stickers/456-ab.png/nested.png",
             "other/frame.png",
         ];
         for key in owned.iter().chain(&unrelated) {
@@ -401,24 +310,24 @@ mod tests {
     }
 
     #[test]
-    fn rejects_different_bytes_and_orphan_sidecars_before_copying() {
+    fn rejects_different_bytes_and_orphan_waveforms_before_copying() {
         for key in [
             "直播.01.mkv",
-            "直播.01.danmu.json",
+            "thumbnail.png",
             "直播.01.peaks.json",
             "cover_stickers/123-aa.png",
-            "projects/7/cover.jpg",
+            "uploads/7/cover.jpg",
         ] {
             let src = tempdir().unwrap();
             let dst = tempdir().unwrap();
             let mut plan = manifest();
-            plan.add("projects/7/cover.jpg").unwrap();
+            plan.add("uploads/7/cover.jpg").unwrap();
             // No source waveform: the material must not inherit a stale cache.
             for name in [
                 "直播.01.mkv",
-                "直播.01.danmu.json",
+                "thumbnail.png",
                 "cover_stickers/123-aa.png",
-                "projects/7/cover.jpg",
+                "uploads/7/cover.jpg",
             ] {
                 write(src.path(), name, b"mine");
             }
@@ -432,36 +341,29 @@ mod tests {
     }
 
     #[test]
-    fn blocked_gallery_rolls_back_only_new_copies_and_retry_reuses_complete_files() {
+    fn rollback_removes_only_new_copies_and_retry_reuses_complete_files() {
         let src = tempdir().unwrap();
         let dst = tempdir().unwrap();
         let clip = write(src.path(), "直播.01.mkv", b"video");
-        let sidecar = write(src.path(), "直播.01.srt", b"subtitles");
-        let image = write(src.path(), "screenshots/frame.png", b"frame");
+        let sidecar = write(src.path(), "直播.01.peaks.json", b"waveform");
+        let image = write(src.path(), "cover_stickers/123-aa.png", b"image");
         // A process stopped between publishing the video and its sidecar.
         let reused = write(dst.path(), "直播.01.mkv", b"video");
-        let blocked = write(dst.path(), "screenshots", b"keep");
-        assert!(run_plan(manifest(), src.path(), dst.path()).is_err());
+        let pending = run_plan(manifest(), src.path(), dst.path()).unwrap();
+        assert_eq!(pending.finish(false), 3);
         assert!(clip.is_file() && sidecar.is_file() && image.is_file());
-        assert!(reused.is_file() && blocked.is_file());
-        assert!(!dst.path().join("直播.01.srt").exists());
+        assert!(reused.is_file());
+        assert!(!dst.path().join("cover_stickers/123-aa.png").exists());
+        assert!(!dst.path().join("直播.01.peaks.json").exists());
 
-        fs::remove_file(blocked).unwrap();
-        let existing = write(dst.path(), "screenshots/frame.png", b"another");
-        let mut pending = run_plan(manifest(), src.path(), dst.path()).unwrap();
-        // Simulate interruption immediately before config publication.
-        pending.preserve_copies();
-        drop(pending);
         let pending = run_plan(manifest(), src.path(), dst.path()).unwrap();
         assert!(clip.is_file() && sidecar.is_file() && image.is_file());
         assert_eq!(pending.finish(true), 3);
         assert!(!clip.exists() && !sidecar.exists() && !image.exists());
-        assert_eq!(fs::read(existing).unwrap(), b"another");
         assert_eq!(
-            fs::read(dst.path().join("screenshots/frame_2.png")).unwrap(),
-            b"frame"
+            fs::read(dst.path().join("cover_stickers/123-aa.png")).unwrap(),
+            b"image"
         );
-        assert!(!dst.path().join("screenshots/frame_3.png").exists());
     }
 
     #[test]
@@ -485,7 +387,7 @@ mod tests {
         for path in [
             "../personal.mp4",
             "/personal.mp4",
-            "audio/../../track.wav",
+            "uploads/../../cover.jpg",
             "C:\\x",
         ] {
             assert!(manifest().add(path).is_err());
@@ -494,74 +396,36 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn never_follow_linked_assets_directories_or_gallery_entries() {
+    fn never_follow_linked_assets_directories_or_stickers() {
         use std::os::unix::fs::symlink;
         let src = tempdir().unwrap();
         let dst = tempdir().unwrap();
         let other = tempdir().unwrap();
-        let private = write(other.path(), "track.wav", b"private");
+        let private = write(other.path(), "7/cover.jpg", b"private");
         let mut plan = manifest();
-        plan.add("audio/track.wav").unwrap();
-        symlink(other.path(), src.path().join("audio")).unwrap();
+        plan.add("uploads/7/cover.jpg").unwrap();
+        symlink(other.path(), src.path().join("uploads")).unwrap();
         assert!(run_plan(plan, src.path(), dst.path()).is_err());
         symlink(&private, dst.path().join("直播.01.mkv")).unwrap();
         assert!(run_plan(manifest(), src.path(), dst.path()).is_err());
         fs::remove_file(dst.path().join("直播.01.mkv")).unwrap();
-        let image = write(src.path(), "screenshots/frame.png", b"image");
-        symlink(&private, src.path().join("screenshots/link.png")).unwrap();
-        symlink(other.path(), dst.path().join("screenshots")).unwrap();
+        let image = write(src.path(), "cover_stickers/123-aa.png", b"image");
+        symlink(&private, src.path().join("cover_stickers/123-bb.png")).unwrap();
+        symlink(other.path(), dst.path().join("cover_stickers")).unwrap();
         assert!(run_plan(manifest(), src.path(), dst.path()).is_err());
-        assert!(image.exists() && !other.path().join("frame.png").exists());
-        fs::remove_file(dst.path().join("screenshots")).unwrap();
+        assert!(image.exists() && !other.path().join("123-aa.png").exists());
+        fs::remove_file(dst.path().join("cover_stickers")).unwrap();
         run_plan(manifest(), src.path(), dst.path())
             .unwrap()
             .finish(true);
-        assert!(!dst.path().join("screenshots/link.png").exists());
+        assert!(!dst.path().join("cover_stickers/123-bb.png").exists());
         assert_eq!(fs::read(private).unwrap(), b"private");
-    }
-
-    #[tokio::test]
-    async fn old_project_audio_and_its_waveform_move_with_the_library() {
-        let pool = crate::database::memory_pool().await;
-        sqlx::query("INSERT INTO audio_files (file, created_at) VALUES ('audio/old.wav', '')")
-            .execute(&pool)
-            .await
-            .unwrap();
-        let db = Database::new(
-            pool,
-            crate::database::credentials::CredentialCipher::new(&[0; 32]).unwrap(),
-            crate::events::EventBus::new(),
-        );
-        let src = tempdir().unwrap();
-        let dst = tempdir().unwrap();
-        write(src.path(), "audio/old.wav", b"legacy sound");
-        write(src.path(), "audio/old.peaks.json", b"[]");
-        let unrelated = write(src.path(), "audio/other.wav", b"unrelated");
-        let pending = prepare_output(&db, &[], src.path(), dst.path())
-            .await
-            .unwrap();
-        assert_eq!(pending.finish(true), 2);
-        assert_eq!(
-            fs::read(dst.path().join("audio/old.wav")).unwrap(),
-            b"legacy sound"
-        );
-        assert_eq!(
-            fs::read(dst.path().join("audio/old.peaks.json")).unwrap(),
-            b"[]"
-        );
-        assert!(unrelated.exists());
     }
 
     #[tokio::test]
     async fn switching_output_waits_for_material_publication() {
         let root = tempdir().unwrap();
         let state = crate::state::test_state(root.path()).await;
-        let name = "录播截图_17_0-00.000.png";
-        write(
-            root.path(),
-            &format!("output/screenshots/{name}"),
-            b"legacy image",
-        );
         let operation = crate::material::output_operation().await;
         write(root.path(), "output/live.mp4", b"video");
         let next = root.path().join("next");
@@ -575,30 +439,30 @@ mod tests {
                 .await
                 .is_err()
         );
-        let legacy_sidecar = br#"[{"ts":123,"type":"danmu","content":"hello"}]"#;
-        write(root.path(), "output/live.danmu.json", legacy_sidecar);
+        write(root.path(), "output/live.peaks.json", b"waveform");
+        write(root.path(), "output/live.jpg", b"image");
         state
             .db
-            .add_video(
-                &serde_json::from_value(serde_json::json!({
-                    "id": 0, "room_id": "17", "cover": "", "file": "live.mp4", "note": "",
-                    "length": 1, "size": 5, "status": 0, "bvid": "", "title": "", "desc": "",
-                    "tags": "", "area": 0, "created_at": "", "platform": "bilibili"
-                }))
-                .unwrap(),
-            )
+            .add_video(&crate::database::video::VideoRow {
+                id: 0,
+                title: "clip".into(),
+                file: "live.mp4".into(),
+                external_path: String::new(),
+                cover: "live.jpg".into(),
+                note: String::new(),
+                duration: 1.5,
+                size: 5,
+                status: 1,
+                bvid: String::new(),
+                created_at: String::new(),
+            })
             .await
             .unwrap();
         drop(operation);
         switch.await.unwrap();
-        assert_eq!(
-            fs::read(next.join("live.danmu.json")).unwrap(),
-            legacy_sidecar
-        );
-        assert_eq!(
-            screenshot::list_recording_screenshots(state).await.unwrap(),
-            [name]
-        );
-        assert!(!root.path().join("output/screenshots").join(name).exists());
+        assert_eq!(fs::read(next.join("live.mp4")).unwrap(), b"video");
+        assert_eq!(fs::read(next.join("live.peaks.json")).unwrap(), b"waveform");
+        assert_eq!(fs::read(next.join("live.jpg")).unwrap(), b"image");
+        assert!(!root.path().join("output/live.jpg").exists());
     }
 }

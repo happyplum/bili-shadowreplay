@@ -78,15 +78,15 @@ fn render_settings_schema() -> Value {
             "priority": { "type": "string", "enum": ["speed", "quality"], "default": "speed" },
             "bitrate_kbps": { "type": "integer", "minimum": 500, "maximum": 100000, "default": 10000, "description": "Target video bitrate in Kbps." }
         }),
-        &["codec", "priority", "bitrate_kbps"],
+        &["codec", "priority", "bitrate_kbps", "resolution"],
     )
 }
 
-/// The upload form fields clients may fill.
 fn project_settings_schema() -> Value {
     let mut settings = render_settings_schema();
     // A default in the patch schema could cause clients to overwrite a
     // previously chosen output canvas or interpolation engine.
+    settings["required"] = json!(["codec", "priority", "bitrate_kbps"]);
     let fields = &mut settings["properties"];
     fields["resolution"]
         .as_object_mut()
@@ -305,12 +305,7 @@ fn optional<T: serde::de::DeserializeOwned>(args: &Value, name: &str) -> Result<
 }
 
 fn project_result(view: handlers::project::ProjectView) -> Result<Value, String> {
-    let mut project = parse_field(to_value(view)?, "timeline");
-    if let Some(fields) = project.as_object_mut() {
-        // Upload details of projects migrated from before uploads had records.
-        fields.remove("profile");
-    }
-    Ok(json!({ "project": project }))
+    Ok(json!({ "project": parse_field(to_value(view)?, "timeline") }))
 }
 
 pub(super) async fn get_project(state: &State, args: &Value) -> Result<Value, String> {
@@ -320,8 +315,8 @@ pub(super) async fn get_project(state: &State, args: &Value) -> Result<Value, St
 
 pub(super) async fn create_project(state: &State, args: &Value) -> Result<Value, String> {
     let material_ids: Vec<i64> = argument(args, "material_ids")?;
-    let view = handlers::project::create_project_strict(
-        state,
+    let view = handlers::project::create_project(
+        command_state!(state),
         optional(args, "title")?.unwrap_or_default(),
         material_ids,
     )
@@ -401,7 +396,7 @@ pub(super) async fn update_upload_render_settings(
     args: &Value,
 ) -> Result<Value, String> {
     let upload = state.db.get_upload(argument(args, "id")?).await?;
-    handlers::upload::ensure_editable(state, &upload).await?;
+    handlers::upload::ensure_editable(&upload)?;
     if upload.source != "project" {
         return Err("Only a project draft has render settings".into());
     }
@@ -449,19 +444,13 @@ pub(super) async fn create_upload_draft(state: &State, args: &Value) -> Result<V
     let mut profile = to_value(recorder::platforms::bilibili::profile::Profile::default())?;
     apply_profile_fields(args, &mut profile);
     let view = handlers::upload::create_upload(
-        command_state!(state),
+        state,
         argument(args, "source")?,
         argument(args, "source_id")?,
-        String::new(),
+        uid.unwrap_or_default(),
         profile,
     )
     .await?;
-    let view = match uid {
-        Some(uid) => {
-            handlers::upload::patch_upload(state, view.upload.id, Some(&uid), |_| {}).await?
-        }
-        None => view,
-    };
     upload_result(view)
 }
 

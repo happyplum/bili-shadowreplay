@@ -29,27 +29,18 @@ impl CredentialCipher {
     }
 
     pub async fn load(pool: &sqlx::SqlitePool) -> io::Result<Self> {
+        super::check_credential_mode(pool).await?;
         let entry = keyring::Entry::new("cn.vjoi.bilishadowreplay", "account-encryption-key")
             .map_err(keyring_error)?;
         let key = match entry.get_secret() {
             Ok(key) => key,
             Err(keyring::Error::NoEntry) => {
-                let encrypted: bool = sqlx::query_scalar(
-                    "SELECT EXISTS(SELECT 1 FROM accounts WHERE credentials_encrypted = 1)",
-                )
-                .fetch_one(pool)
-                .await
-                .map_err(io::Error::other)?;
-                if super::has_legacy_storage_credentials(pool)
-                    .await
-                    .map_err(io::Error::other)?
-                {
-                    return Err(io::Error::new(
-                        io::ErrorKind::PermissionDenied,
-                        "The encryption key for your saved storage credentials is missing. Restore access to the original keychain; clearing account login information will not repair it.",
-                    ));
-                }
-                if encrypted {
+                let has_accounts: bool =
+                    sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM accounts)")
+                        .fetch_one(pool)
+                        .await
+                        .map_err(io::Error::other)?;
+                if has_accounts {
                     return Err(io::Error::new(
                         io::ErrorKind::NotFound,
                         "The encryption key for your saved accounts is missing. Clear all login information and restart, or quit and configure your keychain.",
@@ -70,11 +61,10 @@ impl CredentialCipher {
     }
 
     async fn validate_accounts(&self, pool: &sqlx::SqlitePool) -> io::Result<()> {
-        let accounts: Vec<(String, String)> =
-            sqlx::query_as("SELECT csrf, cookies FROM accounts WHERE credentials_encrypted = 1")
-                .fetch_all(pool)
-                .await
-                .map_err(io::Error::other)?;
+        let accounts: Vec<(String, String)> = sqlx::query_as("SELECT csrf, cookies FROM accounts")
+            .fetch_all(pool)
+            .await
+            .map_err(io::Error::other)?;
         for (csrf, cookies) in accounts {
             for value in [&csrf, &cookies] {
                 self.decrypt(value).map_err(|_| {
@@ -125,28 +115,17 @@ mod tests {
 
     #[tokio::test]
     async fn reports_credential_startup_errors() {
-        let pool = sqlx::sqlite::SqlitePoolOptions::new()
-            .max_connections(1)
-            .connect("sqlite::memory:")
-            .await
-            .unwrap();
-        sqlx::query(
-            "CREATE TABLE accounts (csrf TEXT, cookies TEXT, credentials_encrypted INTEGER)",
-        )
-        .execute(&pool)
-        .await
-        .unwrap();
-        sqlx::query("INSERT INTO accounts VALUES ('plaintext-csrf', 'plaintext-cookies', 0)")
-            .execute(&pool)
-            .await
-            .unwrap();
+        let pool = crate::database::memory_pool().await;
         let original = CredentialCipher::new(&[0; 32]).unwrap();
         let wrong = CredentialCipher::new(&[1; 32]).unwrap();
         wrong.validate_accounts(&pool).await.unwrap();
 
         let csrf = original.encrypt("test-csrf").unwrap();
         let cookies = original.encrypt("test-cookies").unwrap();
-        sqlx::query("INSERT INTO accounts VALUES ($1, $2, 1)")
+        sqlx::query(
+            "INSERT INTO accounts (uid, platform, name, avatar, csrf, cookies, created_at, credentials_encrypted)
+             VALUES ('123', 'bilibili', 'test', '', $1, $2, '', 1)",
+        )
             .bind(&csrf)
             .bind(&cookies)
             .execute(&pool)
@@ -155,11 +134,10 @@ mod tests {
         let error = wrong.validate_accounts(&pool).await.unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::InvalidData);
         original.validate_accounts(&pool).await.unwrap();
-        let stored: (String, String) =
-            sqlx::query_as("SELECT csrf, cookies FROM accounts WHERE credentials_encrypted = 1")
-                .fetch_one(&pool)
-                .await
-                .unwrap();
+        let stored: (String, String) = sqlx::query_as("SELECT csrf, cookies FROM accounts")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
         assert_eq!(stored, (csrf, cookies));
 
         for error in [

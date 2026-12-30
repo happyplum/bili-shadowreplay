@@ -65,7 +65,7 @@ async fn source(
         return Err("id and material_id must be positive".into());
     }
     let upload = state.db.get_upload(id).await?;
-    upload::ensure_editable(state, &upload).await?;
+    upload::ensure_editable(&upload)?;
     let profile: Value = serde_json::from_str(&upload.profile).map_err(|_| "Invalid draft form")?;
     let title = title
         .or_else(|| profile["title"].as_str())
@@ -245,7 +245,7 @@ pub(in crate::mcp) async fn apply(state: &State, args: &Value) -> Result<Value, 
             .ok_or("Unknown or expired design for this draft; preview again")?
     };
     let upload = state.db.get_upload(design.id).await?;
-    upload::ensure_editable(state, &upload).await?;
+    upload::ensure_editable(&upload)?;
     if upload.updated_at != design.expected_at {
         return Err("Draft changed; preview the cover again".into());
     }
@@ -305,47 +305,37 @@ mod tests {
             .db
             .add_video(
                 &serde_json::from_value(json!({
-                    "id": 0, "room_id": "1", "cover": "", "file": "clip.mp4", "note": "",
-                    "length": 1, "size": 1, "status": 0, "bvid": "", "title": "clip",
-                    "desc": "", "tags": "", "area": 0, "created_at": "", "platform": "bilibili"
+                    "id": 0, "cover": "", "file": "clip.mp4", "external_path": "", "note": "",
+                    "duration": 1.0, "size": 1, "status": 0, "bvid": "", "title": "clip",
+                    "created_at": ""
                 }))
                 .unwrap(),
             )
             .await
             .unwrap();
-        let mut row = draft::DraftSource {
-            source: "material".into(),
-            source_id: material.id,
-            file: String::new(),
-        }
-        .row(&state, json!({ "title": "Original", "desc": "Keep me" }))
+        state
+            .db
+            .add_account(&crate::database::account::AccountRow {
+                platform: "bilibili".into(),
+                uid: "123".into(),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        let draft = tools::call(
+            &state,
+            "create_upload_draft",
+            json!({
+                "source": "material", "source_id": material.id, "uid": "123",
+                "title": "Original", "desc": "Keep me"
+            }),
+        )
         .await
         .unwrap();
-        row.uid = "123".into();
-        let row = state.db.add_upload(&row).await.unwrap();
+        let id = draft["upload"]["id"].as_i64().unwrap();
+        let row = state.db.get_upload(id).await.unwrap();
+        assert_eq!(row.uid, "123");
         (root, state, row)
-    }
-
-    #[tokio::test]
-    async fn legacy_material_draft_rejects_mcp_form_and_cover_edits() {
-        let (_root, state, mut row) = fixture().await;
-        row.danmu = true;
-        let old = state.db.add_upload(&row).await.unwrap();
-        let view = upload::get_upload(state.clone(), old.id).await.unwrap();
-        let reason = view.unavailable_reason.unwrap();
-        let cover = json!({ "id": old.id, "material_id": old.source_id, "timestamp": 0.25 });
-        let form = json!({ "id": old.id, "title":"changed" });
-        for (name, args) in [
-            ("design_upload_cover", cover),
-            ("update_upload_draft", form),
-        ] {
-            let result = tools::call(&state, name, args).await;
-            assert_eq!(result.unwrap_err(), reason);
-        }
-        let saved = state.db.get_upload(old.id).await.unwrap();
-        assert_eq!(saved.profile, old.profile);
-        assert_eq!(saved.updated_at, old.updated_at);
-        assert!(saved.cover.is_empty());
     }
 
     #[tokio::test]

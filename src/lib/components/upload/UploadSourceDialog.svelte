@@ -59,7 +59,7 @@
     }
     if (tab === "project") {
       const item = shownProjects.find((project) => project.id === selectedProject);
-      return item && !item.unavailable_reason ? { source: "project", item } : null;
+      return item ? { source: "project", item } : null;
     }
     return file ? { source: "file", file } : null;
   });
@@ -137,14 +137,12 @@
   }}
 />
 
-{#snippet sourceRow(selected: boolean, onSelect: () => void, coverUrl: string, title: string, detail: string, badge: string, posted: string, unavailable?: string | null)}
+{#snippet sourceRow(selected: boolean, onSelect: () => void, coverUrl: string, title: string, detail: string, badge: string, posted: string)}
   <button
     type="button"
     class="flex w-full items-center gap-3 rounded-[8px] border px-2.5 py-2 text-left transition-colors {selected
       ? 'border-accent/70 bg-accent-soft/50'
       : 'border-transparent hover:bg-control-hover/60'}"
-    disabled={Boolean(unavailable)}
-    title={unavailable || undefined}
     aria-pressed={selected}
     onclick={onSelect}
     ondblclick={() => {
@@ -161,14 +159,12 @@
     </span>
     <span class="min-w-0 flex-1">
       <span class="block truncate text-[12px] font-medium text-fg" {title}>{title}</span>
-      <span class="block truncate text-[11px] text-fg-muted">{unavailable || detail}</span>
+      <span class="block truncate text-[11px] text-fg-muted">{detail}</span>
     </span>
     {#if posted}
       <span class="ui-badge ui-badge-success">已投稿</span>
     {/if}
-    {#if unavailable}
-      <span class="ui-badge ui-badge-warning">仅可查看</span>
-    {:else if badge}
+    {#if badge}
       <span class="ui-badge">{badge}</span>
     {/if}
   </button>
@@ -241,7 +237,7 @@
                 () => (selectedMaterial = material.id),
                 material.coverUrl,
                 material.title || fileName(material.external_path || material.file),
-                [formatTimecode(material.duration || material.length, 0), material.note].filter(Boolean).join(" · "),
+                [formatTimecode(material.duration, 0), material.note].filter(Boolean).join(" · "),
                 "",
                 material.bvid,
               )}
@@ -261,9 +257,8 @@
               project.coverUrl,
               project.title || "未命名切片",
               [formatTimecode(project.duration, 0), `${project.clip_count} 段`].join(" · "),
-              project.needs_render ? "投稿时生成视频" : "使用素材文件",
+              "投稿时生成视频",
               project.bvid,
-              project.unavailable_reason,
             )}
           {/each}
         </div>

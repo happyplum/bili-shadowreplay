@@ -13,7 +13,7 @@ BSR 的 Svelte 前端通过 Tauri 命令调用 Rust 业务逻辑。视频和缩�
 | `src/App.svelte` | 以素材为首页，管理页面切换、投稿跳转、任务中心和命令面板 |
 | `src/AppClip.svelte` | 素材预览与切片编辑窗口 |
 | `src/lib/invoker.ts`、`src/lib/events.ts` | 调用 Tauri 命令，连接本地媒体和订阅事件 |
-| `src-tauri/src/main.rs` | 应用启动、数据库迁移、命令注册和退出 |
+| `src-tauri/src/main.rs` | 应用启动、数据库初始化、命令注册和退出 |
 | `src-tauri/src/state.rs` | 共享数据库、配置、临时文件、任务与服务状态 |
 | `src-tauri/src/handlers/` | 素材、工程、账号、投稿、封面、任务等业务入口 |
 | `src-tauri/src/ffmpeg/`、`src-tauri/crates/ffmpeg_utils/` | 媒体探测、渲染、快切、补帧和编码 |
@@ -27,4 +27,4 @@ BSR 的 Svelte 前端通过 Tauri 命令调用 Rust 业务逻辑。视频和缩�
 
 ## 数据与任务
 
-数据库和文件的关系见[素材、切片与投稿](./material-project.md)。桌面端通过[状态和事件](../frontend/stores.md)更新列表与进度。涉及持久化的改动需要同时检查[数据库迁移](../backend/database.md)和历史工程的可读性。
+[数据库与启动恢复](../backend/database.md)说明建表和任务恢复流程，数据库和文件的关系见[素材、切片与投稿](./material-project.md)。桌面端通过[状态和事件](../frontend/stores.md)更新列表与进度。

@@ -2,29 +2,8 @@ use super::*;
 use crate::database::{credentials::CredentialCipher, task::TaskRow, video::VideoRow};
 
 async fn database() -> Database {
-    let pool = sqlx::sqlite::SqlitePoolOptions::new()
-        .max_connections(1)
-        .connect("sqlite::memory:")
-        .await
-        .unwrap();
-    sqlx::raw_sql(
-        "CREATE TABLE videos (
-            id INTEGER PRIMARY KEY, room_id TEXT, cover TEXT, file TEXT,
-            note TEXT, length INTEGER, size INTEGER, status INTEGER, bvid TEXT,
-            title TEXT, desc TEXT, tags TEXT, area INTEGER, created_at TEXT, platform TEXT,
-            live_id TEXT, source TEXT, duration REAL, needs_project INTEGER DEFAULT 0,
-            danmu_embedded INTEGER DEFAULT 0, external_path TEXT NOT NULL DEFAULT ''
-        );
-        CREATE TABLE tasks (
-            id TEXT PRIMARY KEY, type TEXT, status TEXT, message TEXT,
-            metadata TEXT, created_at TEXT
-        );",
-    )
-    .execute(&pool)
-    .await
-    .unwrap();
     Database::new(
-        pool,
+        memory_pool().await,
         CredentialCipher::new(&[0; 32]).unwrap(),
         EventBus::new(),
     )
@@ -33,25 +12,16 @@ async fn database() -> Database {
 async fn add_video(db: &Database) -> VideoRow {
     db.add_video(&VideoRow {
         id: 0,
-        room_id: "1".into(),
         cover: "cover.jpg".into(),
         file: "clip.mp4".into(),
         external_path: String::new(),
         note: "".into(),
-        length: 10,
+        duration: 10.0,
         size: 100,
         status: 0,
         bvid: "".into(),
         title: "clip".into(),
-        desc: "".into(),
-        tags: "".into(),
-        area: 0,
         created_at: "2026-10-11".into(),
-        platform: "bilibili".into(),
-        live_id: "".into(),
-        source: "".into(),
-        duration: 10.0,
-        danmu_embedded: false,
     })
     .await
     .unwrap()
@@ -74,13 +44,6 @@ async fn video_notifications_follow_committed_mutations() {
     );
     assert_eq!(db.get_video(video.id).await.unwrap().note, "updated");
 
-    db.update_video_cover(video.id, "new.jpg").await.unwrap();
-    assert_eq!(
-        changes.recv().await.unwrap().client_event().name,
-        "videos-changed"
-    );
-    assert_eq!(db.get_video(video.id).await.unwrap().cover, "new.jpg");
-
     db.delete_video(video.id).await.unwrap();
     assert_eq!(
         changes.recv().await.unwrap().client_event().name,
@@ -95,61 +58,12 @@ async fn video_notifications_follow_committed_mutations() {
         db.mark_video_posted(video.id, "BVgone").await,
         Err(DatabaseError::DB(sqlx::Error::RowNotFound))
     ));
-    assert!(matches!(
-        db.update_video_cover(video.id, "gone.jpg").await,
-        Err(DatabaseError::DB(sqlx::Error::RowNotFound))
-    ));
 
     sqlx::query("DROP TABLE videos")
         .execute(&db.pool)
         .await
         .unwrap();
     assert!(db.add_video(&video).await.is_err());
-    assert!(
-        tokio::time::timeout(std::time::Duration::from_millis(10), changes.recv())
-            .await
-            .is_err()
-    );
-}
-
-#[tokio::test]
-async fn cover_edits_publish_complete_files_before_updating_the_video() {
-    use crate::handlers::video::update_video_cover;
-    use std::fs;
-
-    let root = tempfile::tempdir().unwrap();
-    let state = crate::state::test_state(root.path()).await;
-    let video = add_video(&state.db).await;
-    let output = root.path().join("output");
-    fs::create_dir_all(&output).unwrap();
-    let path = output.join("clip.jpg");
-    let mut changes = state.events.subscribe();
-    let edit = |data: &str| update_video_cover(state.clone(), video.id, data.to_owned());
-
-    fs::create_dir(&path).unwrap();
-    assert!(edit("data:image/jpeg;base64,bmV3").await.is_err());
-    assert_eq!(
-        state.db.get_video_cover(video.id).await.unwrap(),
-        video.cover
-    );
-    fs::remove_dir(&path).unwrap();
-
-    fs::write(&path, b"original").unwrap();
-    assert!(edit("data:image/jpeg;base64,").await.is_err());
-    assert_eq!(fs::read(&path).unwrap(), b"original");
-    let previous = fs::File::open(&path).unwrap();
-    edit("data:image/jpeg;base64,bmV3").await.unwrap();
-    assert_eq!(std::io::read_to_string(previous).unwrap(), "original");
-    assert_eq!(fs::read(&path).unwrap(), b"new");
-    assert_eq!(
-        state.db.get_video_cover(video.id).await.unwrap(),
-        "clip.jpg"
-    );
-    let event = tokio::time::timeout(std::time::Duration::from_secs(1), changes.recv())
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(event.client_event().name, "videos-changed");
     assert!(
         tokio::time::timeout(std::time::Duration::from_millis(10), changes.recv())
             .await
@@ -179,9 +93,9 @@ async fn material_notes_and_posting_update_only_their_own_fields() {
     assert!(second.note.is_empty());
     assert_eq!((second.status, second.bvid.as_str()), (1, "BVsecond"));
     assert_eq!(second.title, first.title);
-    assert_eq!(second.desc, first.desc);
-    assert_eq!(second.tags, first.tags);
-    assert_eq!(second.area, first.area);
+    assert_eq!(second.cover, first.cover);
+    assert_eq!(second.duration, first.duration);
+    assert_eq!(second.file, first.file);
     for _ in 0..4 {
         let event = tokio::time::timeout(std::time::Duration::from_secs(1), changes.recv())
             .await

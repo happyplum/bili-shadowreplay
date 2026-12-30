@@ -3,7 +3,6 @@ import type { ProjectTimeline, RenderResolution, RenderSettings, TimelineClip } 
 // Clips follow one another on the main track. Return new snapshots for undo
 // and keep edits on the same whole-frame grid as the renderer.
 
-const TIMELINE_VERSION = 1;
 export const MIN_CLIP_DURATION = 0.1;
 /** Ignore floating point noise near frame and clip boundaries. */
 const EPSILON = 1e-6;
@@ -44,37 +43,29 @@ export function renderDimensions(resolution: RenderResolution, sourceWidth: numb
   return { width, height };
 }
 
-/** Read saved settings, including legacy encoding presets and the implicit CPU backend. */
-export function normalizeRenderSettings(value?: Partial<RenderSettings> & { quality?: string } | null): RenderSettings {
-  const defaults = defaultRenderSettings();
-  const legacy = value?.codec == null && value?.priority == null;
-  const engine = value?.frame_interpolation_engine;
+/** A timeline can omit the default output settings. */
+export function normalizeRenderSettings(value: RenderSettings = defaultRenderSettings()): RenderSettings {
+  const { codec, priority, bitrate_kbps, resolution, frame_interpolation, frame_interpolation_engine } = value;
   return {
-    codec: value?.codec ?? defaults.codec,
-    priority: value?.priority ?? (legacy && value?.quality === "high" ? "quality" : defaults.priority),
-    bitrate_kbps: legacy && value?.bitrate_kbps === 0
-      ? defaults.bitrate_kbps
-      : value?.bitrate_kbps ?? defaults.bitrate_kbps,
-    resolution: value?.resolution && Object.keys(RENDER_PRESETS).includes(value.resolution)
-      ? value.resolution : defaults.resolution,
-    ...(value?.frame_interpolation === true ? { frame_interpolation: true } : {}),
-    ...(engine === "amd_frc" || engine === "rife_vulkan" ? { frame_interpolation_engine: engine } : {}),
+    codec, priority, bitrate_kbps, resolution,
+    ...(frame_interpolation ? { frame_interpolation: true } : {}),
+    ...(frame_interpolation_engine === "amd_frc" || frame_interpolation_engine === "rife_vulkan" ? { frame_interpolation_engine } : {}),
   };
 }
 
 export function emptyTimeline(): ProjectTimeline {
-  return { version: TIMELINE_VERSION, clips: [], render_settings: defaultRenderSettings() };
+  return { clips: [], render_settings: defaultRenderSettings() };
 }
 
 export function parseTimeline(json: string): ProjectTimeline {
-  if (!json.trim()) return emptyTimeline();
-  const value = JSON.parse(json);
-  if (!value || typeof value !== "object" || Array.isArray(value) || ("clips" in value && !Array.isArray(value.clips))) {
-    throw new Error("时间轴数据无效");
-  }
-  // The backend decides which saved projects are editable. Keep any extra
-  // fields from a saved document instead of silently discarding them.
-  return { ...emptyTimeline(), ...value, render_settings: normalizeRenderSettings(value.render_settings) };
+  const value: ProjectTimeline = JSON.parse(json);
+  if (!Array.isArray(value?.clips)) throw new Error("时间轴数据无效");
+  return {
+    clips: value.clips.map(({ id, material_id, start, end, volume }) => ({
+      id, material_id, start, end, ...(volume == null ? {} : { volume }),
+    })),
+    render_settings: normalizeRenderSettings(value.render_settings),
+  };
 }
 
 export function timelineMaterials(timeline: ProjectTimeline): Set<number> {
@@ -223,7 +214,7 @@ export function removeClips(timeline: ProjectTimeline, clipIds: readonly string[
 
 /** The parts that cannot be merged independently, as in Timeline::same_structure. */
 function structure(timeline: ProjectTimeline) {
-  return JSON.stringify([timeline.version, timeline.clips]);
+  return JSON.stringify(timeline.clips);
 }
 
 /** Adopt another editor's cut only when there is no local draft to lose. */

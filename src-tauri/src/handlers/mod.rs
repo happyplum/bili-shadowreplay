@@ -5,7 +5,6 @@ pub mod cover_fonts;
 pub mod macros;
 pub mod migrate;
 pub mod project;
-pub mod screenshot;
 pub mod sticker;
 pub mod task;
 pub mod upload;

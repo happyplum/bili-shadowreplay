@@ -1,5 +1,5 @@
 //! The editor previews an unsaved source and publishes all its edits together.
-use super::{ensure_editable, new_upload, output_dir, source, upload_dir, upload_view, UploadView};
+use super::{ensure_editable, new_upload, output_dir, upload_dir, upload_view, UploadView};
 use crate::{
     events::DataChange,
     handlers::utils::{decode_cover, output_subdir, write_new_asset},
@@ -100,6 +100,34 @@ pub struct DraftEdit {
     render_settings: Option<Change<RenderSettings>>,
 }
 
+/// MCP creates library drafts with the same validation and transaction as the editor.
+pub(crate) async fn create_upload(
+    state: &State,
+    source: String,
+    source_id: i64,
+    uid: String,
+    profile: Value,
+) -> Result<UploadView, String> {
+    save(
+        state,
+        DraftEdit {
+            id: 0,
+            source: Some(DraftSource {
+                source,
+                source_id,
+                file: String::new(),
+            }),
+            expected_at: None,
+            uid,
+            profile,
+            covers: None,
+            cover_project: None,
+            render_settings: None,
+        },
+    )
+    .await
+}
+
 #[cfg_attr(not(test), tauri::command)]
 pub async fn save_upload_draft(
     state: state_type!(),
@@ -107,7 +135,7 @@ pub async fn save_upload_draft(
 ) -> Result<UploadView, String> {
     #[cfg(not(test))]
     let state = (*state).clone();
-    // Keep the source/cover guards alive through the commit acknowledgement
+    // Keep the cover guards alive through the commit acknowledgement
     // even when the caller disconnects.
     tokio::spawn(async move { save(&state, edit).await })
         .await
@@ -135,21 +163,21 @@ async fn save(state: &State, edit: DraftEdit) -> Result<UploadView, String> {
         )),
         (None, None) => None,
     };
-    let _operation = source::source_operation().await;
+    let _operation = crate::material::output_operation().await;
     let output = output_dir(state).await;
     let mut row = if edit.id == 0 {
         edit.source
             .ok_or("缺少投稿来源")?
-            .row(state, edit.profile.clone())
+            .row(state, edit.profile)
             .await?
     } else {
-        let row = state.db.get_upload(edit.id).await?;
-        ensure_editable(state, &row).await?;
+        let mut row = state.db.get_upload(edit.id).await?;
+        ensure_editable(&row)?;
+        row.profile = edit.profile.to_string();
+        row.updated_at = chrono::Local::now().to_rfc3339();
         row
     };
     row.uid = edit.uid;
-    row.profile = edit.profile.to_string();
-    row.updated_at = chrono::Local::now().to_rfc3339();
     let project = if let Some(change) = edit.render_settings {
         if row.source != "project" {
             return Err("仅切片投稿可设置渲染参数".into());
@@ -159,11 +187,6 @@ async fn save(state: &State, edit: DraftEdit) -> Result<UploadView, String> {
         let mut timeline = Timeline::parse(&original)?;
         change.apply(&mut timeline.render_settings)?;
         Some((original, timeline.to_json()))
-    } else {
-        None
-    };
-    let staged = if row.id == 0 {
-        source::stage_source(&mut row, state.temp_storage.clone(), &output).await?
     } else {
         None
     };
@@ -216,9 +239,6 @@ async fn save(state: &State, edit: DraftEdit) -> Result<UploadView, String> {
             .map_err(|e| e.to_string())?;
     }
     tx.commit().await.map_err(|e| e.to_string())?;
-    if let Some(dir) = staged {
-        let _ = dir.keep();
-    }
     for artifact in artifacts {
         artifact.keep();
     }

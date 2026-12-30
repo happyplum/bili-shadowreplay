@@ -493,19 +493,19 @@ async fn tail(path: &Path, max_bytes: usize) -> Option<String> {
         0
     };
     let text = String::from_utf8_lossy(&bytes[skip..]);
-    Some(without_rig_records(&text))
+    Some(without_private_model_records(&text))
 }
 
-/// Older simplelog files omit the target at INFO and above. Drop whole Rig
-/// records, not just individual fields: tool results and errors can span lines.
+/// Tool arguments and model responses can span lines. Exclude the full record
+/// from the feedback attachment, including any continuation lines.
 /// Start at the first recognizable record in *each* file, since a clipped tail
 /// can begin with arbitrary continuation lines from a discarded tool result.
-fn without_rig_records(text: &str) -> String {
+fn without_private_model_records(text: &str) -> String {
     static RECORD: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(r"(?m)^[0-9]{2}:[0-9]{2}:[0-9]{2} \[(?:ERROR|WARN|INFO|DEBUG|TRACE)\] ")
             .expect("valid simplelog prefix")
     });
-    static RIG: LazyLock<RegexSet> = LazyLock::new(|| {
+    static PRIVATE_MODEL_DATA: LazyLock<RegexSet> = LazyLock::new(|| {
         RegexSet::new([
             r"gen_ai\.",
             r"(?i)\b(executed tool|calling tool|tool call rejected)\b",
@@ -513,7 +513,7 @@ fn without_rig_records(text: &str) -> String {
             r"provider returned (an error response|a streaming error event)",
             r"Failed to parse SSE message",
         ])
-        .expect("valid Rig log patterns")
+        .expect("valid model log patterns")
     });
 
     let mut headers = RECORD.find_iter(text).peekable();
@@ -521,7 +521,7 @@ fn without_rig_records(text: &str) -> String {
     while let Some(header) = headers.next() {
         let end = headers.peek().map_or(text.len(), |next| next.start());
         let record = &text[header.start()..end];
-        if !RIG.is_match(record) {
+        if !PRIVATE_MODEL_DATA.is_match(record) {
             out.push_str(record);
         }
     }
@@ -776,7 +776,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn feedback_omits_rig_records_in_both_logs_but_keeps_app_diagnostics() {
+    async fn feedback_omits_private_model_records_in_both_logs_but_keeps_app_diagnostics() {
         let dir = tempfile::tempdir().unwrap();
         tokio::fs::write(
             dir.path().join("bsr-2025-02-01_00-00-00.log"),

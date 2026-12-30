@@ -137,8 +137,7 @@ pub async fn set_output_path(
     output_path: String,
 ) -> Result<(), String> {
     let state = state.inner().clone();
-    // Once publication starts, request cancellation must not drop staged files
-    // after a database commit or leave output configuration half switched.
+    // Finish publishing or rolling back staged files even if the caller disconnects.
     tokio::spawn(set_output_path_inner(state, output_path))
         .await
         .map_err(|error| error.to_string())?
@@ -179,61 +178,28 @@ pub(crate) async fn set_output_path_inner(state: State, output_path: String) -> 
         Err(error) => return Err(error.to_string()),
     }
 
-    let sources = crate::handlers::upload::source::prepare_relocation(
+    let upload_covers = crate::handlers::upload::upload_covers(&state.db).await?;
+    let pending = crate::handlers::migrate::prepare_output(
         &state.db,
-        old_output_path_obj,
-        new_output_path_obj,
-    )
-    .await?;
-    let mut pending = crate::handlers::migrate::prepare_output(
-        &state.db,
-        &sources.covers,
+        &upload_covers,
         old_output_path_obj,
         new_output_path_obj,
     )
     .await?;
 
-    let publication = async {
-        // Copies are complete before taking the config lock. Publish config
-        // and DB paths without exposing a half-switched view to readers.
+    let publication = {
+        // Include any preference changes made while the files were copying.
         let mut config = state.config.write().await;
         let mut next = config.clone();
-        next.output = output_path.clone();
-        next.try_save()?;
-        let previous = match sources.commit(&state.db).await {
-            Ok(previous) => previous,
-            Err(error) => {
-                if let Err(restore) = config.try_save() {
-                    // The settings file may now point at the new directory.
-                    // Both versions must remain readable.
-                    pending.preserve_copies();
-                    return Err(format!("{error}; 恢复原目录配置失败: {restore}"));
-                }
-                return Err(error);
-            }
-        };
-        *config = next;
-        Ok::<_, String>(previous)
-    }
-    .await;
+        next.output = output_path;
+        next.try_save().map(|()| *config = next)
+    };
     let published = publication.is_ok();
     let moved = tokio::task::spawn_blocking(move || pending.finish(published))
         .await
         .map_err(|error| error.to_string())?;
-    let sources = publication?;
+    publication?;
     log::info!("Output migration done: {moved} entries published");
-    for (previous, next) in sources {
-        if let Err(error) = crate::handlers::upload::source::cleanup_relocated_source(
-            &state.db,
-            old_output_path_obj,
-            &previous,
-            &next,
-        )
-        .await
-        {
-            log::warn!("清理迁移投稿源文件失败: {error}");
-        }
-    }
     state
         .events
         .publish(AppEvent::DataChanged(DataChange::Resync));

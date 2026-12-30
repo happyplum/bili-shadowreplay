@@ -27,7 +27,6 @@
   import type { ProjectItem, RenderResolution, UploadItem, VideoItem } from "../../interface";
   import {
     clipAt,
-    defaultRenderSettings,
     RENDER_PRESETS,
     renderDimensions,
     frameRateQuery,
@@ -131,7 +130,7 @@
   const handleCloseRequested = doc.handleCloseRequested.bind(doc);
 
   let firstMaterialId = $derived(doc.timeline.clips[0]?.material_id);
-  let outputResolution = $derived(exporter.pendingResolution ?? doc.timeline.render_settings?.resolution ?? defaultRenderSettings().resolution);
+  let outputResolution = $derived(exporter.pendingResolution ?? doc.timeline.render_settings.resolution);
   let previewResolution = $derived(exporter.showSettings ? exporter.settings.resolution : outputResolution);
   let outputDimensions = $derived.by(() => {
     const source = sourceDimensions.get(firstMaterialId);
@@ -179,7 +178,7 @@
     frameRateKey = source.key;
     try {
       const timing = await invoke<{ frame_rate: number; video_starts: Record<number, number> }>(
-        "get_project_frame_rate", { ...source.query, includeVideoStarts: true },
+        "get_project_frame_rate", source.query,
       );
       if (frameRateKey !== source.key) return;
       frameRate = timing.frame_rate;
@@ -198,7 +197,7 @@
       url: await get_static_url("output", video.file),
       file: video.file,
       coverUrl: video.cover ? await get_static_url("output", video.cover) : "",
-      duration: video.duration || video.length,
+      duration: video.duration,
     };
   }
 
@@ -349,21 +348,9 @@
 
   // ---- Editing and history -------------------------------------------------
 
-  /** A material with its length, which old materials learn when first used. */
-  async function loadMaterial(materialId: number) {
-    let info = materials.get(materialId);
-    if (!info || info.duration) return info;
-    const video = await invoke<VideoItem>("get_video", { id: materialId });
-    if (doc.destroyed) return;
-    info = { ...info, duration: video.duration || video.length };
-    materials = new Map(materials).set(materialId, info);
-    return info;
-  }
-
-  async function addMaterial(materialId: number, index?: number) {
-    const info = await loadMaterial(materialId);
+  function addMaterial(materialId: number, index?: number) {
+    const info = materials.get(materialId);
     if (doc.destroyed || !info) return;
-    // The timeline can change while loading the material. Append to its current end.
     const at = Math.min(index ?? timeline.clips.length, timeline.clips.length);
     const next = insertClips(timeline, [{ material_id: materialId, start: 0, end: info.duration }], at, frameRate);
     const added = next.clips.length > timeline.clips.length ? next.clips[at] : undefined;
@@ -610,7 +597,7 @@
     <div class="relative flex min-h-0 flex-1 overflow-hidden">
       <MaterialBin
         materials={binMaterials}
-        onAdd={(material) => void addMaterial(material.id)}
+        onAdd={(material) => addMaterial(material.id)}
         onPreview={(material) => void invoke("open_clip", { videoId: material.id })}
       />
 
@@ -781,7 +768,7 @@
       bind:inPoint
       bind:outPoint
       {losslessBlocked}
-      engine={timeline.render_settings?.frame_interpolation_engine}
+      engine={timeline.render_settings.frame_interpolation_engine}
       onCreateCut={quickCutProject}
       onOpenExport={() => player?.pause()}
       onSubmitLossless={(eventId, range) => invoke<TaskRow>("export_project_quick_cut", { id: projectId, eventId, timeline, range })}
@@ -803,7 +790,7 @@
       onGesture={timelineGesture}
       onCommit={commitGesture}
       onSelectClips={(ids) => (selectedClipIds = ids)}
-      onDropMaterial={(id, index) => void addMaterial(id, index)}
+      onDropMaterial={(id, index) => addMaterial(id, index)}
       onZoom={(value) => (zoom = value)}
     />
   </div>

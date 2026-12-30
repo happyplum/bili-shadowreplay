@@ -346,7 +346,7 @@
             <tbody class="divide-y divide-line">
               {#each filtered as upload (upload.id)}
                 {@const editable = isUploadEditable(upload)}
-                {@const previewBlocked = upload.source_state === "missing" ? "来源已不存在" : upload.source_state === "unsupported" ? "旧版来源无法预览" : ""}
+                {@const previewBlocked = upload.source_state === "missing" ? "投稿来源不可用" : ""}
                 <tr class="group transition-colors hover:bg-control-hover/50 {selectedUploads.has(upload.id) ? 'bg-accent-soft/40' : ''}">
                   <td class="w-12 px-4 py-2.5">
                     <input
@@ -390,7 +390,7 @@
                         <span class="flex min-w-0 items-center gap-1.5 text-[11px] text-fg-muted">
                           <span class="ui-badge shrink-0">{sourceLabels[upload.source]}</span>
                           <span class="truncate" title={upload.source_title}>
-                            {upload.source_title || (upload.source_state === "unsupported" ? "旧版来源" : "来源已删除")}
+                            {upload.source_title || (upload.source_state === "missing" ? "投稿来源不可用" : "未命名")}
                           </span>
                         </span>
                       </button>
@@ -418,14 +418,12 @@
                         {/if}
                       {:else if upload.status === "unconfirmed"}
                         <span class="text-warning-fg" title={upload.message}>请到 B 站核实稿件</span>
-                      {:else if upload.source_state === "unsupported"}
-                        <span class="text-warning-fg" title={upload.unavailable_reason || undefined}>旧版稿件，仅可查看</span>
                       {:else if upload.status === "failed"}
                         <span class="max-w-full truncate text-danger-fg" title={upload.message}>{upload.message}</span>
                       {:else if editable && upload.source_state === "render"}
                         <span class="text-fg-faint">投稿时生成视频</span>
                       {:else if upload.source_state === "missing"}
-                        <span class="text-danger-fg">来源已不存在</span>
+                        <span class="text-danger-fg">投稿来源不可用</span>
                       {/if}
                     </div>
                   </td>

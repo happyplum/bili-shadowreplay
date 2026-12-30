@@ -3,13 +3,12 @@
 
 use std::collections::HashSet;
 
-use serde::{de::IgnoredAny, Deserialize, Serialize};
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 mod export_range;
 pub use export_range::ProjectExportRange;
 
-pub const TIMELINE_VERSION: u32 = 1;
 pub(crate) const MAX_FPS: f64 = 60.0;
 const EPSILON: f64 = 1e-6;
 /// Maximum gain for the original sound of a video clip.
@@ -27,10 +26,6 @@ pub(crate) fn timeline_revision(id: i64, saved: &str, fps: f64) -> String {
     hash.update(fps.to_le_bytes());
     hash.update(saved);
     format!("{:x}", hash.finalize())
-}
-
-fn timeline_version() -> u32 {
-    TIMELINE_VERSION
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -102,15 +97,15 @@ impl RenderResolution {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(from = "StoredRenderSettings")]
+#[serde(deny_unknown_fields)]
 pub struct RenderSettings {
     pub codec: VideoCodec,
     pub priority: EncodingPriority,
     pub bitrate_kbps: u32,
     pub resolution: RenderResolution,
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub frame_interpolation: bool,
-    #[serde(skip_serializing_if = "FrameInterpolationEngine::is_cpu")]
+    #[serde(default, skip_serializing_if = "FrameInterpolationEngine::is_cpu")]
     pub frame_interpolation_engine: FrameInterpolationEngine,
 }
 
@@ -123,50 +118,6 @@ impl Default for RenderSettings {
             resolution: RenderResolution::default(),
             frame_interpolation: false,
             frame_interpolation_engine: FrameInterpolationEngine::Cpu,
-        }
-    }
-}
-
-/// Read old projects without writing their obsolete quality-mode fields back.
-#[derive(Deserialize)]
-struct StoredRenderSettings {
-    codec: Option<VideoCodec>,
-    priority: Option<EncodingPriority>,
-    quality: Option<String>,
-    #[serde(default = "default_bitrate_kbps")]
-    bitrate_kbps: u32,
-    #[serde(default)]
-    resolution: RenderResolution,
-    #[serde(default)]
-    frame_interpolation: bool,
-    #[serde(default)]
-    frame_interpolation_engine: FrameInterpolationEngine,
-}
-
-fn default_bitrate_kbps() -> u32 {
-    RenderSettings::default().bitrate_kbps
-}
-
-impl From<StoredRenderSettings> for RenderSettings {
-    fn from(stored: StoredRenderSettings) -> Self {
-        let legacy = stored.codec.is_none() && stored.priority.is_none();
-        let defaults = Self::default();
-        Self {
-            codec: stored.codec.unwrap_or(defaults.codec),
-            priority: stored.priority.unwrap_or_else(|| {
-                if legacy && stored.quality.as_deref() == Some("high") {
-                    EncodingPriority::Quality
-                } else {
-                    defaults.priority
-                }
-            }),
-            bitrate_kbps: match stored.bitrate_kbps {
-                0 if legacy => defaults.bitrate_kbps,
-                bitrate => bitrate,
-            },
-            resolution: stored.resolution,
-            frame_interpolation: stored.frame_interpolation,
-            frame_interpolation_engine: stored.frame_interpolation_engine,
         }
     }
 }
@@ -188,99 +139,16 @@ impl RenderSettings {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(try_from = "StoredTimeline")]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Timeline {
-    pub version: u32,
     pub clips: Vec<TimelineClip>,
-    #[serde(skip_serializing_if = "RenderSettings::is_default")]
+    #[serde(default, skip_serializing_if = "RenderSettings::is_default")]
     pub render_settings: RenderSettings,
 }
 
-impl Default for Timeline {
-    fn default() -> Self {
-        Self {
-            version: TIMELINE_VERSION,
-            clips: Vec::new(),
-            render_settings: RenderSettings::default(),
-        }
-    }
-}
-
-/// The project list and deletion checks must still see sources belonging to
-/// older projects. Only convert to an editable timeline after checking that
-/// saving or rendering just the main track would not discard any content.
-#[derive(Deserialize)]
-struct StoredTimeline {
-    #[serde(default = "timeline_version")]
-    version: u32,
-    #[serde(default)]
-    clips: Vec<TimelineClip>,
-    #[serde(default)]
-    render_settings: RenderSettings,
-    #[serde(default)]
-    subtitles: Vec<IgnoredAny>,
-    #[serde(default)]
-    tracks: Vec<LegacyTrack>,
-    #[serde(default)]
-    audio_tracks: Vec<LegacyTrack>,
-    #[serde(default)]
-    danmu: bool,
-    graphic_template: Option<String>,
-}
-
-#[derive(Deserialize)]
-struct LegacyTrack {
-    #[serde(default)]
-    items: Vec<LegacyItem>,
-}
-
-#[derive(Deserialize)]
-struct LegacyItem {
-    // Video overlays and sounds taken from other materials both stored
-    // material_id directly on the item. Audio library IDs are unrelated.
-    material_id: Option<i64>,
-}
-
-impl StoredTimeline {
-    fn read(json: &str) -> Result<Self, String> {
-        let json = if json.trim().is_empty() { "{}" } else { json };
-        serde_json::from_str(json).map_err(|e| format!("时间轴数据无效: {e}"))
-    }
-}
-
-impl TryFrom<StoredTimeline> for Timeline {
-    type Error = String;
-
-    fn try_from(saved: StoredTimeline) -> Result<Self, String> {
-        if saved.version != TIMELINE_VERSION {
-            return Err(format!(
-                "不支持时间轴版本 {}，原工程已保留。",
-                saved.version
-            ));
-        }
-        // Empty tracks and a remembered subtitle style are common even when
-        // nothing has been added to a project.
-        if saved.danmu
-            || !saved.subtitles.is_empty()
-            || saved.graphic_template.is_some_and(|name| !name.is_empty())
-            || saved
-                .tracks
-                .iter()
-                .chain(&saved.audio_tracks)
-                .any(|track| !track.items.is_empty())
-        {
-            return Err("这份切片包含新版不支持的字幕、叠加画面、额外音频或弹幕，原工程已保留。请用原版本编辑、导出或投稿。".into());
-        }
-        Ok(Self {
-            version: saved.version,
-            clips: saved.clips,
-            render_settings: saved.render_settings,
-        })
-    }
-}
-
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct TimelineClip {
     pub id: String,
     pub material_id: i64,
@@ -324,25 +192,12 @@ pub fn new_id() -> String {
 
 impl Timeline {
     pub fn parse(json: &str) -> Result<Self, String> {
-        StoredTimeline::read(json)?.try_into()
-    }
-
-    /// Includes references on legacy tracks, even in an uneditable project.
-    pub(crate) fn saved_material_ids(json: &str) -> Result<Vec<i64>, String> {
-        let saved = StoredTimeline::read(json)?;
-        let main = saved.clips.iter().map(|clip| clip.material_id);
-        let extra = saved
-            .tracks
-            .iter()
-            .chain(&saved.audio_tracks)
-            .flat_map(|track| &track.items)
-            .filter_map(|item| item.material_id);
-        Ok(distinct(main.chain(extra)))
+        serde_json::from_str(json).map_err(|e| format!("时间轴数据无效: {e}"))
     }
 
     pub fn to_json(&self) -> String {
         // Serializing plain data cannot fail.
-        serde_json::to_string(self).unwrap_or_default()
+        serde_json::to_string(self).expect("serialize project timeline")
     }
 
     /// One full-length clip per material, in order.
@@ -447,8 +302,9 @@ impl Timeline {
                 && clip.end.is_finite()
                 && clip.start >= 0.0
                 && clip.end > clip.start
-                // Durations of legacy materials are probed lazily and may be 0.
-                && (duration <= 0.0 || clip.end <= duration + 0.5)
+                && duration.is_finite()
+                && duration > 0.0
+                && clip.end <= duration + 0.5
                 && is_volume(clip.volume);
             if !valid {
                 return Err(format!("第 {} 个片段的范围无效", index + 1));
@@ -460,9 +316,6 @@ impl Timeline {
     /// Identifies an export: a different hash means the output is stale.
     pub fn render_hash(&self, extra: &str) -> String {
         let mut hasher = Sha256::new();
-        // Invalidate complete upload renders made with source-oriented presets.
-        // Segment keys already include the resolved canvas dimensions.
-        hasher.update(b"project-render-v4\0");
         hasher.update(self.to_json().as_bytes());
         hasher.update([0]);
         hasher.update(extra.as_bytes());
@@ -520,7 +373,7 @@ mod tests {
     }
 
     #[test]
-    fn render_settings_defaults_and_legacy_migration() {
+    fn render_settings_roundtrip_with_optional_interpolation() {
         use serde_json::json;
 
         let defaults = RenderSettings::default();
@@ -528,47 +381,12 @@ mod tests {
             serde_json::to_value(&defaults).unwrap(),
             json!({ "codec": "hevc", "priority": "speed", "bitrate_kbps": 10000, "resolution": "original" })
         );
+        let encoded = serde_json::to_string(&defaults).unwrap();
         assert_eq!(
-            serde_json::from_str::<RenderSettings>("{}").unwrap(),
+            serde_json::from_str::<RenderSettings>(&encoded).unwrap(),
             defaults
         );
-        for quality in ["high", "balanced", "compact", "unknown"] {
-            for bitrate in [None, Some(0), Some(500), Some(12_000), Some(100_000)] {
-                let mut legacy = json!({ "quality": quality });
-                if let Some(bitrate) = bitrate {
-                    legacy["bitrate_kbps"] = json!(bitrate);
-                }
-                let migrated: RenderSettings = serde_json::from_value(legacy).unwrap();
-                assert_eq!(migrated.codec, VideoCodec::Hevc);
-                assert_eq!(
-                    migrated.priority,
-                    if quality == "high" {
-                        EncodingPriority::Quality
-                    } else {
-                        EncodingPriority::Speed
-                    }
-                );
-                assert_eq!(
-                    migrated.bitrate_kbps,
-                    bitrate.filter(|value| *value > 0).unwrap_or(10_000)
-                );
-                assert!(migrated.validate().is_ok());
-                let serialized = serde_json::to_value(&migrated).unwrap();
-                assert!(serialized.get("quality").is_none());
-                assert_eq!(
-                    serde_json::from_value::<RenderSettings>(serialized).unwrap(),
-                    migrated
-                );
-            }
-        }
-        let explicit: RenderSettings = serde_json::from_value(json!({
-            "codec": "h264", "priority": "speed", "quality": "high"
-        }))
-        .unwrap();
-        assert_eq!(explicit.codec, VideoCodec::H264);
-        assert_eq!(explicit.priority, EncodingPriority::Speed);
-        assert_eq!(explicit.bitrate_kbps, 10_000);
-        assert_eq!(explicit.resolution, RenderResolution::Original);
+        assert!(serde_json::from_str::<RenderSettings>("{}").is_err());
 
         let av1 = json!({
             "codec": "av1", "priority": "quality", "bitrate_kbps": 4000, "resolution": "original"
@@ -591,12 +409,13 @@ mod tests {
             for (width, height) in [(1280, 720), (720, 1280), (1080, 1080)] {
                 assert_eq!(resolution.dimensions(width, height), dimensions);
             }
-            let settings: RenderSettings =
-                serde_json::from_value(serde_json::json!({ "resolution": name })).unwrap();
+            let mut encoded = serde_json::to_value(RenderSettings::default()).unwrap();
+            encoded["resolution"] = serde_json::json!(name);
+            let settings: RenderSettings = serde_json::from_value(encoded).unwrap();
             assert_eq!(settings.resolution, resolution);
             assert_eq!(serde_json::to_value(settings).unwrap()["resolution"], name);
         }
-        assert!(serde_json::from_str::<RenderSettings>(r#"{"resolution":"720p"}"#).is_err());
+        assert!(serde_json::from_str::<RenderResolution>(r#""720p""#).is_err());
     }
 
     #[test]
@@ -613,26 +432,11 @@ mod tests {
                 expected
             );
         }
-        let settings: RenderSettings =
-            serde_json::from_value(serde_json::json!({ "resolution": "original" })).unwrap();
+        let settings = RenderSettings::default();
         assert_eq!(settings.resolution, RenderResolution::Original);
         assert_eq!(
             serde_json::to_value(settings).unwrap()["resolution"],
             "original"
-        );
-    }
-
-    #[test]
-    fn source_oriented_preset_renders_are_not_reused() {
-        let mut project = timeline();
-        project.render_settings.resolution = RenderResolution::FullHd1080p;
-        let mut previous = Sha256::new();
-        previous.update(b"project-render-v3\0");
-        previous.update(project.to_json().as_bytes());
-        previous.update([0]);
-        assert_ne!(
-            project.render_hash(""),
-            format!("{:x}", previous.finalize())
         );
     }
 
@@ -655,26 +459,16 @@ mod tests {
     }
 
     #[test]
-    fn current_render_settings_reject_invalid_bitrates() {
+    fn render_settings_reject_invalid_bitrates() {
         use serde_json::json;
 
         for bitrate in [0, 1, 499, 100_001] {
             let settings: RenderSettings = serde_json::from_value(json!({
-                "codec": "hevc", "priority": "speed", "bitrate_kbps": bitrate
+                "codec": "hevc", "priority": "speed", "resolution": "original", "bitrate_kbps": bitrate
             }))
             .unwrap();
             assert_eq!(settings.bitrate_kbps, bitrate);
             assert!(settings.validate().is_err());
-        }
-        // Either new field marks current settings; zero must not migrate.
-        for current in [
-            json!({ "codec": "hevc", "bitrate_kbps": 0 }),
-            json!({ "priority": "quality", "bitrate_kbps": 0 }),
-        ] {
-            assert!(serde_json::from_value::<RenderSettings>(current)
-                .unwrap()
-                .validate()
-                .is_err());
         }
         for bitrate in [
             json!(-1),
@@ -685,13 +479,13 @@ mod tests {
             json!(u64::MAX),
         ] {
             assert!(serde_json::from_value::<RenderSettings>(json!({
-                "codec": "hevc", "priority": "speed", "bitrate_kbps": bitrate
+                "codec": "hevc", "priority": "speed", "resolution": "original", "bitrate_kbps": bitrate
             }))
             .is_err());
         }
         for value in ["NaN", "Infinity", "1e999"] {
             assert!(serde_json::from_str::<RenderSettings>(&format!(
-                r#"{{"codec":"hevc","priority":"speed","bitrate_kbps":{value}}}"#
+                r#"{{"codec":"hevc","priority":"speed","resolution":"original","bitrate_kbps":{value}}}"#
             ))
             .is_err());
         }
@@ -706,7 +500,7 @@ mod tests {
     }
 
     #[test]
-    fn output_settings_survive_old_projects_and_editor_merges() {
+    fn output_settings_survive_editor_merges() {
         let mut edited =
             Timeline::parse(r#"{"clips":[{"id":"a","material_id":1,"start":0,"end":30}]}"#)
                 .unwrap();
@@ -771,6 +565,7 @@ mod tests {
         assert!(timeline.validate(|_| Some(30.0)).is_ok());
         assert!(timeline.validate(|id| (id == 1).then_some(30.0)).is_err());
         assert!(timeline.validate(|_| Some(12.0)).is_err());
+        assert!(timeline.validate(|_| Some(0.0)).is_err());
         assert!(Timeline::default().validate(|_| Some(1.0)).is_err());
         timeline.clips[0].volume = MAX_VOLUME;
         assert!(timeline.validate(|_| Some(30.0)).is_ok());
@@ -800,49 +595,26 @@ mod tests {
     }
 
     #[test]
-    fn empty_legacy_tracks_allow_editing_and_keep_original_sound() {
-        let json = r#"{
-            "version":1,
-            "clips":[{"id":"c","material_id":1,"start":0.0,"end":9.0,"volume":0.25}],
-            "subtitles":[], "subtitle_style":{"fontSize":48}, "danmu":false,
-            "tracks":[{"id":"t","items":[]}], "audio_tracks":[{"id":"a"}]
-        }"#;
-        let timeline = Timeline::parse(json).unwrap();
-        assert_eq!(timeline.clips[0].volume, 0.25);
+    fn optional_sound_level_roundtrips() {
+        let mut timeline = Timeline::from_materials(&[(1, 9.0)]);
+        assert!(!timeline.to_json().contains("volume"));
         assert_eq!(Timeline::parse(&timeline.to_json()).unwrap(), timeline);
-        assert!(!timeline.to_json().contains("tracks"));
-
-        let plain = Timeline::from_materials(&[(1, 9.0)]).to_json();
-        assert!(!plain.contains("volume"));
-        assert_eq!(Timeline::parse(&plain).unwrap().clips[0].volume, 1.0);
+        timeline.clips[0].volume = 0.25;
+        assert_eq!(Timeline::parse(&timeline.to_json()).unwrap(), timeline);
     }
 
     #[test]
-    fn legacy_edits_cannot_be_dropped_by_project_loads_or_editor_commands() {
+    fn invalid_or_unknown_fields_cannot_be_silently_discarded() {
+        assert_eq!(Timeline::default().to_json(), r#"{"clips":[]}"#);
         for json in [
-            r#"{"tracks":[{"items":[{"kind":"text","element":{}}]}]}"#,
-            r#"{"audio_tracks":[{"items":[{"kind":"file","audio_id":10}]}]}"#,
-            r#"{"subtitles":[{"text":"保留原字幕"}]}"#,
-            r#"{"graphic_template":"story"}"#,
-            r#"{"danmu":true}"#,
-            r#"{"version":2}"#,
+            "",
+            "{}",
+            r#"{"clips":[],"version":1}"#,
+            r#"{"clips":[],"tracks":[]}"#,
+            r#"{"clips":[],"render_settings":{"codec":"hevc","priority":"speed","bitrate_kbps":10000,"resolution":"original","other":true}}"#,
+            r#"{"clips":[{"id":"a","material_id":1,"start":0,"end":1,"other":true}]}"#,
         ] {
-            assert!(Timeline::parse(json).unwrap_err().contains("原工程已保留"));
-            assert!(serde_json::from_str::<Timeline>(json).is_err());
+            assert!(Timeline::parse(json).is_err(), "{json}");
         }
-    }
-
-    #[test]
-    fn old_project_references_include_overlays_and_material_sounds() {
-        let json = r#"{
-            "clips":[{"id":"a","material_id":7,"start":0,"end":2}],
-            "tracks":[{"items":[{"kind":"video","material_id":3},{"kind":"text"}]}],
-            "audio_tracks":[{"items":[{"kind":"material","material_id":2},
-                                      {"kind":"file","audio_id":5},{"kind":"material","material_id":7}]}]
-        }"#;
-        assert!(Timeline::parse(json).is_err());
-        assert_eq!(Timeline::saved_material_ids(json).unwrap(), [7, 3, 2]);
-        assert!(Timeline::saved_material_ids("{").is_err());
-        assert!(Timeline::saved_material_ids("").unwrap().is_empty());
     }
 }

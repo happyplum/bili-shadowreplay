@@ -51,14 +51,7 @@ async fn probe(output: &Path, video: &VideoRow) -> Result<Media, String> {
 }
 
 fn inspected_media(probe: ffmpeg_utils::MediaProbe, recorded: f64) -> Result<Media, String> {
-    let playback = probe.playback_duration();
-    // Unlike the UI's lazy migration, even probing a legacy row in a dry run
-    // must not write anything. Do not guess a duration from whole seconds.
-    let duration = if recorded > 0.0 {
-        recorded.min(playback)
-    } else {
-        playback
-    };
+    let duration = recorded.min(probe.playback_duration());
     if !duration.is_finite() || duration <= 0.0 {
         return Err("Unknown source duration".into());
     }
@@ -166,8 +159,7 @@ impl Composition {
     fn validate(&self, changed: Option<&[String]>) -> Result<(), String> {
         let material = |id| self.materials.get(&id).map(|m| m.duration);
         self.timeline.validate(material)?;
-        // The render validator tolerates half a second of padding for legacy
-        // cuts. New edits must fit their source within 0.01 frame of rounding.
+        // Frame edits allow only 0.01 frame of rounding at the source boundary.
         for clip in &self.timeline.clips {
             if changed.is_none_or(|ids| ids.contains(&clip.id))
                 && clip.end > self.materials[&clip.material_id].duration + 0.01 / self.fps

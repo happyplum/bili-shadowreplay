@@ -16,9 +16,8 @@ async fn low_fps_project(root: &Path) -> (State, i64) {
         .db
         .add_video(
             &serde_json::from_value(json!({
-                "id":0,"room_id":"1","cover":"","file":"clip.mp4","note":"","length":1,"size":12048,
-                "status":0,"bvid":"","title":"Clip","desc":"","tags":"","area":0,"created_at":"",
-                "platform":"bilibili","duration":1.1
+                "id":0,"cover":"","file":"clip.mp4","external_path":"","note":"","size":12048,
+                "status":0,"bvid":"","title":"Clip","created_at":"","duration":1.1
             }))
             .unwrap(),
         )
@@ -252,14 +251,14 @@ async fn export_project_preflights_then_queues_a_saved_snapshot() {
     }
 
     let saved = state.db.get_project(id).await.unwrap();
-    let unsupported = json!({
+    let invalid_timeline = json!({
         "clips":[{"id":"a","material_id":1,"start":0,"end":1,"volume":0.5}],
-        "subtitles":[{"id":"s","clip_id":"a","start":0.2,"end":0.8,"text":"Legacy"}]
+        "unexpected_field":true
     })
     .to_string();
     assert!(state
         .db
-        .replace_project_timeline(id, &saved.timeline, &unsupported, "legacy")
+        .replace_project_timeline(id, &saved.timeline, &invalid_timeline, "invalid")
         .await
         .unwrap());
     assert!(call(&state, "export_project", args.clone()).await.is_err());
@@ -274,19 +273,19 @@ async fn export_project_preflights_then_queues_a_saved_snapshot() {
     .is_err());
     assert_eq!(
         state.db.get_project(id).await.unwrap().timeline,
-        unsupported
+        invalid_timeline
     );
     assert!(state.db.get_tasks().await.unwrap().is_empty());
     assert_eq!(state.task_manager.queue_size().await, 0);
 
     let snapshot = json!({
         "clips":[{"id":"a","material_id":1,"start":0,"end":1,"volume":0.5}],
-        "render_settings":{"priority":"quality","codec":"h264","bitrate_kbps":1000}
+        "render_settings":{"priority":"quality","codec":"h264","bitrate_kbps":1000,"resolution":"original"}
     })
     .to_string();
     assert!(state
         .db
-        .replace_project_timeline(id, &unsupported, &snapshot, "saved")
+        .replace_project_timeline(id, &invalid_timeline, &snapshot, "saved")
         .await
         .unwrap());
     let pending = call(&state, "export_project", args.clone()).await.unwrap();

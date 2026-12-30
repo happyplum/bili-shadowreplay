@@ -62,7 +62,7 @@ async function materialPage(t, snapshot = videos => videos, page = "material") {
   window.ResizeObserver = class { observe() {} unobserve() {} disconnect() {} };
   const videos = ["", "shared #1.jpg", "shared #1.jpg"].map((cover, id) => Object.freeze({
     id, cover, file: `${id}.mp4`, title: `clip ${id}`,
-    note: "", length: 5, size: 100, created_at: `2026-01-0${id + 1}`,
+    note: "", duration: 5, size: 100, created_at: `2026-01-0${id + 1}`,
   }));
   const list = { material: "get_all_videos", project: "get_projects", upload: "get_uploads" }[page];
   window.__TAURI_INTERNALS__ = {
@@ -168,7 +168,7 @@ test("import completion stays loading through a queued refresh without hiding ro
   await settle();
   assert.equal(requests.length, 2);
   assert.match(window.document.body.textContent, /加载中/);
-  requests[1]([{ id: 4, file: "imported.mp4", cover: "", length: 5, size: 100 }]);
+  requests[1]([{ id: 4, file: "imported.mp4", cover: "", duration: 5, size: 100 }]);
   await settle();
   assert.doesNotMatch(window.document.body.textContent, /加载中/);
   assert.match(window.document.body.textContent, /imported\.mp4/);
@@ -419,55 +419,23 @@ test("a library refresh drops deleted selections without losing hidden results",
   assert.equal(rows()[0].checked, false, "a returning ID must not restore a stale selection");
 });
 
-test("protected older projects show the reason and are excluded from all edit and delete actions", async t => {
-  const window = await materialPage(t, videos => videos.map(video => ({
-    ...video, updated_at: video.created_at, display_cover: "", duration: 0, clip_count: 0,
-    unavailable_reason: video.id === 2 ? "旧工程包含独立音轨" : null,
-  })), "project");
-  const { document } = window;
-  const protectedRow = document.querySelector("tbody tr");
-  assert.match(protectedRow.textContent, /旧工程包含独立音轨/);
-  assert.doesNotMatch(protectedRow.textContent, /0 段/);
-  for (const control of protectedRow.querySelectorAll("input, button")) assert.equal(control.disabled, true);
-  document.querySelector("thead input[type=checkbox]").click();
-  await settle();
-  assert.deepEqual([...document.querySelectorAll("tbody input[type=checkbox]")].map(row => row.checked),
-    [false, true, true]);
-  assert.equal(document.querySelector("thead input[type=checkbox]").checked, true);
-  const bar = document.querySelector('[aria-label="切片批量操作"]');
-  assert.match(bar.textContent, /已选择 2 个切片/);
-  [...bar.querySelectorAll("button")].find(button => button.textContent.includes("删除选中")).click();
-  await settle();
-  const dialog = document.querySelector('[role="dialog"]');
-  assert.match(dialog.textContent, /clip 1/);
-  assert.doesNotMatch(dialog.textContent, /clip 2/);
-});
-
-test("a protected or unreadable project prevents deletion of its material before any batch item is removed", async t => {
+test("an unreadable project prevents deletion of its material before any batch item is removed", async t => {
   const window = await materialPage(t);
   const { document } = window;
   const alerts = [];
   window.alert = message => alerts.push(message);
   const commands = [];
-  let unreadable = false;
   window.__TAURI_INTERNALS__.invoke = async (command, { id }) => {
     commands.push(command);
     if (id !== 1) return [];
-    if (unreadable) throw new Error("无法读取工程");
-    return [{ id: 42, title: "存档", unavailable_reason: "旧工程包含独立音轨" }];
+    throw new Error("无法读取工程");
   };
   document.querySelector("thead input[type=checkbox]").click();
   await settle();
   const remove = [...document.querySelectorAll("button")].find(button => button.textContent.includes("删除选中"));
   remove.click();
   await settle();
-  assert.match(alerts[0], /存档/);
-  assert.match(alerts[0], /旧工程包含独立音轨/);
-  assert.equal(document.querySelector('[role="dialog"]'), null);
-  unreadable = true;
-  remove.click();
-  await settle();
-  assert.match(alerts[1], /无法读取工程/);
+  assert.match(alerts[0], /无法读取工程/);
   assert.equal(document.querySelector('[role="dialog"]'), null);
   assert.ok(commands.every(command => command === "get_material_usage"));
 });

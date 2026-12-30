@@ -65,8 +65,8 @@ export class ProjectDocument {
     return this.options.getProjectId();
   }
 
-  get baseSnapshot(): Record<string, unknown> {
-    return JSON.parse(this.syncedTimeline || "{}");
+  get baseSnapshot(): ProjectTimeline {
+    return parseTimeline(this.syncedTimeline);
   }
 
   get hasScheduledSave() {

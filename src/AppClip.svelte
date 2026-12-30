@@ -6,8 +6,7 @@
 
   const params = new URLSearchParams(window.location.search);
   const projectId = Number(params.get("project")) || null;
-  // `id` is the material link used before projects existed.
-  const materialId = Number(params.get("material") ?? params.get("id")) || null;
+  const materialId = Number(params.get("material")) || null;
 </script>
 
 <TaskCenter />

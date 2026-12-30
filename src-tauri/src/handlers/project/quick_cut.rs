@@ -14,7 +14,6 @@ pub(super) async fn queue(
     range: ProjectExportRange,
 ) -> Result<TaskRow, String> {
     let project = state.db.get_project(id).await?;
-    Timeline::parse(&project.timeline)?;
     // The editor's timeline is what the user marked; the render export takes
     // the submitted timeline too.
     range.validate(timeline.duration())?;
@@ -89,25 +88,16 @@ async fn cut(
         .join("；");
     batch.videos.push(VideoRow {
         id: 0,
-        room_id: String::new(),
-        platform: String::new(),
         cover: format!("project-quick-cut-{}.jpg", batch.uuid),
         file: name,
         external_path: String::new(),
         note: format!("无损导出，从入点精确开始，不重编码：{covered}"),
-        length: duration as i64,
         size,
         status: 0,
         bvid: String::new(),
         title: format!("{} - 无损导出", project.title),
-        desc: String::new(),
-        tags: String::new(),
-        area: 0,
         created_at: Local::now().to_rfc3339(),
-        live_id: String::new(),
-        source: String::new(),
         duration,
-        danmu_embedded: false,
     });
     reporter.update("正在发布素材").await;
     Ok(batch)
@@ -123,14 +113,7 @@ mod tests {
     use std::sync::Arc;
 
     async fn setup() -> (Arc<Database>, TaskRow, tempfile::TempDir) {
-        let pool = sqlx::sqlite::SqlitePoolOptions::new()
-            .max_connections(1)
-            .connect("sqlite::memory:")
-            .await
-            .unwrap();
-        for migration in crate::get_migrations() {
-            sqlx::raw_sql(migration.sql).execute(&pool).await.unwrap();
-        }
+        let pool = crate::database::memory_pool().await;
         let db = Arc::new(Database::new(
             pool,
             CredentialCipher::new(&[0; 32]).unwrap(),
@@ -143,13 +126,9 @@ mod tests {
     fn project_row(timeline: &Timeline) -> ProjectRow {
         ProjectRow {
             id: 0,
-            room_id: "123".into(),
-            platform: "bilibili".into(),
             title: "夜间回放".into(),
             note: String::new(),
-            cover: String::new(),
             timeline: timeline.to_json(),
-            profile: String::new(),
             status: 0,
             bvid: String::new(),
             created_at: Utc::now().to_rfc3339(),
@@ -244,8 +223,7 @@ mod tests {
             .unwrap();
         let stored = db.get_video(rows[0].id).await.unwrap();
         assert_eq!(stored.title, "夜间回放 - 无损导出");
-        assert!(stored.room_id.is_empty() && stored.platform.is_empty());
-        assert!(!stored.danmu_embedded);
+        assert!(!stored.is_external());
         assert!(
             stored.note.contains("素材 7") && stored.note.contains("5.500s"),
             "{}",

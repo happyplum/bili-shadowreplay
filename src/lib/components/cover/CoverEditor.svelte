@@ -2,8 +2,6 @@
   import {
     ArrowDown,
     ArrowUp,
-    Camera,
-    ChevronDown,
     Copy,
     Film,
     ImageUp,
@@ -53,9 +51,7 @@
     type TextStyle,
   } from "../../cover-elements";
   import { trapFocus } from "../../focus-trap";
-  import { pageVisibility } from "../../page-visibility";
-  import ScreenshotGallery from "../ScreenshotGallery.svelte";
-  import { invoke, log } from "../../invoker";
+  import { log } from "../../invoker";
   import { packProject } from "./project";
   import ElementToolbar from "./ElementToolbar.svelte";
   import {
@@ -77,20 +73,18 @@
   import TextPanel from "./TextPanel.svelte";
 
   interface Props {
-    /** `file` is the video to pick frames from; `value` its id when saving to it. */
-    video?: { file?: string; value?: number } | null;
+    /** Video to pick frames from. */
+    video?: { file: string } | null;
     /** The current cover, used as the background at first. */
     image?: string;
     project?: CoverProject | null;
     /** Shown under the previews. */
     title?: string;
     show?: boolean;
-    onCoverUpdate?: (cover: { cover: string }) => void;
-    /** Store the covers somewhere other than the video, such as an upload. */
-    onSave?: (covers: { cover: string; project: CoverProject }) => Promise<void>;
+    onSave: (covers: { cover: string; project: CoverProject }) => Promise<void>;
   }
 
-  let { video = null, image = "", project = null, title = "", show = $bindable(false), onCoverUpdate, onSave }: Props = $props();
+  let { video = null, image = "", project = null, title = "", show = $bindable(false), onSave }: Props = $props();
   const initial = untrack(() => project);
   let restoring = $state(Boolean(initial));
   const stickerAssets = initial?.stickers ?? {};
@@ -142,10 +136,6 @@
   let surface: HTMLDivElement = $state();
   let previews: Partial<Record<Ratio, HTMLCanvasElement>> = $state({});
   let fileInput: HTMLInputElement = $state();
-  let otherImagesOpen = $state(false);
-  let pickingScreenshot = $state(false);
-  const pageVisible = pageVisibility();
-  let otherImagesButton: HTMLButtonElement;
   let stageSize = $state({ width: 0, height: 0 });
 
   let size = $derived(COVER_SIZES[ratio]);
@@ -342,7 +332,7 @@
   function handleVideoLoaded() {
     videoReady = true;
     duration = videoElement.duration;
-    // A late video must not replace a screenshot the user is still loading.
+    // A late video must not replace a local image the user is still loading.
     if (!backgroundChosen && !hasBackground && (!originalCover || originalFailed)) seekFrame(defaultFrameTime());
   }
 
@@ -715,13 +705,7 @@
   }
 
   function handleKeydown(event: KeyboardEvent) {
-    if (!show || saving || restoring || pickingScreenshot || event.defaultPrevented) return;
-    if (event.key === "Escape" && otherImagesOpen) {
-      event.preventDefault();
-      otherImagesOpen = false;
-      otherImagesButton.focus();
-      return;
-    }
+    if (!show || saving || restoring || event.defaultPrevented) return;
     const target = event.target as HTMLElement | null;
     const typing = Boolean(target?.closest?.("input, textarea, select, [contenteditable]"));
     if (event.key === "Escape") {
@@ -810,27 +794,22 @@
         return;
       }
       const cover = exportCover("wide");
-      if (onSave) {
-        backgroundAsset ||= backgroundKind === "upload" ? background.image.toDataURL("image/png")
-          : background.image.toDataURL("image/jpeg", 0.96);
-        const project = await packProject({
-          background: backgroundAsset,
-          covers: $state.snapshot(covers),
-          frames: $state.snapshot(frames),
-          syncCovers,
-        }, stickerAssets, async (src) => {
-          const image = await loadSticker(src);
-          const bitmap = document.createElement("canvas");
-          bitmap.width = image.naturalWidth;
-          bitmap.height = image.naturalHeight;
-          bitmap.getContext("2d").drawImage(image, 0, 0);
-          return bitmap.toDataURL("image/png");
-        });
-        await onSave({ cover, project });
-      } else {
-        await invoke("update_video_cover", { id: video.value, cover });
-      }
-      onCoverUpdate?.({ cover });
+      backgroundAsset ||= backgroundKind === "upload" ? background.image.toDataURL("image/png")
+        : background.image.toDataURL("image/jpeg", 0.96);
+      const project = await packProject({
+        background: backgroundAsset,
+        covers: $state.snapshot(covers),
+        frames: $state.snapshot(frames),
+        syncCovers,
+      }, stickerAssets, async (src) => {
+        const image = await loadSticker(src);
+        const bitmap = document.createElement("canvas");
+        bitmap.width = image.naturalWidth;
+        bitmap.height = image.naturalHeight;
+        bitmap.getContext("2d").drawImage(image, 0, 0);
+        return bitmap.toDataURL("image/png");
+      });
+      await onSave({ cover, project });
       close();
     } catch (e) {
       alert("更新封面失败: " + e);
@@ -1159,39 +1138,13 @@
                 原封面
               </button>
             {/if}
-            <div class="relative" role="group" aria-label="背景图片来源"
-              onpointerenter={() => (otherImagesOpen = true)}
-              onpointerleave={(event) => {
-                if (!event.currentTarget.contains(document.activeElement)) otherImagesOpen = false;
-              }}
-              onfocusout={(event) => {
-                if (!event.currentTarget.contains(event.relatedTarget as Node)) otherImagesOpen = false;
-              }}>
-              <button
-                bind:this={otherImagesButton}
-                type="button"
-                class="ui-btn ui-btn-sm {backgroundKind === 'upload' ? 'ui-btn-active' : ''}"
-                aria-expanded={otherImagesOpen}
-                onclick={() => (otherImagesOpen = true)}
-              >
-                <ImageUp size={14} /> 其他图片 <ChevronDown size={12} />
-              </button>
-              {#if otherImagesOpen}
-                <div class="absolute bottom-full right-0 z-20 w-max pb-2">
-                  <div class="ui-menu">
-                    <button class="ui-menu-item" onclick={() => {
-                      otherImagesOpen = false;
-                      fileInput.click();
-                    }}><ImageUp size={14} /> 上传本地文件</button>
-                    <button class="ui-menu-item" onclick={() => {
-                      otherImagesButton.focus();
-                      otherImagesOpen = false;
-                      pickingScreenshot = true;
-                    }}><Camera size={14} /> 选择历史截图</button>
-                  </div>
-                </div>
-              {/if}
-            </div>
+            <button
+              type="button"
+              class="ui-btn ui-btn-sm {backgroundKind === 'upload' ? 'ui-btn-active' : ''}"
+              onclick={() => fileInput.click()}
+            >
+              <ImageUp size={14} /> 上传本地文件
+            </button>
             <input bind:this={fileInput} type="file" accept="image/*" class="hidden" onchange={handleUpload} />
           </div>
           <!-- svelte-ignore a11y_media_has_caption -->
@@ -1253,14 +1206,6 @@
     </div>
   </div>
 </div>
-
-{#if show && pickingScreenshot && pageVisible()}
-  <ScreenshotGallery onclose={() => (pickingScreenshot = false)} onpick={(url) => {
-    backgroundChosen = true;
-    void useImage(url, "upload");
-    pickingScreenshot = false;
-  }} />
-{/if}
 
 <style>
   .toolbar-separator {

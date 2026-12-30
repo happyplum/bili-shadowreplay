@@ -1,29 +1,17 @@
-use sqlx::query::Query;
-use sqlx::sqlite::SqliteArguments;
 use sqlx::types::Json;
-use sqlx::Sqlite;
 
-use super::upload::{insert_upload, UploadRow};
 use super::video::VideoRow;
 use super::Database;
 use super::DatabaseError;
 use crate::events::DataChange;
 
-/// A project (切片): an edit of one or more materials that is exported and
-/// uploaded. `timeline` holds [`crate::project::Timeline`] JSON and `profile`
-/// the upload form carried over from before uploads existed.
+/// An edit of local materials. The timeline holds [`crate::project::Timeline`] JSON.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize, sqlx::FromRow)]
 pub struct ProjectRow {
     pub id: i64,
-    pub room_id: String,
-    pub platform: String,
     pub title: String,
     pub note: String,
-    /// Upload cover relative to the output directory; empty to use the first
-    /// material's thumbnail.
-    pub cover: String,
     pub timeline: String,
-    pub profile: String,
     /// 0 = not posted, 1 = posted.
     pub status: i64,
     pub bvid: String,
@@ -37,23 +25,6 @@ pub struct ProjectIndexRow {
     pub title: String,
     pub note: String,
     pub updated_at: String,
-}
-
-fn insert_project(project: &ProjectRow) -> Query<'_, Sqlite, SqliteArguments<'_>> {
-    sqlx::query(
-        "INSERT INTO projects (room_id, platform, title, note, cover, timeline, profile, status, bvid, created_at, updated_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)",
-    )
-    .bind(&project.room_id)
-    .bind(&project.platform)
-    .bind(&project.title)
-    .bind(&project.note)
-    .bind(&project.cover)
-    .bind(&project.timeline)
-    .bind(&project.profile)
-    .bind(project.status)
-    .bind(&project.bvid)
-    .bind(&project.created_at)
-    .bind(&project.updated_at)
 }
 
 impl Database {
@@ -86,30 +57,23 @@ impl Database {
         .await?)
     }
 
-    /// Only absent rows authorize removal, not a failed query or unreadable metadata.
-    pub(crate) async fn missing_project_materials(&self, ids: &[i64]) -> Vec<i64> {
+    /// Only absent rows authorize removal. Propagate query errors to the editor.
+    pub(crate) async fn missing_project_materials(
+        &self,
+        ids: &[i64],
+    ) -> Result<Vec<i64>, DatabaseError> {
         if ids.is_empty() {
-            return Vec::new();
+            return Ok(Vec::new());
         }
-        if let Ok(missing) = sqlx::query_scalar(
+        Ok(sqlx::query_scalar(
             "SELECT value FROM json_each(?) WHERE value NOT IN (SELECT id FROM videos) ORDER BY key",
         )
-            .bind(Json(ids))
-            .fetch_all(&self.pool)
-            .await
-        {
-            return missing;
-        }
-        let mut missing = Vec::new();
-        for &id in ids {
-            if let Err(DatabaseError::DB(sqlx::Error::RowNotFound)) = self.get_video(id).await {
-                missing.push(id);
-            }
-        }
-        missing
+        .bind(Json(ids))
+        .fetch_all(&self.pool)
+        .await?)
     }
 
-    /// MCP discovery does not need the full timeline or upload profile.
+    /// MCP discovery does not need the full timeline.
     pub async fn project_index(
         &self,
         offset: i64,
@@ -143,44 +107,22 @@ impl Database {
     }
 
     pub async fn add_project(&self, project: &ProjectRow) -> Result<ProjectRow, DatabaseError> {
-        let result = insert_project(project).execute(&self.pool).await?;
+        let result = sqlx::query(
+            "INSERT INTO projects (title, note, timeline, status, bvid, created_at, updated_at)
+             VALUES ($1, $2, $3, $4, $5, $6, $7)",
+        )
+        .bind(&project.title)
+        .bind(&project.note)
+        .bind(&project.timeline)
+        .bind(project.status)
+        .bind(&project.bvid)
+        .bind(&project.created_at)
+        .bind(&project.updated_at)
+        .execute(&self.pool)
+        .await?;
         self.notify_change(DataChange::Projects);
         Ok(ProjectRow {
             id: result.last_insert_rowid(),
-            ..project.clone()
-        })
-    }
-
-    /// Give a video from before projects its project, the record of its upload
-    /// when it was posted, and mark it migrated, all at once: a failure or crash
-    /// must not create a second project for it on the next start.
-    pub async fn add_legacy_project(
-        &self,
-        video_id: i64,
-        project: &ProjectRow,
-        upload: Option<UploadRow>,
-    ) -> Result<ProjectRow, DatabaseError> {
-        let mut transaction = self.pool.begin().await?;
-        let id = insert_project(project)
-            .execute(&mut *transaction)
-            .await?
-            .last_insert_rowid();
-        if let Some(upload) = upload {
-            let upload = UploadRow {
-                source_id: id,
-                ..upload
-            };
-            insert_upload(&upload).execute(&mut *transaction).await?;
-        }
-        sqlx::query("UPDATE videos SET needs_project = 0 WHERE id = $1")
-            .bind(video_id)
-            .execute(&mut *transaction)
-            .await?;
-        transaction.commit().await?;
-        self.notify_change(DataChange::Projects);
-        self.notify_change(DataChange::Uploads);
-        Ok(ProjectRow {
-            id,
             ..project.clone()
         })
     }
@@ -281,13 +223,9 @@ mod tests {
     fn project() -> ProjectRow {
         ProjectRow {
             id: 0,
-            room_id: "1".into(),
-            platform: "bilibili".into(),
             title: "old title".into(),
             note: String::new(),
-            cover: String::new(),
-            timeline: "old timeline".into(),
-            profile: String::new(),
+            timeline: r#"{"clips":[]}"#.into(),
             status: 0,
             bvid: String::new(),
             created_at: "2026-10-18".into(),
@@ -297,9 +235,9 @@ mod tests {
 
     async fn seed_assets(db: &Database) {
         sqlx::raw_sql(
-            "INSERT INTO videos (id, room_id, cover, file, note, length, size, status, bvid, title, desc, tags, area, created_at, platform)
-             VALUES (1, '1', '', 'a.mp4', '', 10, 1, 0, '', '', '', '', 0, '', 'bilibili'),
-                    (2, '1', '', 'b.mp4', '', 20, 1, 0, '', '', '', '', 0, '', 'bilibili');",
+            "INSERT INTO videos (id, cover, file, external_path, note, duration, size, status, bvid, title, created_at)
+             VALUES (1, 'a.jpg', 'a.mp4', '', '', 10.0, 1, 0, '', '', ''),
+                    (2, 'b.jpg', 'b.mp4', '', '', 20.0, 1, 0, '', '', '');",
         )
         .execute(&db.pool)
         .await
@@ -327,13 +265,6 @@ mod tests {
         let state = crate::state::test_state(root.path()).await;
         let db = &state.db;
         seed_assets(db).await;
-        sqlx::raw_sql(
-            "UPDATE videos SET duration = length, cover = 'a.jpg';
-             UPDATE videos SET cover = 'b.jpg' WHERE id = 2;",
-        )
-        .execute(&db.pool)
-        .await
-        .unwrap();
         let mut timeline =
             crate::project::Timeline::from_materials(&[(2, 3.0), (1, 2.0), (2, 1.0)]);
         timeline.render_settings.frame_interpolation = true;
@@ -346,7 +277,7 @@ mod tests {
             .await
             .unwrap();
         let view = create_upload(
-            state.clone(),
+            &state,
             "project".into(),
             row.id,
             String::new(),
@@ -377,23 +308,21 @@ mod tests {
         seed_assets(db).await;
         sqlx::raw_sql(
             "UPDATE videos SET cover = 'first.jpg' WHERE id = 1;
-             UPDATE videos SET cover = 'other.jpg', length = 'invalid' WHERE id = 2;",
+             UPDATE videos SET cover = 'other.jpg', duration = 'invalid' WHERE id = 2;",
         )
         .execute(&db.pool)
         .await
         .unwrap();
         let clips = |id| crate::project::Timeline::from_materials(&[(id, 2.0), (2, 3.0)]).to_json();
-        for (updated, cover, timeline) in [
-            ("1", "", clips(1)),
-            ("2", "", clips(404)),
-            ("3", "custom.jpg", clips(2)),
-            ("4", "", "invalid".into()),
-            ("5", "", clips(1)),
-            ("6", "", clips(2)),
+        for (updated, timeline) in [
+            ("1", clips(1)),
+            ("2", clips(404)),
+            ("3", r#"{"clips":[]}"#.into()),
+            ("4", clips(1)),
+            ("5", clips(2)),
         ] {
             db.add_project(&ProjectRow {
                 updated_at: updated.into(),
-                cover: cover.into(),
                 timeline,
                 ..project()
             })
@@ -415,73 +344,84 @@ mod tests {
         assert_eq!(
             summaries,
             [
-                ("6", "other.jpg", 2, 5.0),
-                ("5", "first.jpg", 2, 5.0),
-                ("4", "", 0, 0.0),
-                ("3", "custom.jpg", 2, 5.0),
+                ("5", "other.jpg", 2, 5.0),
+                ("4", "first.jpg", 2, 5.0),
+                ("3", "", 0, 0.0),
                 ("2", "", 2, 5.0),
                 ("1", "first.jpg", 2, 5.0),
             ]
         );
-        assert!(views[2].unavailable_reason.is_some());
-        assert_eq!(views[2].project.timeline, "invalid");
-        assert!(views[0].unavailable_reason.is_none());
         let page = db.project_index(1, 2).await.unwrap();
         assert_eq!(
             [page[0].id, page[1].id],
             [views[1].project.id, views[2].project.id]
         );
-        // A malformed length must not hide an otherwise readable thumbnail.
+        // A malformed duration must not hide an otherwise readable thumbnail.
         assert_eq!(db.get_video_cover(2).await.unwrap(), "other.jpg");
         assert!(matches!(
             db.get_video_cover(404).await,
             Err(DatabaseError::DB(sqlx::Error::RowNotFound))
         ));
+
+        db.add_project(&ProjectRow {
+            title: "broken timeline".into(),
+            timeline: "invalid".into(),
+            ..project()
+        })
+        .await
+        .unwrap();
+        let error = get_projects(state).await.unwrap_err();
+        assert!(error.contains("broken timeline"));
     }
 
     #[tokio::test]
-    async fn project_creation_keeps_clip_order_repeats_and_readable_legacy_rows() {
+    async fn project_creation_preserves_repeats_and_rejects_incomplete_sequences() {
+        use crate::handlers::project::create_project;
+
         let root = tempfile::tempdir().unwrap();
         let state = crate::state::test_state(root.path()).await;
         seed_assets(&state.db).await;
-        let create = async || {
-            let view = crate::handlers::project::create_project(
-                state.clone(),
-                "test".into(),
-                vec![2, 404, 1, 2],
-            )
-            .await
-            .unwrap();
-            let timeline = crate::project::Timeline::parse(&view.project.timeline).unwrap();
-            assert_eq!(timeline.clips[0].end, 20.0);
+        let create = |ids| create_project(state.clone(), "test".into(), ids);
+        let view = create(vec![2, 1, 2]).await.unwrap();
+        let timeline = crate::project::Timeline::parse(&view.project.timeline).unwrap();
+        assert_eq!(
             timeline
                 .clips
                 .iter()
-                .map(|clip| clip.material_id)
-                .collect::<Vec<_>>()
-        };
-        assert_eq!(create().await, [2, 1, 2]);
-        sqlx::query("UPDATE videos SET length = 'invalid' WHERE id = 1")
+                .map(|clip| (clip.material_id, clip.end))
+                .collect::<Vec<_>>(),
+            [(2, 20.0), (1, 10.0), (2, 20.0)]
+        );
+
+        assert!(create(vec![2, 404, 1, 2]).await.is_err());
+        sqlx::query("UPDATE videos SET duration = 'invalid' WHERE id = 1")
             .execute(&state.db.pool)
             .await
             .unwrap();
-        assert_eq!(create().await, [2, 2]);
+        assert!(create(vec![2, 1, 2]).await.is_err());
+        assert_eq!(state.db.get_projects().await.unwrap().len(), 1);
     }
 
     #[tokio::test]
     async fn editor_checks_report_only_absent_ids_in_request_order() {
         let db = database().await;
         seed_assets(&db).await;
-        sqlx::raw_sql("UPDATE videos SET length = 'invalid' WHERE id = 1")
+        sqlx::raw_sql("UPDATE videos SET duration = 'invalid' WHERE id = 1")
             .execute(&db.pool)
             .await
             .unwrap();
         let large = 9_007_199_254_740_993;
         let ids = [17, 1, large, 2, 4];
-        assert_eq!(db.missing_project_materials(&ids).await, [17, large, 4]);
+        assert_eq!(
+            db.missing_project_materials(&ids).await.unwrap(),
+            [17, large, 4]
+        );
 
         db.pool.close().await;
-        assert!(db.missing_project_materials(&ids).await.is_empty());
+        assert!(matches!(
+            db.missing_project_materials(&ids).await,
+            Err(DatabaseError::DB(sqlx::Error::PoolClosed))
+        ));
     }
 
     #[tokio::test]
@@ -489,9 +429,11 @@ mod tests {
         let db = database().await;
         let id = db.add_project(&project()).await.unwrap().id;
 
+        let original = project().timeline;
+        let edited = crate::project::Timeline::from_materials(&[(1, 1.0)]).to_json();
         // The editor saves the timeline and title while the list saves a note.
         assert!(db
-            .replace_project_timeline(id, "old timeline", "new timeline", "t1")
+            .replace_project_timeline(id, &original, &edited, "t1")
             .await
             .unwrap());
         db.update_project_info(id, Some("new title"), None, None, "t2")
@@ -509,7 +451,7 @@ mod tests {
                 saved.note.as_str(),
                 saved.timeline.as_str()
             ),
-            ("new title", "note", "new timeline")
+            ("new title", "note", edited.as_str())
         );
         assert_eq!((saved.status, saved.bvid.as_str()), (1, "BV1xx"));
     }
@@ -537,19 +479,22 @@ mod tests {
     async fn a_timeline_edit_from_a_stale_read_is_refused() {
         let db = database().await;
         let id = db.add_project(&project()).await.unwrap().id;
+        let original = project().timeline;
+        let saved = crate::project::Timeline::from_materials(&[(1, 1.0)]).to_json();
+        let edited = crate::project::Timeline::from_materials(&[(2, 2.0)]).to_json();
         assert!(db
-            .replace_project_timeline(id, "old timeline", "saved by the editor", "t1")
+            .replace_project_timeline(id, &original, &saved, "t1")
             .await
             .unwrap());
 
         assert!(!db
-            .replace_project_timeline(id, "old timeline", "edited", "t2")
+            .replace_project_timeline(id, &original, &edited, "t2")
             .await
             .unwrap());
         assert!(db
-            .replace_project_timeline(id, "saved by the editor", "edited", "t2")
+            .replace_project_timeline(id, &saved, &edited, "t2")
             .await
             .unwrap());
-        assert_eq!(db.get_project(id).await.unwrap().timeline, "edited");
+        assert_eq!(db.get_project(id).await.unwrap().timeline, edited);
     }
 }

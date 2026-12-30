@@ -5,7 +5,7 @@ import { loadLibModule } from "./ts-module-fixture.mjs";
 test("Bilibili selectors keep account order and only expose string UIDs and names", async () => {
   const accounts = [
     { platform: "douyu", uid: "003", name: "Other platform" },
-    { platform: "bilibili", uid: "003", name: "First", avatar: "avatar", cookies: "", csrf: "" },
+    { platform: "bilibili", uid: "003", name: "First", avatar: "avatar" },
     { platform: "bilibili", uid: 1, name: "Second" },
   ];
   const { loadBilibiliAccountOptions } = await loadLibModule("account-options", [], {

@@ -32,7 +32,7 @@
     try {
       const projects = await invoke<ProjectItem[]>("get_projects");
       cuts = projects
-        .filter((p) => p.id !== projectId && !p.unavailable_reason && p.clip_count > 0)
+        .filter((p) => p.id !== projectId && p.clip_count > 0)
         .map(({ id, title, duration, timeline }) => ({ id, title, duration, clips: parseTimeline(timeline).clips }));
       if (editing && !cuts.some((cut) => cut.id === editing?.id)) editing = null;
       loadError = "";

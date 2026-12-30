@@ -2,7 +2,6 @@ use crate::database::upload::UploadRow;
 use crate::database::video::VideoRow;
 use crate::ffmpeg;
 use crate::ffmpeg::runner::TempArtifact;
-use crate::handlers::utils::decode_cover;
 use crate::progress::progress_reporter::{ProgressReporter, ProgressReporterTrait};
 use base64::Engine;
 use chrono::{Local, Utc};
@@ -220,7 +219,7 @@ mod copy_tests {
     }
 
     #[tokio::test]
-    async fn batch_import_without_a_room_keeps_successes_and_never_owns_the_original() {
+    async fn batch_import_keeps_successes_and_never_owns_the_original() {
         let dir = tempfile::tempdir().unwrap();
         let state = crate::state::test_state(dir.path()).await;
         let recording = dir.path().join("录制 1.mp4");
@@ -246,7 +245,6 @@ mod copy_tests {
         let video = &videos[0];
         assert_eq!(result.imported_video_ids, [video.id]);
         assert_eq!(video.title, "录制 1");
-        assert_eq!(video.platform, "imported");
         assert!(video.duration > 0.0);
         let output = PathBuf::from(&state.config.read().await.output);
         let stored = output.join(&video.file);
@@ -343,6 +341,13 @@ mod copy_tests {
         let mp4 = video.source_path(&output);
         assert!(!video.is_external());
         assert!(mp4.starts_with(&output) && mp4.is_file() && video.file.ends_with(".mp4"));
+        assert_eq!(
+            video.duration,
+            ffmpeg_utils::extract_video_metadata(&mp4)
+                .await
+                .unwrap()
+                .duration
+        );
         let again = import_external_video(
             state.clone(),
             "repeat".into(),
@@ -352,8 +357,13 @@ mod copy_tests {
         .await
         .unwrap();
         assert_eq!(again.id, video.id);
+        let neighbor = mp4.with_extension("srt");
+        let waveform = crate::material::peaks_path(&mp4);
+        std::fs::write(&neighbor, b"personal").unwrap();
+        std::fs::write(&waveform, b"waveform").unwrap();
         delete_video(state, video.id).await.unwrap();
-        assert!(!mp4.exists());
+        assert!(!mp4.exists() && !waveform.exists());
+        assert_eq!(std::fs::read(neighbor).unwrap(), b"personal");
         assert_eq!(
             std::fs::read(original).unwrap(),
             std::fs::read(fixture).unwrap()
@@ -658,34 +668,7 @@ pub async fn cancel(state: state_type!(), event_id: String) -> Result<(), String
 
 #[cfg_attr(not(test), tauri::command)]
 pub async fn get_video(state: state_type!(), id: i64) -> Result<VideoRow, String> {
-    let video = state.db.get_video(id).await?;
-    Ok(ensure_material_duration(&state, video).await)
-}
-
-/// Probe and store the exact length of materials created before it was kept.
-pub(crate) async fn ensure_material_duration(state: &State, mut video: VideoRow) -> VideoRow {
-    if video.duration > 0.0 {
-        return video;
-    }
-    let path = video.source_path(Path::new(&state.config.read().await.output));
-    match ffmpeg_utils::extract_video_metadata(&path).await {
-        Ok(metadata) if metadata.duration > 0.0 => {
-            video.duration = metadata.duration;
-            if let Err(e) = state
-                .db
-                .update_video_duration(video.id, video.duration)
-                .await
-            {
-                log::warn!("Failed to save material duration {}: {e}", video.id);
-            }
-        }
-        Ok(_) => video.duration = video.length as f64,
-        Err(e) => {
-            log::warn!("Failed to probe material {}: {e}", path.display());
-            video.duration = video.length as f64;
-        }
-    }
-    video
+    state.db.get_video(id).await.map_err(Into::into)
 }
 
 #[cfg_attr(not(test), tauri::command)]
@@ -708,25 +691,17 @@ pub async fn delete_video(state: state_type!(), id: i64) -> Result<(), String> {
     let video = state.db.get_video(id).await?;
     let output = PathBuf::from(&state.config.read().await.output);
 
-    // Check all references, including read-only legacy projects, before
-    // deleting the database row or any of its files.
     crate::handlers::project::remove_material_from_projects(&state, id).await?;
-
-    // delete video from db
     state.db.delete_video(id).await?;
 
+    // External originals and their neighbors belong to the user.
     let key = output.join(&video.file);
-    if video.is_external() {
-        // External video and neighboring files belong to the user.
-        let _ = tokio::fs::remove_file(crate::material::peaks_path(&key)).await;
-    } else {
+    if !video.is_external() {
         if let Err(e) = tokio::fs::remove_file(&key).await {
             log::warn!("删除视频文件失败: {} - {e}", key.display());
         }
-        for sidecar in crate::material::sidecar_paths(&key) {
-            let _ = tokio::fs::remove_file(sidecar).await;
-        }
     }
+    let _ = tokio::fs::remove_file(crate::material::peaks_path(&key)).await;
     if !video.cover.is_empty() {
         let cover_path = output.join(&video.cover);
         let _ = tokio::fs::remove_file(cover_path).await;
@@ -748,28 +723,6 @@ pub async fn get_video_typelist(
         Ok(typelist) => Ok(typelist),
         Err(e) => Err(e.to_string()),
     }
-}
-
-#[cfg_attr(not(test), tauri::command)]
-pub async fn update_video_cover(
-    state: state_type!(),
-    id: i64,
-    cover: String,
-) -> Result<(), String> {
-    let _operation = crate::material::output_operation().await;
-    let video = state.db.get_video(id).await?;
-    let output_path = Path::new(state.config.read().await.output.as_str()).join(&video.file);
-    let cover_path = output_path.with_extension("jpg");
-    let cover_file_name = cover_path
-        .file_name()
-        .and_then(|name| name.to_str())
-        .ok_or_else(|| format!("Invalid cover path: {}", cover_path.display()))?;
-    let bytes = decode_cover(&cover)?;
-    crate::material::write_sidecar(&cover_path, bytes)
-        .await
-        .map_err(|e| e.to_string())?;
-    log::debug!("Update video cover: {id} {cover_file_name}");
-    Ok(state.db.update_video_cover(id, cover_file_name).await?)
 }
 
 #[cfg_attr(not(test), tauri::command)]
@@ -829,16 +782,14 @@ pub async fn import_external_video(
     let reporter = ProgressReporter::new(state.db.clone(), &state.events, &event_id).await?;
 
     let source = std::path::absolute(&file_path).map_err(|e| format!("无法定位视频: {e}"))?;
-    if !source.is_file() {
-        return Err("视频文件不存在".to_string());
-    }
     let operation = crate::material::output_operation().await;
     let output = PathBuf::from(&state.config.read().await.output);
+    let resolved = state
+        .temp_storage
+        .resolve_persistent_source(&source)
+        .await?;
     // A library file already has an owner. A second external row would be
     // stranded when the managed original is moved or deleted.
-    let resolved = tokio::fs::canonicalize(&source)
-        .await
-        .map_err(|e| format!("无法定位视频: {e}"))?;
     if let Ok(root) = tokio::fs::canonicalize(&output).await {
         if let Ok(relative) = resolved.strip_prefix(root) {
             let key = relative
@@ -867,8 +818,6 @@ pub async fn import_external_video(
     } else {
         String::new()
     };
-    reporter.update("正在读取视频信息...").await;
-    let metadata = ffmpeg_utils::extract_video_metadata(&source).await?;
     let title = if title.trim().is_empty() {
         source
             .file_stem()
@@ -900,6 +849,10 @@ pub async fn import_external_video(
         }
     };
 
+    // Read the playable file. An FLV input may not declare the duration
+    // that becomes available when the MP4 has been finalized.
+    reporter.update("正在读取视频信息...").await;
+    let metadata = ffmpeg_utils::extract_video_metadata(input).await?;
     reporter.update("正在生成视频缩略图...").await;
     let timestamp = ffmpeg::get_random_thumbnail_timestamp(metadata.duration);
     let cover_path = target.with_extension("jpg");
@@ -920,25 +873,16 @@ pub async fn import_external_video(
     reporter.update("正在保存视频信息...").await;
     let video = VideoRow {
         id: 0,
-        room_id: "bsr:import".into(),
-        platform: "imported".to_string(),
         title,
         file: key,
         external_path,
         note: String::new(),
-        length: metadata.duration as i64,
+        duration: metadata.duration,
         size,
         status: 1, // 导入完成
         cover,
-        desc: String::new(),
-        tags: String::new(),
         bvid: String::new(),
-        area: 0,
         created_at: Utc::now().to_rfc3339(),
-        live_id: String::new(),
-        source: String::new(),
-        duration: metadata.duration,
-        danmu_embedded: false,
     };
 
     // Cancellation while SQLite acknowledges the insert must not remove files

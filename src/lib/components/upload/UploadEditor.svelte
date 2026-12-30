@@ -105,7 +105,7 @@
   });
   let blocker = $derived(
     upload.source_state === "missing"
-      ? "来源已不存在"
+      ? "投稿来源不可用"
       : !profile.title.trim()
         ? "请填写标题"
         : !uid
@@ -424,22 +424,22 @@
             <div class="mb-2 flex items-center justify-between gap-2">
               <h4 class="field-label"><SourceIcon size={15} />{sourceLabels[upload.source]}来源</h4>
               <button type="button" class="ui-btn ui-btn-sm"
-                disabled={busy || upload.source_state === "missing" || upload.source_state === "unsupported"}
+                disabled={busy || upload.source_state === "missing"}
                 onclick={() => (showPlayback = true)}>
                 <Play size={13} class="text-accent-fg" />预览
               </button>
             </div>
             <p class="break-words text-sm font-semibold" title={upload.source_title}>
-              {upload.source_title || (upload.source_state === "unsupported" ? "旧版来源" : "已删除")}
+              {upload.source_title || (upload.source_state === "missing" ? "投稿来源不可用" : "未命名")}
             </p>
             {#if upload.source === "file" && upload.file !== upload.source_title}
               <p class="break-all font-mono text-[11px] text-fg-muted">{upload.file}</p>
             {/if}
-            <p class="text-[11px] leading-relaxed {upload.source_state === 'missing' || upload.source_state === 'unsupported' ? 'text-danger-fg' : 'text-fg-muted'}">
+            <p class="text-[11px] leading-relaxed {upload.source_state === 'missing' ? 'text-danger-fg' : 'text-fg-muted'}">
               {description}
             </p>
           </section>
-          {#if upload.source === "project" && upload.source_state !== "missing" && upload.source_state !== "unsupported"}
+          {#if upload.source === "project" && upload.source_state !== "missing"}
             <details class="media-options">
               <summary><SlidersHorizontal size={14} />编码与补帧 <ChevronDown class="disclosure-arrow" size={14} /></summary>
               <div class="mt-3 space-y-2">

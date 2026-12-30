@@ -31,18 +31,18 @@ function editor() {
     insertClips,
     commit: (next) => { state.timeline = next; },
     selectClip: (id) => selections.push(id),
-    loadMaterial: async () => ({ duration: 8 }),
+    materials: new Map([[42, { duration: 8 }]]),
   };
   vm.runInContext(editorCode, vm.createContext(state));
   return { state, selections };
 }
 
-test("inserting an imported material preserves both adjacent clips and selects only the new one", async () => {
+test("inserting an imported material preserves both adjacent clips and selects only the new one", () => {
   const { state, selections } = editor();
   const first = state.timeline.clips[0];
   const last = { ...first, id: "last", material_id: 2 };
   state.timeline.clips.push(last);
-  await state.addMaterial(42, 1);
+  state.addMaterial(42, 1);
   const [head, inserted, tail] = state.timeline.clips;
   assert.equal(state.timeline.clips.length, 3);
   assert.deepEqual(head, first);
@@ -53,31 +53,29 @@ test("inserting an imported material preserves both adjacent clips and selects o
   assert.deepEqual(selections, [inserted.id]);
 });
 
-test("append uses the current end after other edits during material loading", async () => {
+test("append uses the current end after other edits", () => {
   const { state, selections } = editor();
-  const pending = state.addMaterial(42);
   state.timeline = insertClips(state.timeline, [{ material_id: 2, start: 0, end: 3 }], 1, 30);
-  await pending;
+  state.addMaterial(42);
   assert.deepEqual(state.timeline.clips.map((clip) => clip.material_id), [1, 2, 42]);
   assert.deepEqual(selections, [state.timeline.clips.at(-1).id]);
 });
 
-test("dropping after clips removed during loading clamps to the new end", async () => {
+test("dropping after clips were removed clamps to the new end", () => {
   const { state, selections } = editor();
-  const pending = state.addMaterial(42, 1);
   state.timeline = { clips: [] };
-  await pending;
+  state.addMaterial(42, 1);
   assert.equal(state.timeline.clips.length, 1);
   assert.equal(state.timeline.clips[0].material_id, 42);
   assert.deepEqual(selections, [state.timeline.clips[0].id]);
 });
 
-test("closing the editor while a material loads drops the pending addition", async () => {
+test("a removed material or a closed editor cannot receive a pending drop", () => {
   const { state, selections } = editor();
   const original = state.timeline;
-  const pending = state.addMaterial(42);
+  state.addMaterial(99);
   state.doc.destroyed = true;
-  await pending;
+  state.addMaterial(42);
   assert.equal(state.timeline, original);
   assert.deepEqual(selections, []);
 });

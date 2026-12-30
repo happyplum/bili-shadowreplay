@@ -50,7 +50,7 @@ export class ProjectExport {
         await invoke("update_project_output_settings", {
           id: this.options.doc.projectId,
           renderSettings: {
-            ...(this.options.doc.timeline.render_settings ?? defaultRenderSettings()),
+            ...this.options.doc.timeline.render_settings,
             resolution,
           },
         });
@@ -74,7 +74,7 @@ export class ProjectExport {
     try {
       await this.options.doc.projectRefresh.run();
       const timeline = this.options.doc.timeline;
-      this.settings = { ...(timeline.render_settings ?? defaultRenderSettings()) };
+      this.settings = { ...timeline.render_settings };
       this.base = { ...this.settings };
       this.showSettings = true;
     } catch (error) {

@@ -16,26 +16,6 @@ pub struct VideoFrame {
     pub image_base64: String,
 }
 
-fn video_input(output: &Path, video: &VideoRow) -> Result<PathBuf, String> {
-    if video.is_external() {
-        return checked_material_path(output, video);
-    }
-    resolve_video_path(output, &video.file)
-}
-
-// Some older managed rows held absolute paths, which must still point into
-// the output directory. Only an explicit reference can point elsewhere.
-fn resolve_video_path(output: &Path, file: &str) -> Result<PathBuf, String> {
-    let path = Path::new(file);
-    let relative = path.strip_prefix(output).unwrap_or(path);
-    let key = relative.to_str().ok_or("素材文件路径无效")?;
-    #[cfg(windows)]
-    let normalized = key.replace(std::path::MAIN_SEPARATOR, "/");
-    #[cfg(windows)]
-    let key = normalized.as_str();
-    crate::handlers::project::local_path(output, key)
-}
-
 pub(crate) async fn extract_inspection_frames(
     state: state_type!(),
     video_id: i64,
@@ -76,7 +56,7 @@ async fn material_metadata(
         .map_err(|e| format!("Failed to get video: {}", e))?;
 
     let output_dir = PathBuf::from(&state.config.read().await.output);
-    let video_path = video_input(&output_dir, &video)?;
+    let video_path = checked_material_path(&output_dir, &video)?;
     let metadata = extract_video_metadata(&video_path).await?;
     Ok((video_path, metadata))
 }
@@ -123,21 +103,17 @@ pub(crate) async fn merge_videos(
     }
 
     let _operation = crate::material::output_operation().await;
-    let mut videos = Vec::new();
+    let output_dir = PathBuf::from(&state.config.read().await.output);
+    let mut video_paths = Vec::with_capacity(video_ids.len());
     for id in &video_ids {
         let video = state
             .db
             .get_video(*id)
             .await
             .map_err(|e| format!("Failed to get video {}: {}", id, e))?;
-        videos.push(video);
+        video_paths.push(checked_material_path(&output_dir, &video)?);
     }
 
-    let output_dir = PathBuf::from(&state.config.read().await.output);
-    let video_paths = videos
-        .iter()
-        .map(|video| video_input(&output_dir, video))
-        .collect::<Result<Vec<_>, _>>()?;
     let output_filename = format!(
         "merged_{}_{}.mp4",
         chrono::Local::now().format("%Y%m%d_%H%M%S"),
@@ -148,7 +124,7 @@ pub(crate) async fn merge_videos(
     let transition_type = transition.as_deref().unwrap_or("none");
 
     // If no transition or only one video, use simple concat
-    if render_settings.is_none() && (transition_type == "none" || videos.len() == 1) {
+    if render_settings.is_none() && (transition_type == "none" || video_paths.len() == 1) {
         crate::ffmpeg::general::concat_copy_videos(
             None::<&crate::progress::progress_reporter::ProgressReporter>,
             &video_paths,
@@ -182,48 +158,33 @@ pub(crate) async fn merge_videos(
         .map_err(|e| format!("FFmpeg merge with transition failed: {}", e))?;
     }
 
-    // Get file size
+    let merged = crate::ffmpeg::runner::TempArtifact::new(&output_path);
     let file_size = tokio::fs::metadata(&output_path)
         .await
         .map_err(|e| format!("Failed to get file size: {}", e))?
         .len();
 
-    // Transitions overlap neighbouring videos, so the merged length is shorter
-    // than the sum of the inputs; read it from the result instead.
-    let total_duration = match extract_video_metadata(&output_path).await {
-        Ok(metadata) => metadata.duration as i64,
-        Err(e) => {
-            log::warn!("Failed to read merged video length: {e}");
-            videos.iter().map(|v| v.length).sum()
-        }
-    };
+    // Transitions overlap neighbouring videos, so measure the finished output.
+    let duration = extract_video_metadata(&output_path).await?.duration;
 
     // Create new video row
     let new_video = VideoRow {
         id: 0, // Will be auto-generated
-        room_id: videos[0].room_id.clone(),
         cover: String::new(),
         // A merge always creates a managed file, even if all inputs were external.
         file: output_filename,
         external_path: String::new(),
         note: output_note,
-        length: total_duration,
+        duration,
         size: file_size as i64,
         status: 0,
         bvid: String::new(),
         title: output_title,
-        desc: String::new(),
-        tags: String::new(),
-        area: 0,
         created_at: chrono::Utc::now().to_rfc3339(),
-        platform: videos[0].platform.clone(),
-        live_id: String::new(),
-        source: String::new(),
-        duration: 0.0,
-        danmu_embedded: videos.iter().all(|video| video.danmu_embedded),
     };
 
-    // Insert into database
+    // Once SQLite starts the insert, cancellation cannot rule out a commit.
+    merged.keep();
     let result = state
         .db
         .add_video(&new_video)
@@ -236,6 +197,37 @@ pub(crate) async fn merge_videos(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn merge_stores_the_finished_video_duration_at_full_precision() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = crate::state::test_state(dir.path()).await;
+        let input = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/video/test.mp4");
+        let source = crate::handlers::video::import_external_video(
+            state.clone(),
+            "import".into(),
+            input.to_string_lossy().into_owned(),
+            "original".into(),
+        )
+        .await
+        .unwrap();
+        let id = merge_videos(
+            state.clone(),
+            vec![source.id, source.id],
+            "joined".into(),
+            String::new(),
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+        let merged = state.db.get_video(id).await.unwrap();
+        assert!(!merged.is_external());
+        let output = PathBuf::from(&state.config.read().await.output).join(&merged.file);
+        let metadata = extract_video_metadata(&output).await.unwrap();
+        assert!(metadata.duration.fract() > 0.0);
+        assert_eq!(merged.duration, metadata.duration);
+    }
 
     #[test]
     fn frame_selection_limits_before_filtering_and_preserves_explicit_timestamps() {
@@ -268,23 +260,5 @@ mod tests {
                     .unwrap()
             );
         }
-    }
-
-    #[test]
-    fn inspection_accepts_local_files_and_legacy_absolute_keys_only_in_the_library() {
-        let directory = tempfile::tempdir().unwrap();
-        let output = directory.path().join("library");
-        std::fs::create_dir(&output).unwrap();
-        let file = output.join("clip.mp4");
-        std::fs::write(&file, b"video").unwrap();
-        assert_eq!(resolve_video_path(&output, "clip.mp4").unwrap(), file);
-        assert_eq!(
-            resolve_video_path(&output, file.to_str().unwrap()).unwrap(),
-            file
-        );
-        let other = directory.path().join("other.mp4");
-        std::fs::write(&other, b"not a material").unwrap();
-        assert!(resolve_video_path(&output, other.to_str().unwrap()).is_err());
-        assert!(resolve_video_path(&output, "../other.mp4").is_err());
     }
 }

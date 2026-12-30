@@ -1,5 +1,4 @@
-//! Managed material files, covers and cached waveform peaks. Legacy
-//! sidecars still move and are deleted with their parent material.
+//! Managed material files, covers and cached waveform peaks.
 
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -33,29 +32,9 @@ pub fn peaks_path(video: &Path) -> PathBuf {
     video.with_extension("peaks.json")
 }
 
-/// Sidecar files to remove together with the material, including legacy Opus samples.
-pub fn sidecar_paths(video: &Path) -> Vec<PathBuf> {
-    vec![
-        video.with_extension("srt"),
-        video.with_extension("wav"),
-        video.with_extension("mp3"),
-        video.with_extension("opus"),
-        video.with_extension("danmu.json"),
-        peaks_path(video),
-    ]
-}
-
-/// Naming and relocation also account for conventional covers and legacy ASS
-/// exports. Deletion uses the recorded cover and must not assume ownership.
-pub fn all_sidecar_paths(video: &Path) -> impl Iterator<Item = PathBuf> {
-    sidecar_paths(video)
-        .into_iter()
-        .chain([video.with_extension("jpg"), video.with_extension("ass")])
-}
-
 /// Stage beside the destination so readers never see a partial sidecar.
 /// Only the awaiting caller may publish, while it still holds the output lease.
-pub(crate) async fn write_sidecar(path: &Path, content: Vec<u8>) -> io::Result<()> {
+async fn write_sidecar(path: &Path, content: Vec<u8>) -> io::Result<()> {
     let target = path.to_owned();
     let pending = tokio::task::spawn_blocking(move || {
         let parent = target.parent().ok_or(io::ErrorKind::InvalidInput)?;
@@ -188,28 +167,6 @@ async fn compute_peaks(video: &Path) -> Result<Peaks, String> {
 mod tests {
     use super::*;
     use ffmpeg_utils::ffmpeg_command;
-
-    #[test]
-    fn material_moves_include_legacy_sidecars_but_deletion_uses_the_recorded_cover() {
-        let video = Path::new("clip.mp4");
-        let all = all_sidecar_paths(video).collect::<Vec<_>>();
-        for suffix in [
-            "jpg",
-            "ass",
-            "srt",
-            "peaks.json",
-            "danmu.json",
-            "wav",
-            "mp3",
-            "opus",
-        ] {
-            assert!(all.contains(&video.with_extension(suffix)));
-        }
-        let deleted = sidecar_paths(video);
-        assert!(!deleted.contains(&video.with_extension("jpg")));
-        assert!(!deleted.contains(&video.with_extension("ass")));
-        assert!(deleted.contains(&peaks_path(video)));
-    }
 
     #[tokio::test]
     async fn native_peaks_keep_full_scale_partial_windows_and_cached_results() {

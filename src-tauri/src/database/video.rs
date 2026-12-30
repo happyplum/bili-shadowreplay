@@ -3,47 +3,24 @@ use super::DatabaseError;
 use crate::events::DataChange;
 use std::path::{Path, PathBuf};
 
-/// A video in the local material library. Existing rows also retain source
-/// identifiers and submission history from previous versions.
+/// A video in the local material library.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize, sqlx::FromRow)]
 pub struct VideoRow {
     pub id: i64,
-    pub room_id: String,
     pub cover: String,
     /// A library-relative key, also used for previews and generated sidecars.
     pub file: String,
-    /// Only a file selected for reference has a source outside our ownership.
-    /// Existing imports and outputs remain managed, regardless of platform.
+    /// The original file of a reference import remains outside our ownership.
     #[serde(default, skip_serializing_if = "String::is_empty")]
-    #[sqlx(default)]
     pub external_path: String,
     pub note: String,
-    pub length: i64,
+    /// Duration in seconds.
+    pub duration: f64,
     pub size: i64,
     pub status: i64,
     pub bvid: String,
     pub title: String,
-    pub desc: String,
-    pub tags: String,
-    pub area: i64,
     pub created_at: String,
-    pub platform: String,
-    /// Source recording; empty for imported and derived videos.
-    #[sqlx(default)]
-    #[serde(default)]
-    pub live_id: String,
-    /// Opaque recording metadata from earlier versions.
-    #[sqlx(default)]
-    #[serde(default)]
-    pub source: String,
-    /// Exact length in seconds, `0.0` for rows created before materials existed.
-    #[sqlx(default)]
-    #[serde(default)]
-    pub duration: f64,
-    /// Legacy recordings may already include burned-in comments.
-    #[sqlx(default)]
-    #[serde(default)]
-    pub danmu_embedded: bool,
 }
 
 impl VideoRow {
@@ -194,39 +171,12 @@ impl Database {
         Ok(Some(videos))
     }
 
-    pub async fn update_video_cover(&self, id: i64, cover: &str) -> Result<(), DatabaseError> {
-        let result = sqlx::query("UPDATE videos SET cover = $1 WHERE id = $2")
-            .bind(cover)
-            .bind(id)
-            .execute(&self.pool)
-            .await?;
-        self.finish_video_update(result)
-    }
-
     pub async fn get_all_videos(&self) -> Result<Vec<VideoRow>, DatabaseError> {
         let videos =
             sqlx::query_as::<_, VideoRow>("SELECT * FROM videos ORDER BY created_at DESC;")
                 .fetch_all(&self.pool)
                 .await?;
         Ok(videos)
-    }
-
-    pub async fn update_video_duration(&self, id: i64, duration: f64) -> Result<(), DatabaseError> {
-        sqlx::query("UPDATE videos SET duration = $1 WHERE id = $2")
-            .bind(duration)
-            .bind(id)
-            .execute(&self.pool)
-            .await?;
-        Ok(())
-    }
-
-    /// Videos that existed before materials and still need their own project.
-    pub async fn get_videos_needing_project(&self) -> Result<Vec<VideoRow>, DatabaseError> {
-        Ok(sqlx::query_as::<_, VideoRow>(
-            "SELECT * FROM videos WHERE needs_project = 1 ORDER BY id;",
-        )
-        .fetch_all(&self.pool)
-        .await?)
     }
 
     pub async fn get_video_cover(&self, id: i64) -> Result<String, DatabaseError> {
@@ -240,24 +190,18 @@ impl Database {
 fn insert_video(
     video: &VideoRow,
 ) -> sqlx::query::Query<'_, sqlx::Sqlite, sqlx::sqlite::SqliteArguments<'_>> {
-    sqlx::query("INSERT INTO videos (room_id, cover, file, note, length, size, status, bvid, title, desc, tags, area, created_at, platform, live_id, source, duration, danmu_embedded, external_path) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19)")
-        .bind(&video.room_id)
-        .bind(&video.cover)
-        .bind(&video.file)
-        .bind(&video.note)
-        .bind(video.length)
-        .bind(video.size)
-        .bind(video.status)
-        .bind(&video.bvid)
-        .bind(&video.title)
-        .bind(&video.desc)
-        .bind(&video.tags)
-        .bind(video.area)
-        .bind(&video.created_at)
-        .bind(&video.platform)
-        .bind(&video.live_id)
-        .bind(&video.source)
-        .bind(video.duration)
-        .bind(video.danmu_embedded)
-        .bind(&video.external_path)
+    sqlx::query(
+        "INSERT INTO videos (cover, file, external_path, note, duration, size, status, bvid, title, created_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)",
+    )
+    .bind(&video.cover)
+    .bind(&video.file)
+    .bind(&video.external_path)
+    .bind(&video.note)
+    .bind(video.duration)
+    .bind(video.size)
+    .bind(video.status)
+    .bind(&video.bvid)
+    .bind(&video.title)
+    .bind(&video.created_at)
 }

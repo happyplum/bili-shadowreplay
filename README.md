@@ -25,7 +25,7 @@ BiliBili ShadowReplay 是一款本地视频剪辑和 B 站投稿桌面工具。�
 
 ## 安装和使用
 
-参阅当前版本的[桌面安装](docs/getting-started/installation/desktop.md)、[工作流程](docs/usage/features/workflow.md)和[常见问题](docs/usage/faq.md)。旧版本中含字幕、叠加画面、额外音频或弹幕压制的工程会受到保护。升级前请保留原始素材、工程数据库和可编辑这些内容的旧版本。
+参阅[桌面安装](docs/getting-started/installation/desktop.md)、[工作流程](docs/usage/features/workflow.md)和[常见问题](docs/usage/faq.md)。导入时请将 OBS 录像保留在固定位置，BSR 按路径读取原片。FLV 转换出的 MP4 和「导出为素材」生成的视频由素材库管理。
 
 ## 参与开发
 

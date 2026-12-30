@@ -13,7 +13,6 @@ export async function sourceVideoUrl(upload: UploadItem) {
 
 export async function projectPlayback(id: number) {
   const project = await invoke<ProjectItem>("get_project", { id });
-  if (project.unavailable_reason) throw new Error(project.unavailable_reason);
   const timeline = parseTimeline(project.timeline);
   if (!timeline.clips.length) throw new Error("切片里还没有片段。");
 

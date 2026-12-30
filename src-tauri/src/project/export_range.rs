@@ -33,7 +33,6 @@ impl ProjectExportRange {
         Ok(Timeline {
             clips,
             render_settings: source.render_settings.clone(),
-            ..Timeline::default()
         })
     }
 

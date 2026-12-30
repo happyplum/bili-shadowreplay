@@ -5,22 +5,15 @@ export interface VideoItem {
   file: string;
   /** Original recording selected by the user, absent for managed videos. */
   external_path?: string;
-  length: number;
+  /** Exact length in seconds. */
+  duration: number;
   size: number;
   status: number;
   bvid: string;
   title: string;
   note: string;
-  desc: string;
-  tags: string;
-  area: number;
   created_at: string;
-  /** Exact length in seconds; 0 for old rows that were never probed. */
-  duration?: number;
 }
-
-/** A material is one video file; `VideoItem` keeps its historical name. */
-export type MaterialItem = VideoItem;
 
 export interface TimelineClip {
   id: string;
@@ -50,7 +43,6 @@ export interface RenderSettings {
 }
 
 export interface ProjectTimeline {
-  version: number;
   /** The main track: clips play back to back. */
   clips: TimelineClip[];
   render_settings: RenderSettings;
@@ -61,22 +53,16 @@ export interface ProjectItem {
   id: number;
   title: string;
   note: string;
-  /** Relative to the output directory; empty to use the first material's thumbnail. */
-  cover: string;
   /** `ProjectTimeline` JSON. */
   timeline: string;
-  /** Upload `Profile` JSON carried over from before uploads existed. */
-  profile: string;
   status: number;
   bvid: string;
   created_at: string;
   updated_at: string;
   duration: number;
   clip_count: number;
-  needs_render: boolean;
   /** Cover to show, relative to the output directory. */
   display_cover: string;
-  unavailable_reason?: string | null;
 }
 
 export interface ExportStarted {
@@ -108,9 +94,9 @@ export interface UploadItem {
   cover: string;
   /** 4:3 homepage cover, relative to output; empty to let Bilibili crop `cover`. */
   cover43: string;
-  /** Relative path to the editable source, absent on legacy drafts. */
-  cover_project?: string;
-  /** Profile JSON; may be partial for uploads from before this page. */
+  /** Relative path to the editable cover, empty when none is saved. */
+  cover_project: string;
+  /** Upload form as Profile JSON. */
   profile: string;
   status: UploadStatus;
   /** Why the last attempt failed. */
@@ -120,8 +106,7 @@ export interface UploadItem {
   updated_at: string;
   /** Name of the source; empty when it no longer exists. */
   source_title: string;
-  source_state: "material" | "render" | "file" | "missing" | "unsupported";
-  unavailable_reason?: string | null;
+  source_state: "material" | "render" | "file" | "missing";
   render_settings: RenderSettings;
   /** Relative to output. */
   display_cover: string;

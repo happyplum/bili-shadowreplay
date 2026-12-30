@@ -19,7 +19,7 @@ pub use clip::trim_video;
 #[cfg(test)]
 use ffmpeg_utils::extract_video_metadata;
 pub use metadata::{
-    check_ffmpeg, check_videos, extract_frame, generate_thumbnail, get_random_thumbnail_timestamp,
+    check_ffmpeg, check_videos, generate_thumbnail, get_random_thumbnail_timestamp,
 };
 
 use self::runner::{run_native_media, ProgressMode, ProgressTotal};

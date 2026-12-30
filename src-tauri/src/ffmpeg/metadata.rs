@@ -37,7 +37,7 @@ pub(crate) async fn generate_thumbnail_at(
 }
 
 /// Save the frame of `video_full_path` at `timestamp` as the image `target`.
-pub async fn extract_frame(
+async fn extract_frame(
     video_full_path: &Path,
     timestamp: f64,
     target: &Path,

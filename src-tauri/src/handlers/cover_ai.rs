@@ -1,6 +1,4 @@
-//! AI-suggested covers for uploads: a vision model picks the cover frame and
-//! the text style and placement for the title; the frontend composes the
-//! picture over the returned frame with its canvas cover pipeline.
+//! A vision model selects a frame and title layout for an editable upload cover.
 
 use base64::Engine;
 
@@ -34,14 +32,13 @@ const CANDIDATE_FRAMES: usize = 6;
 
 /// Width of the frames sent to the model, to keep the request small.
 const CANDIDATE_WIDTH: u32 = 512;
-/// Width of the frame returned for the frontend to compose over; the canvas
-/// pipeline resamples further as needed.
+/// Width of the background embedded in the editable project.
 const COVER_WIDTH: u32 = 1920;
 
-#[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
-pub struct CoverPosition {
-    pub x: f64,
-    pub y: f64,
+#[derive(Debug, serde::Deserialize)]
+struct CoverPosition {
+    x: f64,
+    y: f64,
 }
 
 /// What the model returns for one cover.
@@ -73,15 +70,11 @@ fn default_position() -> CoverPosition {
     CoverPosition { x: 0.5, y: 0.78 }
 }
 
-/// The cover suggestion the frontend composes over.
 #[derive(Debug, serde::Serialize)]
-pub struct CoverSuggestion {
-    /// Where the chosen frame came from, for reference.
-    pub timestamp: f64,
-    /// The chosen frame as base64 JPEG.
-    pub frame_base64: String,
-    pub style: String,
-    pub position: CoverPosition,
+pub struct CoverDesign {
+    pub project: native_overlay::cover::Project,
+    /// Only a preview. save_upload_draft derives its own JPEGs from the project.
+    pub cover: String,
     /// Set when the vision call failed and defaults were used instead.
     pub warning: Option<String>,
 }
@@ -149,17 +142,14 @@ async fn request_frame_suggestion(
     }
 }
 
-/// Suggest an AI cover for the upload `id`: candidate frames go to the vision
-/// model, which picks one plus the title's style and position. A failed or
-/// unparsable answer falls back to a default frame and layout, reported in
-/// `warning`; the frontend composes the title over the returned frame.
+/// Return an unsaved design for the editor and unattended clients.
 #[cfg_attr(not(test), tauri::command)]
-pub async fn suggest_upload_cover(
+pub async fn design_upload_cover(
     state: state_type!(),
     id: i64,
     source: Option<crate::handlers::upload::draft::DraftSource>,
     profile: Option<serde_json::Value>,
-) -> Result<CoverSuggestion, String> {
+) -> Result<CoverDesign, String> {
     let upload = if id == 0 {
         source
             .ok_or("缺少投稿来源")?
@@ -168,7 +158,17 @@ pub async fn suggest_upload_cover(
     } else {
         state.db.get_upload(id).await?
     };
-    ensure_editable(&state, &upload).await?;
+    ensure_editable(&upload)?;
+    let profile = match profile {
+        Some(profile) => profile,
+        None if id != 0 => serde_json::from_str(&upload.profile).map_err(|e| e.to_string())?,
+        None => return Err("缺少封面标题".into()),
+    };
+    let field = |name: &str| profile[name].as_str().unwrap_or_default().trim();
+    let title = field("title").to_owned();
+    if title.is_empty() {
+        return Err("缺少封面标题".into());
+    }
     let video = frame_video_path(&state, &upload)
         .await
         .ok_or_else(|| "没有可用于生成封面的视频画面".to_string())?;
@@ -213,18 +213,9 @@ pub async fn suggest_upload_cover(
         return Err("无法从视频中抽取画面帧".to_string());
     }
 
-    let profile =
-        profile.unwrap_or_else(|| serde_json::from_str(&upload.profile).unwrap_or_default());
-    let field = |name: &str| {
-        profile[name]
-            .as_str()
-            .unwrap_or_default()
-            .trim()
-            .to_string()
-    };
     let prompt = format!(
         "视频标题：{}\n视频简介：{}\n视频标签：{}\n\n下面按编号 0 到 {} 依次附上候选画面帧，请选出封面画面帧，并给出标题大字的样式与摆放位置。",
-        field("title"),
+        title,
         field("desc"),
         field("tag"),
         candidates.len() - 1,
@@ -261,59 +252,19 @@ pub async fn suggest_upload_cover(
         .await
         .map_err(|e| format!("封面帧抽取失败：{e}"))?;
 
-    Ok(CoverSuggestion {
-        timestamp,
-        frame_base64: base64::engine::general_purpose::STANDARD.encode(&frame),
-        style: suggestion.style,
-        position: suggestion.position,
-        warning,
-    })
-}
-
-#[derive(Debug, serde::Serialize)]
-pub struct CoverDesign {
-    pub project: native_overlay::cover::Project,
-    /// Only a preview. save_upload_draft derives its own JPEGs from the project.
-    pub cover: String,
-    pub warning: Option<String>,
-}
-
-/// Return an unsaved design, usable by both a human editor and unattended clients.
-#[cfg_attr(not(test), tauri::command)]
-pub async fn design_upload_cover(
-    state: state_type!(),
-    id: i64,
-    source: Option<crate::handlers::upload::draft::DraftSource>,
-    profile: Option<serde_json::Value>,
-) -> Result<CoverDesign, String> {
-    let profile = match profile {
-        Some(profile) => profile,
-        None if id != 0 => serde_json::from_str(&state.db.get_upload(id).await?.profile)
-            .map_err(|e| e.to_string())?,
-        None => return Err("缺少封面标题".into()),
-    };
-    let title = profile["title"]
-        .as_str()
-        .unwrap_or_default()
-        .trim()
-        .to_owned();
-    if title.is_empty() {
-        return Err("缺少封面标题".into());
-    }
-    let s = suggest_upload_cover(state, id, source, Some(profile)).await?;
     tokio::task::spawn_blocking(move || {
         let project = native_overlay::cover::design(
-            format!("data:image/jpeg;base64,{}", s.frame_base64),
+            native_overlay::cover::jpeg_url(&frame),
             &title,
-            &s.style,
-            s.position.x as f32,
-            s.position.y as f32,
+            &suggestion.style,
+            suggestion.position.x as f32,
+            suggestion.position.y as f32,
         )?;
         let cover = native_overlay::cover::jpeg_url(&project.render()?.wide);
         Ok(CoverDesign {
             project,
             cover,
-            warning: s.warning,
+            warning,
         })
     })
     .await

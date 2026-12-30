@@ -30,6 +30,7 @@
 
   let projects: ProjectRow[] = $state([]);
   let loading = $state(true);
+  let loadError = $state("");
   let search = $state("");
   let sortBy: "updated_at" | "created_at" | "title" | "duration" = $state("updated_at");
   const selectedProjects = new SvelteSet<number>();
@@ -56,13 +57,11 @@
         }
       });
   });
-  // Older projects with unsupported tracks stay visible but must be left intact.
-  let selectable = $derived(filtered.filter((project) => !project.unavailable_reason));
-  let selected = $derived(selectable.filter((project) => selectedProjects.has(project.id)));
-  let allSelected = $derived(selectable.length > 0 && selected.length === selectable.length);
+  let selected = $derived(filtered.filter((project) => selectedProjects.has(project.id)));
+  let allSelected = $derived(filtered.length > 0 && selected.length === filtered.length);
 
   $effect(() => {
-    const visibleIds = new Set(selectable.map((project) => project.id));
+    const visibleIds = new Set(filtered.map((project) => project.id));
     for (const id of selectedProjects) {
       if (!visibleIds.has(id)) selectedProjects.delete(id);
     }
@@ -72,6 +71,9 @@
     try {
       const list = await invoke<ProjectItem[]>("get_projects");
       projects = await withOutputCovers(list);
+      loadError = "";
+    } catch (error) {
+      loadError = `读取切片失败：${error}`;
     } finally {
       loading = false;
     }
@@ -135,7 +137,7 @@
 
   function selectAllProjects() {
     if (allSelected) selectedProjects.clear();
-    else selectable.forEach((project) => selectedProjects.add(project.id));
+    else filtered.forEach((project) => selectedProjects.add(project.id));
   }
 
   function confirmDelete(project: ProjectRow | null = null) {
@@ -232,6 +234,8 @@
           <RefreshCw class="h-6 w-6 animate-spin text-fg-faint" />
           <span>加载中...</span>
         </div>
+      {:else if loadError}
+        <p class="p-4 text-[12px] text-danger-fg">{loadError}</p>
       {:else if filtered.length === 0}
         <div class="flex flex-col items-center justify-center space-y-2 p-12 text-fg-muted">
           <Clapperboard class="h-10 w-10 text-fg-faint" />
@@ -251,7 +255,7 @@
                   <input
                     type="checkbox"
                     checked={allSelected}
-                    disabled={selectable.length === 0}
+                    disabled={filtered.length === 0}
                     indeterminate={selected.length > 0 && !allSelected}
                     onchange={selectAllProjects}
                     class="ui-checkbox"
@@ -272,7 +276,6 @@
                     <input
                       type="checkbox"
                       checked={selectedProjects.has(project.id)}
-                      disabled={!!project.unavailable_reason}
                       onchange={() => toggleProjectSelection(project.id)}
                       class="ui-checkbox"
                       aria-label={`选择切片「${project.title || "未命名切片"}」`}
@@ -281,8 +284,7 @@
                   <td class="px-4 py-2.5">
                     <button
                       class="flex w-full items-center gap-3 text-left"
-                      title={project.unavailable_reason || "编辑切片"}
-                      disabled={!!project.unavailable_reason}
+                      title="编辑切片"
                       onclick={() => openProject(project.id)}
                     >
                       <div class="flex h-10 w-16 flex-shrink-0 items-center justify-center overflow-hidden rounded-[6px] border border-line bg-sunken">
@@ -296,28 +298,18 @@
                         <p class="truncate text-[12px] font-medium text-fg" title={project.title}>
                           {project.title || "未命名切片"}
                         </p>
-                        {#if project.unavailable_reason}
-                          <p class="whitespace-normal break-words text-[11px] text-danger-fg">
-                            {project.unavailable_reason}
-                          </p>
-                        {:else}
-                          <p class="truncate text-[11px] text-fg-muted" title={project.note}>
-                            {project.note || "无备注"}
-                          </p>
-                        {/if}
+                        <p class="truncate text-[11px] text-fg-muted" title={project.note}>
+                          {project.note || "无备注"}
+                        </p>
                       </div>
                     </button>
                   </td>
                   <td class="px-4 py-2.5">
-                    {#if project.unavailable_reason}
-                      <span class="text-[12px] text-fg-faint">—</span>
-                    {:else}
-                      <div class="flex items-center gap-2 text-[12px] text-fg-secondary">
-                        <Clock class="table-icon text-fg-faint" />
-                        <span class="tabular-nums">{formatTimecode(project.duration, 0)}</span>
-                        <span class="text-fg-faint">· {project.clip_count} 段</span>
-                      </div>
-                    {/if}
+                    <div class="flex items-center gap-2 text-[12px] text-fg-secondary">
+                      <Clock class="table-icon text-fg-faint" />
+                      <span class="tabular-nums">{formatTimecode(project.duration, 0)}</span>
+                      <span class="text-fg-faint">· {project.clip_count} 段</span>
+                    </div>
                   </td>
                   <td class="px-4 py-2.5">
                     {#if project.bvid}
@@ -343,33 +335,29 @@
                   <td class="px-4 py-2.5">
                     <div class="flex items-center gap-1">
                       <button
-                        class="action-button hover:bg-accent-soft disabled:opacity-40"
-                        title={project.unavailable_reason || "编辑"}
-                        disabled={!!project.unavailable_reason}
+                        class="action-button hover:bg-accent-soft"
+                        title="编辑"
                         onclick={() => openProject(project.id)}
                       >
                         <Pencil class="h-3.5 w-3.5 text-accent-fg" />
                       </button>
                       <button
-                        class="action-button hover:bg-accent-soft disabled:opacity-40"
-                        title={project.unavailable_reason || "投稿"}
-                        disabled={!!project.unavailable_reason}
+                        class="action-button hover:bg-accent-soft"
+                        title="投稿"
                         onclick={() => requestUpload("project", project.id)}
                       >
                         <Upload class="h-3.5 w-3.5 text-accent-fg" />
                       </button>
                       <button
-                        class="action-button hover:bg-success-soft disabled:opacity-40"
-                        title={project.unavailable_reason || "编辑备注"}
-                        disabled={!!project.unavailable_reason}
+                        class="action-button hover:bg-success-soft"
+                        title="编辑备注"
                         onclick={() => notes.open(project.id, project.title || "未命名切片", project.note)}
                       >
                         <Edit class="h-3.5 w-3.5 text-success-fg" />
                       </button>
                       <button
-                        class="action-button hover:bg-danger-soft disabled:opacity-40"
-                        title={project.unavailable_reason || "删除"}
-                        disabled={!!project.unavailable_reason}
+                        class="action-button hover:bg-danger-soft"
+                        title="删除"
                         onclick={() => confirmDelete(project)}
                       >
                         <Trash2 class="h-3.5 w-3.5 text-danger-fg" />

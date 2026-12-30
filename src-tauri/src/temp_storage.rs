@@ -1,8 +1,8 @@
-//! Files needed only by this application session, never recording persistence.
+//! Temporary files used by the running editor and its MCP server.
 //!
 //! Every clone is a lease: the randomly named OS temporary directory is removed
 //! when the last owner drops. Keep a lease in application state and in services
-//! using it, so uploads survive a request and queued work can still read them.
+//! using it, so queued work can finish reading them.
 use std::{io, path::Path, sync::Arc};
 
 #[derive(Clone, Debug)]
@@ -28,6 +28,27 @@ impl TempStorage {
 
     pub fn root(&self) -> &Path {
         self.directory.path()
+    }
+
+    /// Session exports disappear on exit. A material or draft needs a file
+    /// that the application will not discard when the last lease drops.
+    pub async fn resolve_persistent_source(
+        &self,
+        path: &Path,
+    ) -> Result<std::path::PathBuf, String> {
+        if !path.is_file() {
+            return Err("视频文件不存在".into());
+        }
+        let resolved = tokio::fs::canonicalize(path)
+            .await
+            .map_err(|e| format!("无法定位视频: {e}"))?;
+        if tokio::fs::canonicalize(self.root())
+            .await
+            .is_ok_and(|root| resolved.starts_with(root))
+        {
+            return Err("这个文件会在应用退出时删除，请先另存到其他目录。".into());
+        }
+        Ok(resolved)
     }
 }
 
