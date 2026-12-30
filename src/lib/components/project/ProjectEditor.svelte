@@ -63,14 +63,12 @@
   let rangeExport: ReturnType<typeof ProjectRangeExport> | undefined = $state();
   let inPoint: number | null = $state(null);
   let outPoint: number | null = $state(null);
-  // The same rule as the backend's quick-cut plan: a window is cut by stream
-  // copy only while it is a plain span of the main track.
-  let quickCutBlocked = $derived.by(() => {
+  // Stream copy has stricter limits than saving a new editable cut.
+  let losslessBlocked = $derived.by(() => {
     if (inPoint === null || outPoint === null || outPoint <= inPoint) return null;
-    const overlaps = (start: number, end: number) => start < outPoint! && end > inPoint!;
-    if (placed.some((item) => overlaps(item.offset, item.offset + item.duration) && item.clip.volume != null && item.clip.volume !== 1)) return "该区间内的片段调整了音量，请用「导出为素材」";
-    // A copy cut is exact only inside one clip; joining pieces is the export's job.
-    if (placed.filter((item) => overlaps(item.offset, item.offset + item.duration)).length > 1) return "该区间跨越了多个片段，无法无重编码拼接，请用「导出为素材」";
+    const clips = placed.filter((item) => item.offset < outPoint! && item.offset + item.duration > inPoint!);
+    if (clips.length > 1) return "选区跨越多个片段，无法无损拼接。";
+    if ((clips[0]?.clip.volume ?? 1) !== 1) return "片段已调整音量，需要重新编码。";
     return null;
   });
 
@@ -453,9 +451,8 @@
     if (previewRange) looping = !looping;
   }
 
-  async function quickCutProject(eventId: string, range: { start: number; end: number }) {
-    // The editor's timeline is what the user marked, saved or not yet.
-    return invoke<TaskRow>("export_project_quick_cut", { id: projectId, eventId, timeline, range });
+  async function quickCutProject(range: { start: number; end: number }) {
+    return invoke<ProjectItem>("create_project_from_range", { id: projectId, timeline, range });
   }
 
   /** Edit this project's unposted draft, starting one if it has none. */
@@ -784,10 +781,12 @@
       enabled={doc.project !== null && timeline.clips.length > 0 && !exporter.pendingResolution}
       bind:inPoint
       bind:outPoint
-      {quickCutBlocked}
-      onSubmitQuickCut={quickCutProject}
-      onSeek={seek}
-      onSubmit={(id, ranges) => exporter.exportRangesAsMaterials(id, ranges)}
+      {losslessBlocked}
+      engine={timeline.render_settings?.frame_interpolation_engine}
+      onCreateCut={quickCutProject}
+      onOpenExport={() => player?.pause()}
+      onSubmitLossless={(eventId, range) => invoke<TaskRow>("export_project_quick_cut", { id: projectId, eventId, timeline, range })}
+      onSubmit={(id, ranges, interpolate) => exporter.exportRangesAsMaterials(id, ranges, interpolate)}
     />
     <ProjectTimelineView
       {timeline}

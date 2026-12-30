@@ -18,25 +18,27 @@ use crate::project::{ProjectExportRange, Timeline};
 /// Why a window cannot be cut by stream copy; the final export renders it.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub(crate) enum QuickCutBlocked {
-    #[error("该区间内的片段调整了音量，请用「导出为素材」")]
+    #[error("该区间内的片段调整了音量，请选择「普通导出」或「补帧导出」")]
     ClipVolume,
-    #[error("该区间跨越了多个片段，无法无重编码拼接，请用「导出为素材」")]
+    #[error("该区间跨越了多个片段，无法无损拼接，请选择「普通导出」或「补帧导出」")]
     SpansClips,
-    #[error("素材使用了 B 帧，不重新编码时出点会多出几帧，请用「导出为素材」")]
+    #[error("素材使用了 B 帧，不重新编码时出点会多出几帧，请选择「普通导出」或「补帧导出」")]
     BFrames,
-    #[error("素材的音频帧较长，不重新编码时出点会多出一小段声音，请用「导出为素材」")]
+    #[error(
+        "素材的音频帧较长，不重新编码时出点会多出一小段声音，请选择「普通导出」或「补帧导出」"
+    )]
     LongAudioFrames,
-    #[error("入点早于素材画面的开始，请用「导出为素材」")]
+    #[error("入点早于素材画面的开始，请选择「普通导出」或「补帧导出」")]
     BeforeFirstPicture,
     #[error("该区间不在主轨道的画面内")]
     OffMainTrack,
-    #[error("截取结果多出了出点之后的画面或声音，请用「导出为素材」")]
+    #[error("截取结果多出了出点之后的画面或声音，请选择「普通导出」或「补帧导出」")]
     OvershootsOutPoint,
-    #[error("截取结果丢失了入点处的画面或声音，请用「导出为素材」")]
+    #[error("截取结果丢失了入点处的画面或声音，请选择「普通导出」或「补帧导出」")]
     MissingAtInPoint,
-    #[error("素材的画面不带显示时间戳，无法保证截取精确，请用「导出为素材」")]
+    #[error("素材的画面不带显示时间戳，无法保证截取精确，请选择「普通导出」或「补帧导出」")]
     NoPictureTiming,
-    #[error("入点落在两帧之间，画面太少无法精确截取，请用「导出为素材」")]
+    #[error("入点落在两帧之间，画面太少无法精确截取，请选择「普通导出」或「补帧导出」")]
     StartBetweenPictures,
 }
 

@@ -12,10 +12,15 @@ pub(super) async fn queue(
     id: i64,
     mut timeline: Timeline,
     ranges: Vec<ProjectExportRange>,
+    frame_interpolation: Option<bool>,
 ) -> Result<TaskRow, String> {
     let project = state.db.get_project(id).await?;
     let current = Timeline::parse(&project.timeline)?;
     timeline.render_settings = current.render_settings;
+    // An explicit mode applies only to this export, not to the project or uploads.
+    if let Some(enabled) = frame_interpolation {
+        timeline.render_settings.frame_interpolation = enabled;
+    }
     validate_ranges(&ranges, timeline.duration())?;
     let output = output_dir(state).await;
     // Legacy lengths can be probed here without updating a source DB row.

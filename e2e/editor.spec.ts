@@ -68,7 +68,7 @@ test("local imports follow the original file and only own the library sidecars",
   checkOriginal();
 });
 
-test("a quick cut reads a referenced recording and owns only the new clip", async ({ bsr }) => {
+test("quick cut creates a project and only lossless export creates a material", async ({ bsr }) => {
   type Material = { id: number; file: string; external_path?: string; duration: number };
   // A stream copy needs an exact out point without B-frame reordering.
   const source = join(bsr.dir, "no-b-frames.mp4");
@@ -82,9 +82,14 @@ test("a quick cut reads a referenced recording and owns only the new clip", asyn
   const project = await bsr.invoke<{ id: number; timeline: string }>("create_project", {
     title: "Quick cut", materialIds: [recording.id],
   });
+  const selection = { id: project.id, timeline: JSON.parse(project.timeline), range: { start: 2, end: 5 } };
+  const cut = await bsr.invoke<{ id: number; timeline: string }>("create_project_from_range", selection);
+  expect(cut.id).not.toBe(project.id);
+  expect(JSON.parse(cut.timeline).clips).toMatchObject([{ material_id: recording.id, start: 2, end: 5 }]);
+  expect(await bsr.invoke("get_all_videos")).toHaveLength(1);
+  expect(await bsr.invoke("get_project", { id: project.id })).toMatchObject({ timeline: project.timeline });
   const task = await bsr.invoke<{ id: string }>("export_project_quick_cut", {
-    id: project.id, eventId: "quick-cut", timeline: JSON.parse(project.timeline),
-    range: { start: 2, end: 5 },
+    ...selection, eventId: "lossless-export",
   });
   await expect.poll(async () => {
     const tasks = await bsr.invoke<{ id: string; status: string; message: string }[]>("get_tasks");

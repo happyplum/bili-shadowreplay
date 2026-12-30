@@ -230,10 +230,10 @@ test("in/out export submits precisely the marked window and the unsaved timeline
   f.timeline.render_settings = { ...defaults(), frame_interpolation: true, frame_interpolation_engine: "amd_frc" };
   const range = { start: 1.5, end: 3 };
   const snapshot = plain(f.doc.timeline);
-  const task = await f.state.exportRangesAsMaterials("cut-1", [range]);
+  const task = await f.state.exportRangesAsMaterials("cut-1", [range], false);
   assert.equal(task.id, "cut-1");
   assert.deepEqual(f.calls, ["export_project_materials"]);
-  assert.deepEqual(f.batches, [{ id: 1, eventId: "cut-1", timeline: snapshot, ranges: [range] }]);
+  assert.deepEqual(f.batches, [{ id: 1, eventId: "cut-1", timeline: snapshot, ranges: [range], frameInterpolation: false }]);
   assert.deepEqual(f.doc.timeline, snapshot);
 });
 

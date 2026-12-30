@@ -88,7 +88,7 @@ export function taskTypeName(taskType: string) {
     case "export_project_materials":
       return "选区导出为素材";
     case "export_project_quick_cut":
-      return "快速切片为素材";
+      return "无损导出为素材";
     case "render_material_danmu":
       return "素材压制弹幕";
     case "upload":

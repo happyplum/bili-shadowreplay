@@ -332,6 +332,28 @@ pub async fn create_project_from_material_range(
     create_project_inner(&state, String::new(), Some(&material), timeline).await
 }
 
+/// Keep the editor's current selection, including edits not yet autosaved,
+/// in a separate project. The original timeline and media stay untouched.
+#[cfg_attr(not(test), tauri::command)]
+pub async fn create_project_from_range(
+    state: state_type!(),
+    id: i64,
+    mut timeline: Timeline,
+    range: ProjectExportRange,
+) -> Result<ProjectView, String> {
+    let project = state.db.get_project(id).await?;
+    timeline.render_settings = Timeline::parse(&project.timeline)?.render_settings;
+    let selection = range.timeline(&timeline)?;
+    let materials = materials_by_id(&state, &selection.material_ids()).await?;
+    validate_timeline(&selection, &materials)?;
+    let first = selection
+        .clips
+        .first()
+        .and_then(|clip| materials.get(&clip.material_id));
+    let title = format!("{} - {:.2}–{:.2} 秒", project.title, range.start, range.end);
+    create_project_inner(&state, title, first, selection).await
+}
+
 #[cfg_attr(not(test), tauri::command)]
 /// Save the title, the note or both: the editor saves only the title and the
 /// projects list only the note, so neither undoes the other.
@@ -1030,8 +1052,9 @@ pub async fn export_project_materials(
     id: i64,
     timeline: Timeline,
     ranges: Vec<ProjectExportRange>,
+    frame_interpolation: Option<bool>,
 ) -> Result<TaskRow, String> {
-    materials::queue(&state, event_id, id, timeline, ranges).await
+    materials::queue(&state, event_id, id, timeline, ranges, frame_interpolation).await
 }
 
 /// Cut the marked window out of the main track by stream copy, without

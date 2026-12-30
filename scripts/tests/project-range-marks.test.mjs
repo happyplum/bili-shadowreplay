@@ -33,6 +33,8 @@ function marks({ duration = 60 } = {}) {
     outPoint: null,
     preparing: false,
     taskId: null,
+    createdId: null,
+    choosingExport: false,
     error: "",
     result: "",
     destroyed: false,
@@ -63,7 +65,7 @@ test("marking an in point and an out point submits exactly that one window", asy
   m.seek(12);
   m.state.markOut();
   assert.deepEqual([m.state.inPoint, m.state.outPoint], [5.5, 12]);
-  await m.state.submit();
+  await m.state.submit("normal");
   assert.deepEqual(m.submitted, [[{ start: 5.5, end: 12 }]]);
   assert.equal(m.state.taskId, "task-1");
 });
@@ -80,7 +82,7 @@ test("re-marking replaces the earlier point instead of accumulating windows", as
   m.seek(30);
   m.state.markOut();
   assert.equal(m.state.outPoint, 30);
-  await m.state.submit();
+  await m.state.submit("normal");
   assert.deepEqual(m.submitted, [[{ start: 9, end: 30 }]]);
 });
 
@@ -92,13 +94,13 @@ test("an out point at or before the in point is kept and reported, and nothing i
   m.state.markOut();
   assert.deepEqual([m.state.inPoint, m.state.outPoint], [10, 4]);
   assert.match(m.state.error, /出点必须晚于入点/);
-  await m.state.submit();
+  await m.state.submit("normal");
   assert.deepEqual(m.submitted, []);
   // Re-marking the in point earlier makes the same pair valid, with the out point untouched.
   m.seek(1);
   m.state.markIn();
   assert.equal(m.state.error, "");
-  await m.state.submit();
+  await m.state.submit("normal");
   assert.deepEqual(m.submitted, [[{ start: 1, end: 4 }]]);
 });
 
@@ -110,7 +112,7 @@ test("an out point marked past the project end clamps to the end and exports to 
   m.state.markOut();
   assert.equal(m.state.outPoint, 60);
   assert.equal(m.state.error, "");
-  await m.state.submit();
+  await m.state.submit("normal");
   assert.deepEqual(m.submitted, [[{ start: 10, end: 60 }]]);
 });
 
@@ -122,7 +124,7 @@ test("a mark left past the end by a shortened project is kept but blocks export"
   m.state.markOut();
   // Trimmed away elsewhere in the editor: the marks stay where they were set.
   m.state.duration = 40;
-  await m.state.submit();
+  await m.state.submit("normal");
   assert.deepEqual(m.submitted, []);
   assert.deepEqual([m.state.inPoint, m.state.outPoint], [50, 58]);
 });

@@ -106,10 +106,10 @@ export class ProjectExport {
       this.settings.frame_interpolation_engine !== before.frame_interpolation_engine;
   }
 
-  async exportRangesAsMaterials(eventId: string, ranges: { start: number; end: number }[]) {
+  async exportRangesAsMaterials(eventId: string, ranges: { start: number; end: number }[], frameInterpolation: boolean) {
     const timeline = this.options.doc.timeline;
     return invoke<TaskRow>("export_project_materials", {
-      id: this.options.doc.projectId, eventId, timeline, ranges,
+      id: this.options.doc.projectId, eventId, timeline, ranges, frameInterpolation,
     });
   }
 

@@ -78,8 +78,11 @@ test("the one in point and out point land on the timeline as marks and export as
         set inPoint(value) { state.inPoint = value; },
         get outPoint() { return state.outPoint; },
         set outPoint(value) { state.outPoint = value; },
-        onSeek: (time) => (state.time = time),
-        onSubmit: async (_eventId, ranges) => { submitted.push(JSON.parse(JSON.stringify(ranges))); return { id: "t1", status: "pending" }; },
+        onOpenExport() {},
+        onSubmit: async (_eventId, ranges, interpolate) => {
+          submitted.push({ ranges: JSON.parse(JSON.stringify(ranges)), interpolate });
+          return { id: "t1", status: "pending" };
+        },
       },
     });
     track = mount(Track, {
@@ -149,9 +152,14 @@ test("the one in point and out point land on the timeline as marks and export as
     state.time = 30;
     flushSync(() => button("设出点").click());
     flushSync(() => exportButton().click());
+    assert.deepEqual(submitted, []);
+    const dialog = doc.querySelector('[role="dialog"]');
+    const choice = (label) => [...dialog.querySelectorAll("button")].find((b) => b.textContent.includes(label));
+    assert.equal(choice("无损导出").disabled, false);
+    flushSync(() => choice("补帧导出").click());
     await new Promise((resolve) => setImmediate(resolve));
     flushSync();
-    assert.deepEqual(submitted, [[{ start: 8, end: 30 }]]);
+    assert.deepEqual(submitted, [{ ranges: [{ start: 8, end: 30 }], interpolate: true }]);
     // While the export runs, marking and exporting are locked.
     assert.equal(button("设入点").disabled, true);
     assert.equal(button("设出点").disabled, true);
@@ -166,7 +174,7 @@ test("the one in point and out point land on the timeline as marks and export as
   }
 });
 
-test("quick cut submits the marked window and steps aside when the window spans clips", async () => {
+test("quick cut creates an editable project even if the lossless export is blocked", async () => {
   const window = dom.window;
   const { mount, flushSync, unmount } = await import(new URL("./index-client.js", import.meta.resolve("svelte")));
   const { proxy } = await import("svelte/internal/client");
@@ -185,10 +193,11 @@ test("quick cut submits the marked window and steps aside when the window spans 
       set inPoint(value) { state.inPoint = value; },
       get outPoint() { return state.outPoint; },
       set outPoint(value) { state.outPoint = value; },
-      get quickCutBlocked() { return state.blocked; },
-      onSeek() {},
-      onSubmit: async (_eventId, ranges) => { exports.push(JSON.parse(JSON.stringify(ranges))); return { id: "e", status: "pending" }; },
-      onSubmitQuickCut: async (eventId, range) => { quickCuts.push({ eventId, ...JSON.parse(JSON.stringify(range)) }); return { id: "q", status: "pending" }; },
+      get losslessBlocked() { return state.blocked; },
+      onOpenExport() {},
+      onSubmit: async () => { exports.push("render"); },
+      onSubmitLossless: async () => { exports.push("copy"); },
+      onCreateCut: async (range) => { quickCuts.push(JSON.parse(JSON.stringify(range))); return { id: 42 }; },
     },
   });
   try {
@@ -205,27 +214,24 @@ test("quick cut submits the marked window and steps aside when the window spans 
     // A plain window: both routes open, and the quick cut is the primary one.
     assert.equal(quick().disabled, false);
     assert.equal(exportBtn().disabled, false);
-    assert.match(quick().className, /export-material/);
-    // A window spanning clips can be rendered, but cannot be stream-copied.
-    state.blocked = "该区间跨越了多个片段，无法无重编码拼接，请用「导出为素材」";
+    state.blocked = "选区跨越多个片段，无法无损拼接。";
     flushSync();
-    assert.equal(quick().disabled, true);
-    assert.match(quick().title, /多个片段/);
-    assert.equal(exportBtn().disabled, false);
-    state.blocked = null;
-    flushSync();
+    assert.equal(quick().disabled, false);
+    flushSync(() => exportBtn().click());
+    assert.equal(byText("无损导出").disabled, true);
+    assert.equal(byText("补帧导出").disabled, false);
+    assert.equal(byText("普通导出").disabled, false);
+    flushSync(() => host.querySelector('[aria-label="关闭导出方式"]').click());
+    assert.deepEqual([state.inPoint, state.outPoint], [5, 20]);
     flushSync(() => quick().click());
     await new Promise((resolve) => setImmediate(resolve));
     flushSync();
-    // Exactly the marked window goes to the quick-cut route, nothing to the render route.
-    assert.deepEqual(quickCuts.map(({ eventId, ...range }) => range), [{ start: 5, end: 20 }]);
-    assert.equal(quickCuts[0].eventId.length > 0, true);
+    assert.deepEqual(quickCuts, [{ start: 5, end: 20 }]);
     assert.deepEqual(exports, []);
-    // While it runs, the actions give way to the task link and marking is refused.
-    assert.equal(byText("查看任务") !== undefined, true);
-    assert.equal(quick(), undefined);
-    assert.equal(exportBtn(), undefined);
-    assert.equal(byText("设入点").disabled, true);
+    assert.equal(byText("查看任务"), undefined);
+    assert.ok(byText("打开切片"));
+    assert.deepEqual([state.inPoint, state.outPoint], [null, null]);
+    assert.equal(byText("设入点").disabled, false);
   } finally {
     await unmount(toolbar).catch(() => {});
     host.remove();

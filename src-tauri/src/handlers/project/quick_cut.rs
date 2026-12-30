@@ -44,7 +44,7 @@ pub(super) async fn queue(
     let task = TaskRow::pending(
         event_id,
         TASK_TYPE,
-        "等待快速切片",
+        "等待无损导出",
         json!({ "project_id": id, "title": project.title }).to_string(),
     );
     enqueue(state, task, output, move |reporter, output| async move {
@@ -67,7 +67,7 @@ async fn cut(
             .ok_or_else(|| format!("素材 {material_id} 不存在"))
     };
     let mut batch = MaterialBatch::new(output, 1)?;
-    reporter.update("快速切片中").await;
+    reporter.update("正在无损导出").await;
     let name = format!("project-quick-cut-{}.mp4", batch.uuid);
     let path = batch.staging.join(&name);
     let coverage = quick_cut::render(Some(reporter), pieces, file, &path, &batch.staging).await?;
@@ -75,7 +75,7 @@ async fn cut(
     // awaiting job is aborted. This worker owns a lease until both reads finish.
     let (duration, size) = tokio::spawn(inspect_output(path, batch.lease.clone()))
         .await
-        .map_err(|error| format!("读取快速切片信息失败: {error}"))??;
+        .map_err(|error| format!("读取无损导出信息失败: {error}"))??;
     // Where the cut really reads each material, keyframe preroll included.
     let covered = coverage
         .iter()
@@ -94,12 +94,12 @@ async fn cut(
         cover: format!("project-quick-cut-{}.jpg", batch.uuid),
         file: name,
         external_path: String::new(),
-        note: format!("快速切片，从入点精确开始，不重编码：{covered}"),
+        note: format!("无损导出，从入点精确开始，不重编码：{covered}"),
         length: duration as i64,
         size,
         status: 0,
         bvid: String::new(),
-        title: format!("{} - 快速切片", project.title),
+        title: format!("{} - 无损导出", project.title),
         desc: String::new(),
         tags: String::new(),
         area: 0,
@@ -243,7 +243,7 @@ mod tests {
             .unwrap()
             .unwrap();
         let stored = db.get_video(rows[0].id).await.unwrap();
-        assert_eq!(stored.title, "夜间回放 - 快速切片");
+        assert_eq!(stored.title, "夜间回放 - 无损导出");
         assert!(stored.room_id.is_empty() && stored.platform.is_empty());
         assert!(!stored.danmu_embedded);
         assert!(
