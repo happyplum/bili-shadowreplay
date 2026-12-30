@@ -1,4 +1,9 @@
 /* Controls shared by the main timeline and range export. */
+.project-editor button:enabled:focus {
+  outline: 2px solid #8bd5ff;
+  outline-offset: -2px;
+}
+
 .project-editor .footer-button {
   display: inline-flex;
   height: 30px;

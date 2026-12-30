@@ -112,6 +112,50 @@ test("quick cut creates a project and only lossless export creates a material", 
   expect(existsSync(source)).toBe(true);
 });
 
+test("timeline gestures keep button focus and Space clicks once on keydown", async ({ page, bsr }) => {
+  const title = "Timeline focus";
+  await bsr.invoke("import_external_video", { eventId: "focus-import", filePath: bsr.media, title });
+  await page.getByRole("row").filter({ hasText: title }).getByTitle("打开剪辑器").click();
+  const editor = await bsr.editorWindow("materials");
+  const mark = editor.getByRole("button", { name: /快速打点/ });
+  const ruler = editor.locator(".ruler");
+  const out = editor.locator("[data-out-mark]");
+  await ruler.click({ position: { x: 80, y: 10 } });
+  await mark.click();
+  await expect(editor.locator("[data-in-mark]")).toBeVisible();
+  await mark.evaluate((button) => {
+    button.addEventListener("click", () => {
+      button.dataset.clicks = String(Number(button.dataset.clicks ?? 0) + 1);
+    });
+  });
+  await ruler.click({ position: { x: 240, y: 10 } });
+  await expect(mark).toBeFocused();
+  await editor.keyboard.down("Space");
+  await expect(out).toBeVisible();
+  await editor.keyboard.down("Space"); // auto-repeat
+  await editor.keyboard.up("Space");
+  await expect(mark).toHaveAttribute("data-clicks", "1");
+
+  const clip = editor.locator('[data-kind="clips"]');
+  await clip.click();
+  await expect(mark).toBeFocused();
+  await out.click();
+  await expect(mark).toBeFocused();
+  await editor.keyboard.press("Space");
+  await expect(out).toHaveCount(0);
+  await expect(mark).toHaveAttribute("data-clicks", "2");
+
+  const play = editor.locator(".play-button");
+  await play.click();
+  await ruler.click({ position: { x: 180, y: 10 } });
+  await expect(play).toBeFocused();
+  await editor.keyboard.press("Space");
+  await expect(play).toHaveAccessibleName("播放");
+  await expect(mark).toHaveAttribute("data-clicks", "2");
+  await clip.click({ button: "right" });
+  await expect(play).toBeFocused();
+});
+
 test("import a 30 fps MP4, trim in the editor and export at 60 fps with original audio", async ({
   page,
   bsr,

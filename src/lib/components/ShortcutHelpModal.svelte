@@ -15,7 +15,7 @@
   }
 
   const playbackShortcuts: Shortcut[] = [
-    { keys: [["Space"]], description: "播放 / 暂停" },
+    { keys: [["Space"]], description: "点击高亮按钮，默认播放 / 暂停" },
     { keys: [["←"], ["→"]], description: "后退 / 前进 5 秒" },
     { keys: [["Shift", "←"], ["Shift", "→"]], description: "暂停并后退 / 前进一帧" },
     { keys: [["G"]], description: "输入帧号跳转（从 0 开始）" },
@@ -125,7 +125,8 @@
           {@render shortcutGroup("剪辑", editShortcuts)}
         </div>
         <ul class="mt-5 list-disc space-y-1 border-t border-gray-800/50 pl-4 pt-3 text-xs leading-relaxed text-gray-400">
-          <li>按 [ 和 ] 标记快速切片或导出为素材的范围。导出整个工程时会保留所有片段。</li>
+          <li>操作时间轴会保留按钮焦点。点击「快速打点」后，可移动播放头，按空格继续打点。</li>
+          <li>按 M 快速打点，也可用 [ 和 ] 分别设置选区入点和出点。</li>
           <li>拖动片段边缘时会吸附到片段边界和播放头，按住 Shift 可暂时关闭吸附。</li>
           <li>在输入框中编辑时，剪辑快捷键不生效。</li>
         </ul>

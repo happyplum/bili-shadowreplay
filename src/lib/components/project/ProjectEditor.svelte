@@ -105,6 +105,7 @@
 
   let videoA: HTMLVideoElement = $state();
   let videoB: HTMLVideoElement = $state();
+  let playButton: HTMLButtonElement;
   let player: ProjectPlayer | null = $state(null);
   /** Plays every sound of the preview, and is its clock. */
   let previewAudio: PreviewAudio | null = null;
@@ -508,6 +509,36 @@
 
   // ---- Keyboard ------------------------------------------------------------
 
+  function keepButtonFocus(event: MouseEvent) {
+    const target = event.target;
+    const focused = document.activeElement;
+    if (!(target instanceof Element)) return;
+    if (focused !== document.body && !(focused instanceof HTMLButtonElement)) return;
+
+    // A clip and a mark handle are focusable, but pointing at either is a
+    // timeline gesture. Leave Tab navigation and editing in form fields alone.
+    if (target.closest(".timeline")) {
+      event.preventDefault();
+      return;
+    }
+    if (focused === document.body || event.button !== 0) return;
+    const control = target.closest("button, input, textarea, select, label, a, [tabindex], [contenteditable], [draggable=true], [role=dialog]");
+    if (!control) event.preventDefault();
+  }
+
+  function pressSpace(target: Element | null) {
+    const button = target?.closest<HTMLButtonElement>(".project-editor button") ?? playButton;
+    // Fire on keydown so a playing project is marked at the frame the user saw.
+    button.click();
+  }
+
+  function showButtonClick(event: MouseEvent) {
+    if (!(event.target instanceof Element)) return;
+    const button = event.target.closest("button");
+    if (!button || button.closest(".timeline, [role=dialog]")) return;
+    button.animate([{ boxShadow: "inset 0 0 0 5px rgb(133 211 255 / 65%)" }, {}], 180);
+  }
+
   function handleKeydown(event: KeyboardEvent) {
     if (event.defaultPrevented || event.isComposing || quickPreview || savingDraft) return;
     if (exporter.showSettings) {
@@ -522,14 +553,15 @@
     if (target?.closest("input, textarea, select, [contenteditable], [data-hotkey-block], [role=dialog]") || event.altKey || event.isComposing) {
       return;
     }
-    if (event.key === "Enter" && target?.closest(".transport button")) return;
-    if ((event.code === "Enter" || event.code === "Space") && target?.closest("[data-project-range-export] button")) return;
     if (event.key === "Escape" && selectedClipIds.length) {
       event.preventDefault();
       selectClip(null);
       return;
     }
-    if (event.repeat && !event.code.startsWith("Arrow")) return;
+    if (event.repeat && !event.code.startsWith("Arrow")) {
+      if (event.code === "Space") event.preventDefault();
+      return;
+    }
     const command = event.ctrlKey || event.metaKey;
     if (command) {
       const handled = {
@@ -550,7 +582,7 @@
       KeyX: clearPreview,
       KeyL: toggleLoop,
     }[event.code] : {
-      Space: togglePlay,
+      Space: () => pressSpace(target),
       ArrowLeft: () => seek(time - 5),
       ArrowRight: () => seek(time + 5),
       KeyG: () => frameInput.focus(),
@@ -575,6 +607,8 @@
 <div
   class="project-editor fixed inset-0 z-[1000] flex flex-col bg-[#1c1c1e] text-white"
   inert={uploadDraft !== null || quickPreview !== null || savingDraft}
+  onmousedowncapture={keepButtonFocus}
+  onclickcapture={showButtonClick}
 >
   <TitleBar tone="dark">
     <input
@@ -782,7 +816,7 @@
         <button class="icon-button" title="上一帧 (Shift+←)" aria-label="上一帧" disabled={!frames} onclick={() => stepFrame(-1)}>
           <StepBack class="h-4 w-4" />
         </button>
-        <button class="play-button" title="播放/暂停 (空格)" aria-label={playing ? "暂停" : "播放"} onclick={togglePlay} disabled={duration === 0}>
+        <button bind:this={playButton} class="play-button" title="播放/暂停 (空格)" aria-label={playing ? "暂停" : "播放"} onclick={togglePlay} disabled={duration === 0}>
           {#if playing}
             <Pause class="h-4 w-4" />
           {:else}
