@@ -26,11 +26,11 @@ libaom=$(find "$runtime" -name 'libaom.so.*' -type f -print -quit)
 test -n "$libaom"
 env -u LD_LIBRARY_PATH -u LD_PRELOAD "$root/usr/bin/media-tests" image::tests:: --skip matches_cli
 
-# Model GTK loading a shared dependency before FFmpeg. With only RUNPATH,
-# this indirect edge selects the system FriBidi even though we bundled it.
+# Model another dependency loading a shared codec before FFmpeg. With only
+# RUNPATH this indirect edge selects the system libaom even though we bundled it.
 cat > "$root/parent.c" <<'C'
-extern const char *fribidi_version_info;
-const char *parent_version(void) { return fribidi_version_info; }
+#include <aom/aom_codec.h>
+const char *parent_version(void) { return aom_codec_version_str(); }
 C
 cat > "$root/probe.c" <<'C'
 #include <stdio.h>
@@ -50,7 +50,7 @@ int main(void) {
   return 0;
 }
 C
-cc -shared -fPIC "$root/parent.c" -lfribidi -o "$root/libparent.so"
+cc -shared -fPIC "$root/parent.c" -laom -o "$root/libparent.so"
 cc "$root/probe.c" "$root/libparent.so" $(pkg-config --cflags --libs libavformat libavcodec) -o "$root/usr/bin/probe"
 node scripts/bundle-linux-ffmpeg.mjs --binary "$root/usr/bin/probe" --runtime "$runtime"
 node scripts/bundle-linux-ffmpeg.mjs --verify --binary "$root/usr/bin/probe" --runtime "$runtime"

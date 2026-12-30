@@ -13,9 +13,10 @@ runs:
     - name: Install system dependencies
       uses: ./.github/actions/apt-install
       with:
+        # The Rust application and Skia still need OpenSSL and font libraries.
         packages: >-
-          build-essential pkg-config nasm clang libass-dev libfontconfig1-dev
-          libfreetype-dev libharfbuzz-dev libmp3lame-dev libopus-dev libx264-dev
+          build-essential pkg-config nasm clang libfontconfig1-dev
+          libfreetype-dev libharfbuzz-dev libmp3lame-dev libx264-dev
           libx265-dev libdav1d-dev libaom-dev libssl-dev zlib1g-dev ${{ inputs.packages }}
 
     - id: platform
@@ -28,8 +29,7 @@ runs:
         # Package versions, not just names. A libaom security update must
         # rebuild the SDK even when these action files are unchanged.
         identity=$(dpkg-query -W -f '${Package}=${Version}\n' \
-          libaom-dev libass-dev libdav1d-dev libfontconfig1-dev libfreetype-dev \
-          libharfbuzz-dev libmp3lame-dev libopus-dev libssl-dev libx264-dev \
+          libaom-dev libdav1d-dev libmp3lame-dev libx264-dev \
           libx265-dev zlib1g-dev | sort | sha256sum | cut -d ' ' -f 1)
         echo "identity=$identity" >> "$GITHUB_OUTPUT"
 
@@ -65,7 +65,9 @@ runs:
           pkg-config --modversion "$library"
         done
         ffmpeg -hide_banner -decoders > "$RUNNER_TEMP/ffmpeg-decoders.txt"
-        grep -w libdav1d "$RUNNER_TEMP/ffmpeg-decoders.txt"
+        for decoder in libdav1d mp3 opus; do
+          grep -w "$decoder" "$RUNNER_TEMP/ffmpeg-decoders.txt"
+        done
         # libaom supplies the CPU encoder only. libdav1d stays the AV1 decoder.
         if grep -w libaom-av1 "$RUNNER_TEMP/ffmpeg-decoders.txt"; then
           echo "Unexpected libaom AV1 decoder; the decoder should be libdav1d"

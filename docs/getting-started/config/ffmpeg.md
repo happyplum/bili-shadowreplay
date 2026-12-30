@@ -61,9 +61,9 @@ Windows 上设置用户级环境变量后需要重启应用才能生效。
 
 `ffmpeg-next` 需要 FFmpeg 开发头文件和动态库，只有 `ffmpeg`/`ffprobe` 可执行文件不能编译原生媒体层。绑定使用 Clang 生成，开发库必须匹配目标架构；升级 FFmpeg 主版本后需重新编译应用。
 
-可选 CLI 对照测试需另将同一个 SDK 的 `ffmpeg` 和 `ffprobe` 放到 `PATH`；基于已存 fixture 的原生测试无需可执行文件。
+可选 CLI 对照测试需另将同一个 SDK 的 `ffmpeg` 和 `ffprobe` 放到 `PATH`。音频测试会用 `libmp3lame` 生成 MP3 片源，使用现成片源的原生测试无需命令行工具。
 
-自定义 SDK 应提供 `libx264`、`libx265`、AAC、FLAC、PCM、JPEG、PNG 以及 MP4 容器支持。自定义 SDK 应为 AV1 软件解码启用 `libdav1d`，为 AV1 软件编码启用 `--enable-libaom`，并保留项目补帧使用的 `minterpolate` 滤镜；AMD FRC 引擎还需要 SDK 构建 `--enable-amf` 并包含 `frc_amf` 滤镜（仅 Windows 有效，且要求安装了 AMD 显卡驱动）。系统 `ffmpeg` 可执行文件具备这些能力，不代表另一个自定义 SDK 也已启用；原生实现缺少组件时会返回错误。
+自定义 SDK 应提供 `libx264`、`libx265`、AAC、FLAC、PCM、JPEG、PNG 以及 MP4 容器支持。本地素材中的 MP3 和 Opus 音轨可以使用 FFmpeg 内置解码器。AV1 软件解码需要 `libdav1d`，软件编码需要 `--enable-libaom`。CPU 补帧使用 `minterpolate` 滤镜，AMD FRC 引擎还需要 SDK 构建 `--enable-amf` 并包含 `frc_amf` 滤镜（仅 Windows 有效，且要求安装了 AMD 显卡驱动）。系统 `ffmpeg` 可执行文件具备这些能力，不代表另一个自定义 SDK 也已启用。原生实现缺少组件时会返回错误。
 
 ### macOS 开发环境
 
@@ -84,7 +84,7 @@ export PATH="$(brew --prefix ffmpeg-full)/bin:$PATH"
 cargo test --manifest-path src-tauri/Cargo.toml -p ffmpeg_utils
 ```
 
-本地构建示例使用提供完整编解码组件的 `ffmpeg-full`。自定义 SDK 也必须满足上述组件要求。不应把机器上的 `/opt/homebrew` 或 Cellar 绝对路径提交到共享 Cargo 配置。Intel 和 Apple Silicon 发布任务分别固定使用 `macos-15-intel` 和 `macos-15` 原生 runner，并通过 `.github/actions/setup-macos-ffmpeg` 从校验过的 FFmpeg 9.0.2 源码构建 SDK，部署目标读取应用配置。发布 SDK 保留内置编解码器和滤镜，以及 libopus、libmp3lame、libx264、libx265、原生 TLS、Vulkan 和 VideoToolbox；不引入应用未使用的 OCR/ML 依赖，避免其 Homebrew bottle 抬高最低系统版本。最终打包仍检查所有传递依赖的真实最低版本。
+本地构建示例使用提供完整编解码组件的 `ffmpeg-full`。自定义 SDK 也必须满足上述组件要求。不应把机器上的 `/opt/homebrew` 或 Cellar 绝对路径提交到共享 Cargo 配置。Intel 和 Apple Silicon 发布任务分别固定使用 `macos-15-intel` 和 `macos-15` 原生 runner，并通过 `.github/actions/setup-macos-ffmpeg` 从校验过的 FFmpeg 9.0.2 源码构建 SDK，部署目标读取应用配置。发布 SDK 保留内置编解码器和滤镜，并启用 libmp3lame、libx264、libx265、libdav1d、libaom、Vulkan 和 VideoToolbox。构建时排除应用未使用的 OCR/ML 依赖，避免其 Homebrew bottle 抬高最低系统版本。最终打包仍检查所有传递依赖的真实最低版本。
 
 `tauri.macos.conf.json` 的 `beforeBundleCommand` 会运行 `scripts/bundle-macos-ffmpeg.mjs`，从最终可执行文件递归收集非系统动态库，将 install name 改为应用内部路径并签名，然后通过 `bundle.macOS.files` 放入 `Contents/Frameworks`。脚本会先读取可执行文件及每个传递依赖的 Mach-O 最低系统版本，若高于产品的 `minimumSystemVersion`（当前 15.8.1）则拒绝打包；验包时还会按包内 `LSMinimumSystemVersion` 复查。较新 macOS 上安装的 Homebrew bottle 可能要求 26/27，不能仅设置 `MACOSX_DEPLOYMENT_TARGET=15.8.1` 将其降级，应使用 macOS 15 发布 runner 或为该最低版本构建的完整 FFmpeg SDK 及匹配依赖。该步骤不修改 Homebrew 原件，也不会改写 Mach-O 最低版本来伪装兼容。打包后的检查命令为：
 

@@ -55,8 +55,11 @@ export function verifyAppImageLaunch(log, directory, packageRoot) {
     }
     loaded.add(name);
   }
-  for (const name of ["libavformat.so.63", "libfontconfig.so.1", "libfribidi.so.0"]) {
+  for (const name of ["libavformat.so.63", "libavcodec.so.63"]) {
     if (!loaded.has(name)) throw new Error(`AppRun did not initialize ${name}`);
+  }
+  if (![...loaded].some((name) => /^libaom\.so\.\d+$/.test(name))) {
+    throw new Error("AppRun did not initialize libaom");
   }
   console.log(`Verified ${loaded.size} package-owned libraries in the actual AppRun process`);
 }

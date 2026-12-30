@@ -10,8 +10,8 @@ runs:
       run: |
         # cmake builds the pinned libaom in build.sh. Do not brew install aom:
         # that formula always links shared libvmaf and has no Intel macOS bottle.
-        brew install pkg-config nasm cmake lame opus x264 x265 dav1d vulkan-headers molten-vk
-        identity=$({ brew list --versions lame opus x264 x265 dav1d vulkan-headers; cmake --version | head -n 1; } | shasum -a 256 | cut -d ' ' -f 1)
+        brew install pkg-config nasm cmake lame x264 x265 dav1d vulkan-headers molten-vk
+        identity=$({ brew list --versions lame x264 x265 dav1d vulkan-headers; cmake --version | head -n 1; } | shasum -a 256 | cut -d ' ' -f 1)
         echo "identity=$identity" >> "$GITHUB_OUTPUT"
 
     - id: cache
@@ -44,12 +44,14 @@ runs:
           test "$(pkg-config --variable=prefix "$library")" = "$RUNNER_TEMP/ffmpeg-sdk"
         done
         ffmpeg -hide_banner -encoders > "$RUNNER_TEMP/ffmpeg-encoders.txt"
-        for encoder in libx264 libx265 libaom-av1 libopus libmp3lame aac flac pcm_s16le mjpeg png h264_videotoolbox hevc_videotoolbox; do
+        for encoder in libx264 libx265 libaom-av1 libmp3lame aac flac pcm_s16le mjpeg png h264_videotoolbox hevc_videotoolbox; do
           grep -w "$encoder" "$RUNNER_TEMP/ffmpeg-encoders.txt"
         done
         ffmpeg -hide_banner -hwaccels | grep -w vulkan
         ffmpeg -hide_banner -decoders > "$RUNNER_TEMP/ffmpeg-decoders.txt"
-        grep -w libdav1d "$RUNNER_TEMP/ffmpeg-decoders.txt"
+        for decoder in libdav1d mp3 opus; do
+          grep -w "$decoder" "$RUNNER_TEMP/ffmpeg-decoders.txt"
+        done
         if grep -w libaom-av1 "$RUNNER_TEMP/ffmpeg-decoders.txt"; then
           echo "Unexpected libaom AV1 decoder; the decoder should be libdav1d"
           exit 1

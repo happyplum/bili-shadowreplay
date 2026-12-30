@@ -8,7 +8,7 @@ minimum=$(node -p "JSON.parse(require('fs').readFileSync('src-tauri/tauri.macos.
 codec_cflags=""
 codec_ldflags=""
 codec_pkg_config=""
-for formula in lame opus x264 x265 dav1d; do
+for formula in lame x264 x265 dav1d; do
   dependency=$(brew --prefix "$formula")
   codec_cflags="$codec_cflags -I$dependency/include"
   codec_ldflags="$codec_ldflags -L$dependency/lib"
@@ -72,17 +72,18 @@ cd "$source_dir/ffmpeg"
 
 # Avoid ffmpeg-full's unrelated OCR/ML dependencies, whose current bottles can
 # require a newer macOS patch release. Keep all built-in codecs and filters,
-# the application's external codecs, native TLS and Vulkan/VideoToolbox.
+# the application's external codecs, Vulkan/VideoToolbox and libmp3lame
+# for CLI audio regression tests.
 ./configure \
   --prefix="$prefix" \
   --cc=clang --cxx=clang++ \
   --disable-autodetect --disable-debug --disable-doc --disable-ffplay \
   --disable-static --enable-shared \
   --enable-gpl --enable-version3 \
-  --enable-libmp3lame --enable-libopus --enable-libx264 --enable-libx265 \
+  --enable-libmp3lame --enable-libx264 --enable-libx265 \
   --enable-libdav1d --enable-libaom \
   --disable-decoder=libaom_av1 \
-  --enable-securetransport --enable-zlib \
+  --enable-zlib \
   --enable-vulkan --enable-videotoolbox --enable-audiotoolbox \
   --extra-cflags="-mmacosx-version-min=$minimum -I$(brew --prefix vulkan-headers)/include$codec_cflags" \
   --extra-ldflags="-mmacosx-version-min=$minimum$codec_ldflags"

@@ -16,17 +16,17 @@ cd "$source_dir"
 # Keep optional libraries explicit so the SDK does not depend on which extra
 # development packages happen to be installed in the Tests or Lint runner.
 # This CPU SDK is shared by tests and Linux releases.
+# CLI audio regression tests encode their MP3 inputs with libmp3lame.
 ./configure \
   --prefix="$prefix" \
   --cc=clang --cxx=clang++ \
   --disable-autodetect --disable-debug --disable-doc --disable-ffplay \
   --disable-static --enable-shared \
   --enable-gpl --enable-version3 \
-  --enable-libass --enable-libfontconfig --enable-libfreetype --enable-libharfbuzz \
-  --enable-libmp3lame --enable-libopus --enable-libx264 --enable-libx265 \
+  --enable-libmp3lame --enable-libx264 --enable-libx265 \
   --enable-libdav1d --enable-libaom \
   --disable-decoder=libaom_av1 \
-  --enable-openssl --enable-zlib
+  --enable-zlib
 make -j"$(nproc)"
 make install
 mkdir -p "$prefix/share/ffmpeg-licenses"

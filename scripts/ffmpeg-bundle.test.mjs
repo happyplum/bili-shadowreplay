@@ -61,10 +61,14 @@ int main(void) {
         // A hardened executable doesn't honor DYLD_PRINT_LIBRARIES.
         for (uint32_t i = 0; i < _dyld_image_count(); i++) fprintf(stderr, "%s\n", _dyld_get_image_name(i));
     }
-    const char *encoders[] = { "libopus", "libmp3lame", "libx264", "libx265", "libaom-av1", "aac", "flac", "pcm_s16le", "mjpeg", "png", "ass", "mov_text" };
-    const char *muxers[] = { "opus", "mp3", "wav", "flac", "ipod", "mp4", "mpegts", "hls", "matroska" };
-    // Subtitle and danmaku burn-in use Skia, not FFmpeg's optional libass filter.
-    const char *filters[] = { "overlay", "concat", "xfade", "acrossfade", "amix", "scale", "pad", "aresample", "color", "anullsrc" };
+    if (!avcodec_find_decoder(AV_CODEC_ID_MP3) || !avcodec_find_decoder(AV_CODEC_ID_OPUS)) {
+        fprintf(stderr, "FFmpeg SDK lacks MP3 or Opus audio decoding\n");
+        return 1;
+    }
+    // Include the codecs and containers used to generate CLI regression inputs.
+    const char *encoders[] = { "libmp3lame", "libx264", "libx265", "libaom-av1", "aac", "flac", "pcm_s16le", "mjpeg", "png" };
+    const char *muxers[] = { "mp3", "wav", "flac", "ipod", "mp4", "mpegts", "matroska" };
+    const char *filters[] = { "minterpolate", "concat", "xfade", "acrossfade", "amix", "scale", "pad", "aresample", "color", "anullsrc" };
     for (size_t i = 0; i < sizeof(encoders) / sizeof(*encoders); i++) {
         if (!avcodec_find_encoder_by_name(encoders[i])) { fprintf(stderr, "FFmpeg SDK lacks encoder %s\n", encoders[i]); return 1; }
     }
