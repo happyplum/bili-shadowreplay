@@ -1,7 +1,2 @@
-import sveltePreprocess from "svelte-preprocess";
-
-export default {
-  preprocess: sveltePreprocess({
-    typescript: true,
-  }),
-};
+// Keep an explicit config for svelte-check. Svelte 5 handles type-only scripts directly.
+export default {};

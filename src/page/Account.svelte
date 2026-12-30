@@ -1,7 +1,6 @@
 <script lang="ts">
   import { invoke, platformImageSrc } from "../lib/invoker";
   import { scale, fade } from "svelte/transition";
-  import { Textarea } from "flowbite-svelte";
   import QRCode from "qrcode";
   import type { AccountInfo } from "../lib/db";
   import { Ellipsis, Plus } from "lucide-svelte";
@@ -299,15 +298,14 @@
             </div>
           {:else}
             <div class="space-y-3">
-              <p class="text-[12px] text-fg-secondary">
-                <Textarea
-                  bind:value={cookie_str}
-                  rows={4}
-                  class="ui-input w-full resize-none rounded-[8px] border-line-strong bg-control text-fg dark:border-line-strong dark:bg-control dark:text-fg dark:placeholder-fg-faint"
-                  unWrappedClass="px-2.5 py-2 text-[12px] focus:border-accent focus:ring-0 dark:focus:border-accent dark:focus:ring-0 disabled:cursor-not-allowed disabled:opacity-50"
-                  placeholder="请粘贴 B 站账号的 Cookie"
-                />
-              </p>
+              <textarea
+                bind:value={cookie_str}
+                rows={4}
+                class="ui-input block w-full resize-none"
+                aria-label="B 站账号 Cookie"
+                placeholder="请粘贴 B 站账号的 Cookie"
+                spellcheck={false}
+              ></textarea>
               <div class="flex items-center justify-end gap-3">
                 <button
                   class="ui-btn ui-btn-primary"
