@@ -34,27 +34,9 @@ export function formatRemaining(seconds: number) {
   return minutes > 0 ? `${hours} 小时 ${minutes} 分` : `${hours} 小时`;
 }
 
-const ACTIVE_STATUSES = new Set(["pending", "processing"]);
-
 /** Backend task states that are still waiting or running. */
-export function isActiveTaskStatus(status: string): boolean {
-  return ACTIVE_STATUSES.has(status.toLowerCase());
-}
-
-/** Display aliases group history rows, but do not make a task active. */
-export function taskStatusGroup(status: string) {
-  switch (status.toLowerCase()) {
-    case "completed":
-    case "success": return "completed";
-    case "failed":
-    case "error": return "failed";
-    case "running":
-    case "processing": return "running";
-    case "pending":
-    case "waiting": return "waiting";
-    case "unconfirmed": return "unconfirmed";
-    default: return "unknown";
-  }
+export function isActiveTaskStatus(status: TaskRow["status"]): boolean {
+  return status === "pending" || status === "processing";
 }
 
 export interface ActiveTask extends TaskRow {
@@ -77,45 +59,15 @@ export function mergeActiveTasks(
   ].sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at));
 }
 
-/** History includes completed tasks created by older versions. */
-export function taskTypeName(taskType: string) {
-  switch (taskType.toLowerCase()) {
-    case "clip_range":
-    case "generate_materials":
-      return "素材生成";
-    case "export_project":
-      return "切片导出";
-    case "export_project_materials":
-      return "选区导出为素材";
-    case "export_project_quick_cut":
-      return "无损导出为素材";
-    case "render_material_danmu":
-      return "素材压制弹幕";
-    case "upload":
-      return "投稿";
-    case "upload_project":
-      return "切片投稿";
-    case "clip_video":
-      return "切片裁剪";
-    case "upload_procedure":
-      return "切片投稿";
-    case "generate_video_subtitle":
-      return "生成字幕";
-    case "transcribe_project_materials":
-      return "转写切片素材";
-    case "generate_archive_subtitle":
-      return "生成录播字幕";
-    case "encode_video_subtitle":
-      return "压制字幕";
-    case "generate_whole_clip":
-      return "生成完整录播";
-    case "generate_archive_summary":
-      return "录播总结";
-    case "storage_transfer":
-      return "录播存储转移";
-    default:
-      return taskType;
-  }
+const taskNames: Record<TaskRow["task_type"], string> = {
+  export_project: "切片导出",
+  export_project_materials: "选区导出为素材",
+  export_project_quick_cut: "无损导出为素材",
+  upload: "投稿",
+};
+
+export function taskTypeName(taskType: TaskRow["task_type"]) {
+  return taskNames[taskType];
 }
 
 /** One-line summary of what a task works on, from its metadata. */
@@ -132,7 +84,6 @@ export function describeTask(task: Pick<TaskRow, "metadata">) {
       : metadata.title;
   }
   if (metadata?.project_id !== undefined) return `切片 #${metadata.project_id}`;
-  if (metadata?.video_id !== undefined) return `素材 #${metadata.video_id}`;
   return "";
 }
 
@@ -143,6 +94,6 @@ const CANCELLABLE_TASK_TYPES = new Set([
   "export_project_quick_cut",
 ]);
 
-export function isCancellableTask(taskType: string) {
-  return CANCELLABLE_TASK_TYPES.has(taskType.toLowerCase());
+export function isCancellableTask(taskType: TaskRow["task_type"]) {
+  return CANCELLABLE_TASK_TYPES.has(taskType);
 }

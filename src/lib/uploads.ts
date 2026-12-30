@@ -136,14 +136,14 @@ const statusLabels: Record<UploadStatus, string> = {
 export function createUploadStatusLabel(tasks: readonly ActiveTask[]) {
   const stages = new Map<number, string>();
   for (const task of tasks) {
-    if (task.task_type !== "upload" && task.task_type !== "upload_procedure") continue;
+    if (task.task_type !== "upload") continue;
     const stage = task.update?.content || task.message;
     if (!stage) continue;
     try {
       const id = JSON.parse(task.metadata)?.upload_id;
       if (typeof id === "number" && !stages.has(id)) stages.set(id, stage);
     } catch {
-      // Older tasks may not have JSON metadata.
+      // Skip malformed metadata without hiding progress on other uploads.
     }
   }
   return (upload: UploadItem) =>

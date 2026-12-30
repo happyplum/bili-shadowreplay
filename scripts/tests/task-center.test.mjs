@@ -113,18 +113,18 @@ test("only pending and processing tasks are listed, newest first", async () => {
   assert.equal(f.listeners.size, 0);
 });
 
-test("active statuses ignore case but display aliases do not create progress subscriptions", async () => {
+test("finished and unconfirmed tasks do not create progress subscriptions", async () => {
   const f = await fixture();
   const created = "2026-10-18T12:00:00+00:00";
   f.backend.rows = [
-    row("queued", "PENDING", created),
-    row("working", "Processing", created),
-    ...["success", "failed", "running", "waiting", "unknown", ""].map((status) => row(status, status, created)),
+    row("queued", "pending", created),
+    row("working", "processing", created),
+    ...["success", "failed", "cancelled", "unconfirmed"].map((status) => row(status, status, created)),
   ];
   await f.refresh();
   assert.deepEqual(plain(f.tasks.map((task) => [task.id, task.status])), [
-    ["queued", "PENDING"],
-    ["working", "Processing"],
+    ["queued", "pending"],
+    ["working", "processing"],
   ]);
   assert.deepEqual([...f.listeners.keys()].sort(), ["progress-update:queued", "progress-update:working"]);
   f.unsubscribe();

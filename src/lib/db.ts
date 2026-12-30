@@ -14,8 +14,8 @@ export interface AccountInfo {
 
 export interface TaskRow {
   id: string;
-  task_type: string;
-  status: string;
+  task_type: "export_project" | "export_project_materials" | "export_project_quick_cut" | "upload";
+  status: "pending" | "processing" | "success" | "failed" | "cancelled" | "unconfirmed";
   message: string;
   metadata: string;
   created_at: string;

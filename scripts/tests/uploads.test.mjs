@@ -142,14 +142,14 @@ test("upload labels follow the matching task across transfer, submission and com
   assert.equal(latest(upload), "已投稿");
 });
 
-test("upload labels support legacy tasks and the interval before task discovery", async () => {
+test("upload labels cover the interval before task discovery", async () => {
   const { createUploadStatusLabel } = await loadModule();
   const upload = { id: 7, status: "exporting" };
   const fallback = createUploadStatusLabel([]);
   assert.equal(fallback(upload), "正在生成视频");
   upload.status = "submitting";
   assert.equal(fallback(upload), "正在提交稿件");
-  const task = { task_type: "upload_procedure", metadata: '{"upload_id":7}', message: "正在加入合集" };
+  const task = { task_type: "upload", metadata: '{"upload_id":7}', message: "正在加入合集" };
   assert.equal(createUploadStatusLabel([task])(upload), "正在加入合集");
 });
 
@@ -164,7 +164,7 @@ test("upload rows share one metadata pass and prefer the newest nonempty stage",
     { task_type: "upload", metadata: '{"upload_id":7}', message: "" },
     { task_type: "upload", metadata: '{"upload_id":"7"}', message: "wrong type" },
     ...tasks,
-    { task_type: "upload_procedure", metadata: '{"upload_id":7}', message: "older" },
+    { task_type: "upload", metadata: '{"upload_id":7}', message: "older" },
   ]);
   for (let id = 0; id < tasks.length; id++) {
     assert.equal(label({ id, status: "posting" }), `stage ${id}`);

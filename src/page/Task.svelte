@@ -13,7 +13,7 @@
     X,
   } from "lucide-svelte";
   import type { TaskRow } from "../lib/db";
-  import { isActiveTaskStatus, isCancellableTask, taskStatusGroup, taskTypeName } from "../lib/task-progress";
+  import { isActiveTaskStatus, isCancellableTask, taskTypeName } from "../lib/task-progress";
   import { cancelTask } from "../lib/stores/tasks";
   import PageTitlebar from "../lib/components/PageTitlebar.svelte";
   import { onMount } from "svelte";
@@ -74,16 +74,16 @@
   }
 
   const statusBadges = {
-    completed: { label: "已完成", icon: CheckCircle, classes: "bg-success-soft text-success-fg" },
+    success: { label: "已完成", icon: CheckCircle, classes: "bg-success-soft text-success-fg" },
     failed: { label: "失败", icon: XCircle, classes: "bg-danger-soft text-danger-fg" },
-    running: { label: "进行中", icon: Loader2, classes: "bg-accent-soft text-accent-fg" },
-    waiting: { label: "等待中", icon: Clock, classes: "bg-warning-soft text-warning-fg" },
+    processing: { label: "进行中", icon: Loader2, classes: "bg-accent-soft text-accent-fg" },
+    pending: { label: "等待中", icon: Clock, classes: "bg-warning-soft text-warning-fg" },
     unconfirmed: { label: "待确认", icon: AlertCircle, classes: "bg-warning-soft text-warning-fg" },
-    unknown: { label: null, icon: AlertCircle, classes: "bg-control text-fg-muted" },
+    cancelled: { label: "已取消", icon: AlertCircle, classes: "bg-control text-fg-muted" },
   };
 
-  function count_tasks(group: ReturnType<typeof taskStatusGroup>) {
-    return tasks.filter((task) => taskStatusGroup(task.status) === group).length;
+  function count_tasks(status: TaskRow["status"]) {
+    return tasks.filter((task) => task.status === status).length;
   }
 
   function format_date(date_str: string) {
@@ -179,21 +179,6 @@
     }
   }
 
-  function get_task_type_color(task_type: string) {
-    switch (task_type.toLowerCase()) {
-      case "export_project":
-      case "export_project_quick_cut":
-      case "export_project_materials":
-        return "bg-accent";
-      case "upload":
-      case "upload_project":
-      case "upload_procedure":
-        return "bg-success";
-      default:
-        return "bg-fg-faint";
-    }
-  }
-
   function toggleMetadata(taskId: string) {
     if (expandedTasks.has(taskId)) {
       expandedTasks.delete(taskId);
@@ -252,13 +237,13 @@
         <div class="flex items-center gap-2">
           <span class="h-1.5 w-1.5 rounded-full bg-accent"></span>
           <span class="text-[12px] text-fg-secondary tabular-nums">
-            进行中 {count_tasks("running")}
+            进行中 {count_tasks("processing")}
           </span>
         </div>
         <div class="flex items-center gap-2">
           <span class="h-1.5 w-1.5 rounded-full bg-warning"></span>
           <span class="text-[12px] text-fg-secondary tabular-nums">
-            等待中 {count_tasks("waiting")}
+            等待中 {count_tasks("pending")}
           </span>
         </div>
         <div class="flex items-center gap-2">
@@ -303,7 +288,7 @@
 
           <div class="min-w-[820px] divide-y divide-line">
             {#each tasks as task (task.id)}
-              {@const badge = statusBadges[taskStatusGroup(task.status)]}
+              {@const badge = statusBadges[task.status]}
               {@const active = isActiveTaskStatus(task.status)}
               <div
                 class="group transition-colors hover:bg-control-hover/50"
@@ -334,9 +319,7 @@
                       />
                     </button>
                     <span
-                      class="h-2 w-2 shrink-0 {get_task_type_color(
-                        task.task_type,
-                      )} rounded-full"
+                      class="h-2 w-2 shrink-0 {task.task_type === "upload" ? 'bg-success' : 'bg-accent'} rounded-full"
                     ></span>
                     <span
                       class="truncate text-[13px] font-medium text-fg"
@@ -371,7 +354,7 @@
                       {:else}
                         <badge.icon class="w-3 h-3" />
                       {/if}
-                      <span>{badge.label ?? task.status}</span>
+                      <span>{badge.label}</span>
                     </span>
                   </div>
 

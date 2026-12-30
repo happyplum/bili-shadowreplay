@@ -195,13 +195,13 @@ async fn material_notes_and_posting_update_only_their_own_fields() {
 async fn tasks_notify_on_creation_progress_completion_and_deletion() {
     let db = database().await;
     let mut changes = db.events.subscribe();
-    let task = TaskRow::pending("test", "clip_range", "waiting", r#"{"ranges":[]}"#);
+    let task = TaskRow::pending("test", "export_project", "waiting", r#"{"project_id":1}"#);
     db.add_task(&task).await.unwrap();
     let stored = db.get_task("test").await.unwrap();
-    assert_eq!(stored.task_type, "clip_range");
+    assert_eq!(stored.task_type, "export_project");
     assert_eq!(stored.status, "pending");
     assert_eq!(stored.message, "waiting");
-    assert_eq!(stored.metadata, r#"{"ranges":[]}"#);
+    assert_eq!(stored.metadata, r#"{"project_id":1}"#);
     let created = chrono::DateTime::parse_from_rfc3339(&stored.created_at).unwrap();
     assert_eq!(created.offset().local_minus_utc(), 0);
     assert_eq!(
@@ -264,7 +264,7 @@ async fn cancelled_task_cannot_be_revived_by_late_progress_or_completion() {
 #[tokio::test]
 async fn completed_task_cannot_be_overwritten_by_cancellation_or_late_progress() {
     let db = database().await;
-    for status in ["success", "completed", "failed", "error"] {
+    for status in ["success", "failed", "unconfirmed"] {
         let task = db
             .generate_task("export_project", "waiting", "{}")
             .await

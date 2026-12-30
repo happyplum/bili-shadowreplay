@@ -167,7 +167,7 @@
       const task = tasks.find((item) => item.id === id);
       if (task && isActiveTaskStatus(task.status)) return;
       taskId = null;
-      if (task?.status === "success" || task?.status === "completed") {
+      if (task?.status === "success") {
         result = "已生成 1 个素材，可在「素材」中查看。";
         inPoint = null;
         outPoint = null;

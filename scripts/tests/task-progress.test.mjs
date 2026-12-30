@@ -49,36 +49,23 @@ test("clock and remaining durations read naturally", async () => {
   assert.equal(formatRemaining(7200), "2 小时");
 });
 
-test("history aliases share a badge and count without changing active task status", async () => {
-  const { taskStatusGroup, isActiveTaskStatus } = await loadModule();
-  for (const [group, aliases] of [
-    ["completed", ["completed", "SUCCESS"]],
-    ["failed", ["failed", "Error"]],
-    ["running", ["running", "Processing"]],
-    ["waiting", ["PENDING", "waiting"]],
-    ["unconfirmed", ["unconfirmed"]],
-    ["unknown", ["cancelled", "constructor", ""]],
-  ]) {
-    for (const status of aliases) assert.equal(taskStatusGroup(status), group, status);
-  }
-  assert.equal(isActiveTaskStatus("running"), false);
-  assert.equal(isActiveTaskStatus("waiting"), false);
+test("only pending and processing tasks are active", async () => {
+  const { isActiveTaskStatus } = await loadModule();
+  for (const status of ["pending", "processing"]) assert.equal(isActiveTaskStatus(status), true);
+  for (const status of ["success", "failed", "cancelled", "unconfirmed"]) assert.equal(isActiveTaskStatus(status), false);
 });
 
 test("tasks are described from their metadata", async () => {
   const { describeTask, taskTypeName } = await loadModule();
   assert.equal(describeTask({ metadata: JSON.stringify({ title: "投稿标题", upload_id: 7 }) }), "投稿标题");
   assert.equal(describeTask({ metadata: JSON.stringify({ project_id: 3, title: "集锦", range_count: 2 }) }), "集锦 · 2 个选区");
-  assert.equal(describeTask({ metadata: JSON.stringify({ video_id: 7 }) }), "素材 #7");
   assert.equal(describeTask({ metadata: JSON.stringify({ project_id: 3, title: "精彩集锦" }) }), "精彩集锦");
   assert.equal(describeTask({ metadata: JSON.stringify({ project_id: 3 }) }), "切片 #3");
   assert.equal(describeTask({ metadata: "not json" }), "");
-  assert.equal(taskTypeName("clip_range"), "素材生成");
+  assert.equal(taskTypeName("export_project_materials"), "选区导出为素材");
+  assert.equal(taskTypeName("export_project_quick_cut"), "无损导出为素材");
   assert.equal(taskTypeName("export_project"), "切片导出");
   assert.equal(taskTypeName("upload"), "投稿");
-  assert.equal(taskTypeName("render_material_danmu"), "素材压制弹幕");
-  assert.equal(taskTypeName("clip_video"), "切片裁剪");
-  assert.equal(taskTypeName("unknown_kind"), "unknown_kind");
 });
 
 test("only queued task types offer cancellation", async () => {
@@ -86,7 +73,5 @@ test("only queued task types offer cancellation", async () => {
   for (const type of ["export_project", "export_project_materials", "export_project_quick_cut"]) {
     assert.equal(isCancellableTask(type), true, type);
   }
-  for (const type of ["clip_range", "generate_materials", "render_material_danmu", "upload", "upload_procedure", "upload_project"]) {
-    assert.equal(isCancellableTask(type), false, type);
-  }
+  assert.equal(isCancellableTask("upload"), false);
 });
