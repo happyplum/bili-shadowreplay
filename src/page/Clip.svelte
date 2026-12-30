@@ -6,6 +6,7 @@
   import type { ProjectItem } from "../lib/interface";
   import { projectPreview, type PreviewSource } from "../lib/video-preview";
   import PreviewThumbnail from "../lib/components/PreviewThumbnail.svelte";
+  import PostedBadge from "../lib/components/upload/PostedBadge.svelte";
   import VideoPreview from "../lib/components/VideoPreview.svelte";
   import PageTitlebar from "../lib/components/PageTitlebar.svelte";
   import BatchActionLayout from "../lib/components/BatchActionLayout.svelte";
@@ -322,15 +323,7 @@
                   </td>
                   <td class="px-4 py-2.5">
                     {#if project.bvid}
-                      <a
-                        href={`https://www.bilibili.com/video/${project.bvid}`}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        class="inline-flex items-center gap-1 truncate text-[12px] text-accent-fg hover:underline"
-                      >
-                        <Upload class="h-3 w-3" />
-                        {project.bvid}
-                      </a>
+                      <PostedBadge bvid={project.bvid} />
                     {:else}
                       <span class="text-[12px] text-fg-faint">未投稿</span>
                     {/if}

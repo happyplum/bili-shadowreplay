@@ -80,6 +80,18 @@ async function materialPage(t, snapshot = videos => videos, page = "material") {
 }
 
 for (const projects of [false, true]) {
+  test(`${projects ? "project" : "material"} marks only rows with a posted BV link`, async t => {
+    const { document } = await materialPage(t, videos => videos.map(v => ({
+      ...v, status: 1, bvid: v.id === 1 ? "BV123" : "", updated_at: v.created_at, clip_count: 1,
+    })), projects ? "project" : "material");
+    const badges = document.querySelectorAll('tbody a[href^="https://www.bilibili.com/video/"]');
+    assert.equal(badges.length, 1);
+    assert.match(badges[0].closest("tr").textContent, /clip 1/);
+    assert.equal(badges[0].textContent.trim(), "已投稿");
+    assert.equal(badges[0].href, "https://www.bilibili.com/video/BV123");
+    assert.match(badges[0].title, /BV123/);
+  });
+
   test(`${projects ? "project" : "material"} note saves cannot dismiss a later draft`, async t => {
     const window = await materialPage(t, videos => videos.map(v => ({
       ...v, note: "", updated_at: v.created_at, display_cover: "", duration: 5, clip_count: 1,

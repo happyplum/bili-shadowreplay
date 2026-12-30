@@ -7,6 +7,7 @@
   import type { VideoItem } from "../lib/interface";
   import { materialPreview, type PreviewSource } from "../lib/video-preview";
   import PreviewThumbnail from "../lib/components/PreviewThumbnail.svelte";
+  import PostedBadge from "../lib/components/upload/PostedBadge.svelte";
   import VideoPreview from "../lib/components/VideoPreview.svelte";
   import ImportVideoDialog from "../lib/components/ImportVideoDialog.svelte";
   import PageTitlebar from "../lib/components/PageTitlebar.svelte";
@@ -445,20 +446,17 @@
                         >
                           {video.title || video.file}
                         </p>
-                        <p
-                          class="w-full truncate text-[11px] text-fg-muted"
-                          title={video.external_path || video.file}
-                        >
-                          {video.external_path || video.file}
-                        </p>
-                        {#if video.bvid}
-                          <a
-                            class="block truncate text-[11px] text-accent-fg hover:underline"
-                            href={`https://www.bilibili.com/video/${video.bvid}`}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                          >{video.bvid}</a>
-                        {/if}
+                        <div class="flex items-center gap-1.5">
+                          {#if video.bvid}
+                            <PostedBadge bvid={video.bvid} />
+                          {/if}
+                          <p
+                            class="truncate text-[11px] text-fg-muted"
+                            title={video.external_path || video.file}
+                          >
+                            {video.external_path || video.file}
+                          </p>
+                        </div>
                       </div>
                     </div>
                   </td>
