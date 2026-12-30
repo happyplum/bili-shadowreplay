@@ -9,6 +9,7 @@
     Play,
     Redo2,
     Repeat2,
+    Save,
     Scissors,
     StepBack,
     StepForward,
@@ -63,7 +64,8 @@
   import ProjectTimelineView, { type MaterialInfo } from "./ProjectTimeline.svelte";
   import "./project-editor.css";
 
-  let { projectId }: { projectId: number } = $props();
+  let { projectId, materialIds }: { projectId: number | null; materialIds: number[] } = $props();
+  let savingDraft = $state(false);
   let rangeExport: ReturnType<typeof ProjectRangeExport> | undefined = $state();
   let cutList: ReturnType<typeof MaterialCuts> | undefined = $state();
   let showCuts = $state(true);
@@ -130,7 +132,6 @@
   const timeline = $derived(doc.timeline);
   const timelineGesture = doc.timelineGesture.bind(doc);
   const commitGesture = doc.commitGesture.bind(doc);
-  const handleCloseRequested = doc.handleCloseRequested.bind(doc);
 
   let firstMaterialId = $derived(doc.timeline.clips[0]?.material_id);
   let outputResolution = $derived(exporter.pendingResolution ?? doc.timeline.render_settings.resolution);
@@ -220,7 +221,9 @@
 
   async function loadProject() {
     try {
-      const view = await invoke<ProjectItem>("get_project", { id: projectId });
+      const view = projectId === null
+        ? await invoke<Pick<ProjectItem, "title" | "timeline">>("get_material_draft", { materialIds })
+        : await invoke<ProjectItem>("get_project", { id: projectId });
       await doc.initialize(view, parseTimeline(view.timeline));
       await loadMaterials();
       void loadMaterialData(doc.timeline);
@@ -234,7 +237,7 @@
 
   onMount(() => {
     void loadProject();
-    return watchStateChanges(doc.projectRefresh, ["projects-changed"]);
+    if (projectId !== null) return watchStateChanges(doc.projectRefresh, ["projects-changed"]);
   });
 
   onMount(() => watchStateChanges(materialRefresh, ["videos-changed"]));
@@ -269,7 +272,10 @@
   });
 
   onMount(() => {
-    void getCurrentWebviewWindow().onCloseRequested(handleCloseRequested).then((unlisten) => {
+    void getCurrentWebviewWindow().onCloseRequested((event) => {
+      if (savingDraft) return event.preventDefault();
+      return doc.handleCloseRequested(event);
+    }).then((unlisten) => {
       if (doc.destroyed) unlisten();
       else unlistenClose = unlisten;
     });
@@ -430,16 +436,41 @@
   }
 
   async function quickCutProject(range: { start: number; end: number }) {
-    const project = await invoke<ProjectItem>("create_project_from_range", { id: projectId, timeline, range });
+    const project = await invoke<ProjectItem>("create_project_from_range", { source: doc.source, timeline, range });
     showCuts = true;
     await tick();
     void cutList?.revealCreated(project.id);
     return project;
   }
 
+  async function saveAsProject() {
+    if (projectId !== null || savingDraft || !timeline.clips.length) return;
+    player?.pause();
+    savingDraft = true;
+    let saved: ProjectItem;
+    try {
+      saved = await invoke<ProjectItem>("save_material_draft", { title: doc.title, timeline });
+    } catch (error) {
+      savingDraft = false;
+      alert("保存切片失败：" + error);
+      return;
+    }
+
+    // A saved editor belongs to Project:<id>. Release the material window so
+    // reopening the original starts with the full recording again.
+    try {
+      await invoke("open_project", { projectId: saved.id });
+      await getCurrentWebviewWindow().destroy();
+    } catch (error) {
+      // The insert succeeded. Never present the create action a second time.
+      alert("切片已保存，无法切换窗口，将在当前窗口打开：" + error);
+      window.location.replace(`index_clip.html?project=${saved.id}`);
+    }
+  }
+
   /** Edit this project's unposted draft, starting one if it has none. */
   async function openUpload() {
-    if (openingUpload || exporter.pendingResolution) return;
+    if (projectId === null || openingUpload || exporter.pendingResolution) return;
     player?.pause();
     openingUpload = true;
     try {
@@ -472,7 +503,7 @@
   // ---- Keyboard ------------------------------------------------------------
 
   function handleKeydown(event: KeyboardEvent) {
-    if (event.defaultPrevented || event.isComposing || quickPreview) return;
+    if (event.defaultPrevented || event.isComposing || quickPreview || savingDraft) return;
     if (exporter.showSettings) {
       if (event.key === "Escape") {
         event.preventDefault();
@@ -536,7 +567,7 @@
 <!-- Out of reach of focus and clicks while a dialog covers the editor. -->
 <div
   class="project-editor fixed inset-0 z-[1000] flex flex-col bg-[#1c1c1e] text-white"
-  inert={uploadDraft !== null || quickPreview !== null}
+  inert={uploadDraft !== null || quickPreview !== null || savingDraft}
 >
   <TitleBar tone="dark">
     <input
@@ -551,8 +582,10 @@
       }}
     />
     <span class="save-state" class:error={doc.saveState === "error"}>
-      {#if exporter.pendingResolution}
+      {#if savingDraft || exporter.pendingResolution}
         保存中…
+      {:else if projectId === null}
+        {doc.hasUnsavedChanges ? "有未保存的修改" : "临时剪辑"}
       {:else if doc.saveState === "saved"}
         已保存
       {:else if doc.saveState === "error"}
@@ -574,11 +607,23 @@
       </button>
       <TaskCenterButton tone="dark" />
       <span class="mx-1 h-4 w-px bg-[#2b3340]"></span>
+      {#if projectId === null}
+        <button
+          type="button"
+          class="titlebar-button"
+          title="将当前完整时间轴保存为切片，之后的修改会自动保存"
+          disabled={savingDraft || !doc.project || !timeline.clips.length || !!loadError}
+          onclick={saveAsProject}
+        >
+          <Save class="h-3.5 w-3.5" />
+          保存为切片
+        </button>
+      {/if}
       <button
         type="button"
         class="titlebar-button"
-        title="编辑这个切片的投稿草稿，没有未发布的草稿时新建一条投稿记录"
-        disabled={openingUpload || exporter.pendingResolution !== null || uploadDraft !== null || timeline.clips.length === 0}
+        title={projectId === null ? "请先保存为切片，再投稿" : "编辑这个切片的投稿草稿，没有未发布的草稿时新建一条投稿记录"}
+        disabled={projectId === null || openingUpload || exporter.pendingResolution !== null || uploadDraft !== null || timeline.clips.length === 0}
         onclick={openUpload}
       >
         <Upload class="h-3.5 w-3.5" />
@@ -786,7 +831,7 @@
       engine={timeline.render_settings.frame_interpolation_engine}
       onCreateCut={quickCutProject}
       onOpenExport={() => player?.pause()}
-      onSubmitLossless={(eventId, range) => invoke<TaskRow>("export_project_quick_cut", { id: projectId, eventId, timeline, range })}
+      onSubmitLossless={(eventId, range) => invoke<TaskRow>("export_project_quick_cut", { source: doc.source, eventId, timeline, range })}
       onSubmit={(id, ranges, interpolate) => exporter.exportRangesAsMaterials(id, ranges, interpolate)}
     />
     <ProjectTimelineView

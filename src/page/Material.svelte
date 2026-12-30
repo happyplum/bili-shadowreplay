@@ -92,7 +92,7 @@
     const projects = pendingDelete?.targets.flatMap((target) => target.projects) ?? [];
     return [...new Map(projects.map((project) => [project.id, project])).values()];
   });
-  let creatingProject = $state(false);
+  let openingEditor = $state(false);
   let showImportDialog = $state(false);
 
   const stateRefresh = createStateRefresh(async () => {
@@ -239,24 +239,21 @@
     }
   }
 
-  /** Create a project from materials, oldest first, and open it. */
-  async function createProject(materials: VideoItem[]) {
-    if (materials.length === 0 || creatingProject) return;
-    creatingProject = true;
+  async function openEditor(materials: VideoItem[]) {
+    if (materials.length === 0 || openingEditor) return;
+    openingEditor = true;
     try {
       const ordered = [...materials].sort(
         (a, b) => new Date(a.created_at).getTime() - new Date(b.created_at).getTime(),
       );
-      const project = await invoke<{ id: number }>("create_project", {
-        title: "",
+      await invoke("open_material_editor", {
         materialIds: ordered.map((video) => video.id),
       });
       selectedVideos.clear();
-      await invoke("open_project", { projectId: project.id });
     } catch (error) {
-      alert("新建切片失败：" + error);
+      alert("打开剪辑器失败：" + error);
     } finally {
-      creatingProject = false;
+      openingEditor = false;
     }
   }
 
@@ -285,7 +282,7 @@
 <PageTitlebar title="素材">
   {#snippet subtitle()}
     <span class="material-description truncate text-[12px] text-fg-muted">
-      导入和预览本地视频，选择一个或多个素材新建切片。
+      导入和预览本地视频，选择一个或多个素材进入剪辑器。
     </span>
   {/snippet}
   <button
@@ -314,11 +311,11 @@
     {/if}
     <button
       class="ui-btn ui-btn-primary"
-      disabled={creatingProject}
-      onclick={() => createProject(videos.filter((video) => selectedVideos.has(video.id)))}
+      disabled={openingEditor}
+      onclick={() => openEditor(videos.filter((video) => selectedVideos.has(video.id)))}
     >
       <Clapperboard class="h-3.5 w-3.5" />
-      <span>用所选素材新建切片</span>
+      <span>剪辑所选素材</span>
     </button>
     <button class="ui-btn ui-btn-danger" onclick={() => confirmDelete(null)}>
       <Trash2 class="h-3.5 w-3.5" />
@@ -513,9 +510,9 @@
                       </button>
                       <button
                         class="action-button hover:bg-accent-soft"
-                        title="用此素材新建切片"
-                        disabled={creatingProject}
-                        onclick={() => createProject([video])}
+                        title="打开剪辑器"
+                        disabled={openingEditor}
+                        onclick={() => openEditor([video])}
                       >
                         <Clapperboard class="h-3.5 w-3.5 text-accent-fg" />
                       </button>

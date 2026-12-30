@@ -12,7 +12,7 @@ type Desktop = {
   media: string;
   dir: string;
   submission: Awaited<ReturnType<typeof startPlatform>>["submission"];
-  projectWindow(): Promise<Page>;
+  editorWindow(route: "materials" | "project"): Promise<Page>;
   invoke<T>(command: string, args?: object): Promise<T>;
 };
 
@@ -24,12 +24,12 @@ async function freePort() {
   return port;
 }
 
-async function webview(browser: Browser, project: boolean) {
+async function webview(browser: Browser, route: "main" | "materials" | "project") {
   // A Tauri-created webview is another target, not a window.open() popup.
   const find = () => browser.contexts().flatMap((context) => context.pages()).find((page) => {
     if (!page.url()) return false;
     const url = new URL(page.url());
-    return url.host === "tauri.localhost" && url.searchParams.has("project") === project;
+    return url.host === "tauri.localhost" && (route === "main" ? !url.search : url.searchParams.has(route));
   });
   await expect.poll(() => !!find(), { message: "Wait for the desktop webview" }).toBe(true);
   return find()!;
@@ -74,7 +74,7 @@ export const test = base.extend<{ bsr: Desktop }>({
         return fetch(`${endpoint}/json/version`).then((r) => r.ok, () => false);
       }, { timeout: 30_000, message: "Wait for WebView2 CDP" }).toBe(true);
       browser = await chromium.connectOverCDP(endpoint);
-      const page = await webview(browser, false);
+      const page = await webview(browser, "main");
       await expect(page.getByRole("navigation", { name: "主导航" })).toBeVisible();
       async function invoke<T>(command: string, args: object = {}): Promise<T> {
         return page.evaluate(({ command, args }) => {
@@ -87,7 +87,7 @@ export const test = base.extend<{ bsr: Desktop }>({
       const config = await invoke<{ output: string }>("get_config");
       expect(resolve(config.output), "isolated desktop output").toBe(join(dir, "output"));
       expect(await invoke("get_uploads")).toEqual([]);
-      await use({ page, dir, media, invoke, submission: platform.submission, projectWindow: () => webview(browser!, true) });
+      await use({ page, dir, media, invoke, submission: platform.submission, editorWindow: route => webview(browser!, route) });
     } finally {
       if (info.status !== info.expectedStatus) {
         await info.attach("desktop.log", { body: log, contentType: "text/plain" });

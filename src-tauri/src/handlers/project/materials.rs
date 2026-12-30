@@ -9,14 +9,14 @@ const MAX_RANGES: usize = 50;
 pub(super) async fn queue(
     state: &State,
     event_id: String,
-    id: i64,
+    source: EditorSource,
     mut timeline: Timeline,
     ranges: Vec<ProjectExportRange>,
     frame_interpolation: Option<bool>,
 ) -> Result<TaskRow, String> {
-    let project = state.db.get_project(id).await?;
-    let current = Timeline::parse(&project.timeline)?;
-    timeline.render_settings = current.render_settings;
+    let info = source
+        .export_info(state, Some(&mut timeline.render_settings))
+        .await?;
     // An explicit mode applies only to this export, not to the project or uploads.
     if let Some(enabled) = frame_interpolation {
         timeline.render_settings.frame_interpolation = enabled;
@@ -43,14 +43,16 @@ pub(super) async fn queue(
     }
     check_free_space(&[(output.clone(), bytes)]).await?;
 
+    let mut metadata = json!(info);
+    metadata["range_count"] = json!(count);
     let task = TaskRow::pending(
         &event_id,
         TASK_TYPE,
         &format!("等待导出 {count} 个范围"),
-        json!({ "project_id": id, "title": project.title, "range_count": count }).to_string(),
+        metadata.to_string(),
     );
     enqueue(state, task, output, move |reporter, output| async move {
-        render_batch(&reporter, job, project, &output, ranges).await
+        render_batch(&reporter, job, &info.title, &output, ranges).await
     })
     .await
 }
@@ -105,7 +107,7 @@ fn validate_ranges(ranges: &[ProjectExportRange], duration: f64) -> Result<(), S
 async fn render_batch(
     reporter: &ProgressReporter,
     job: ExportJob,
-    project: ProjectRow,
+    title: &str,
     output: &Path,
     ranges: Vec<ProjectExportRange>,
 ) -> Result<MaterialBatch, String> {
@@ -151,7 +153,7 @@ async fn render_batch(
             size,
             status: 0,
             bvid: String::new(),
-            title: format!("{} - 范围 {index}", project.title),
+            title: format!("{title} - 范围 {index}"),
             created_at: Local::now().to_rfc3339(),
             duration,
         });

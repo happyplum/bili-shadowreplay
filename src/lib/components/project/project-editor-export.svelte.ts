@@ -10,7 +10,7 @@ import type { ProjectDocument } from "./project-editor-document.svelte";
 
 export type ExportDocument = Pick<
   ProjectDocument,
-  "projectId" | "project" | "timeline" | "title" | "baseSnapshot" | "saveAll" | "projectRefresh"
+  "projectId" | "source" | "project" | "timeline" | "title" | "baseSnapshot" | "saveAll" | "projectRefresh"
 >;
 
 export interface ProjectExportOptions {
@@ -41,20 +41,25 @@ export class ProjectExport {
 
   async changeOutputResolution(resolution: RenderResolution) {
     if (this.pendingResolution) return;
+    const doc = this.options.doc;
+    if (doc.projectId === null) {
+      doc.timeline = { ...doc.timeline, render_settings: { ...doc.timeline.render_settings, resolution } };
+      return;
+    }
     this.pendingResolution = resolution;
     this.resolutionSaving = (async () => {
       try {
         // Output options are saved separately: timeline saves deliberately keep
         // the backend's current export/upload options.
-        await this.options.doc.saveAll();
+        await doc.saveAll();
         await invoke("update_project_output_settings", {
-          id: this.options.doc.projectId,
+          id: doc.projectId,
           renderSettings: {
-            ...this.options.doc.timeline.render_settings,
+            ...doc.timeline.render_settings,
             resolution,
           },
         });
-        await this.options.doc.projectRefresh.run();
+        await doc.projectRefresh.run();
         return true;
       } catch (error) {
         this.options.alert("保存分辨率失败：" + error);
@@ -72,7 +77,7 @@ export class ProjectExport {
     this.options.pausePlayer();
     this.preparing = true;
     try {
-      await this.options.doc.projectRefresh.run();
+      if (this.options.doc.projectId !== null) await this.options.doc.projectRefresh.run();
       const timeline = this.options.doc.timeline;
       this.settings = { ...timeline.render_settings };
       this.base = { ...this.settings };
@@ -109,7 +114,7 @@ export class ProjectExport {
   async exportRangesAsMaterials(eventId: string, ranges: { start: number; end: number }[], frameInterpolation: boolean) {
     const timeline = this.options.doc.timeline;
     return invoke<TaskRow>("export_project_materials", {
-      id: this.options.doc.projectId, eventId, timeline, ranges, frameInterpolation,
+      source: this.options.doc.source, eventId, timeline, ranges, frameInterpolation,
     });
   }
 
@@ -130,16 +135,18 @@ export class ProjectExport {
       filters: [{ name: "MP4 视频", extensions: ["mp4"] }],
     });
     if (!target) return;
-    await doc.saveAll();
-    // Only persist after the file picker succeeds. Omitted options are kept
-    // atomically by the backend, including changes made while the picker was open.
-    if (this.encodingChanged()) {
-      await invoke("update_project_output_settings", {
-        id: doc.projectId, renderSettings: $state.snapshot(this.settings),
-      });
-      this.base = { ...this.settings };
+    if (doc.projectId !== null) {
+      await doc.saveAll();
+      // Only persist after the file picker succeeds. Omitted options are kept
+      // atomically by the backend, including changes made while the picker was open.
+      if (this.encodingChanged()) {
+        await invoke("update_project_output_settings", {
+          id: doc.projectId, renderSettings: $state.snapshot(this.settings),
+        });
+        this.base = { ...this.settings };
+      }
+      await doc.projectRefresh.run();
     }
-    await doc.projectRefresh.run();
     this.showSettings = false;
     const eventId = generateEventId();
     this.exporting = eventId;
@@ -147,12 +154,14 @@ export class ProjectExport {
       announceTask({
         id: eventId,
         task_type: "export_project",
-        metadata: JSON.stringify({ project_id: doc.projectId, title: doc.title }),
+        metadata: JSON.stringify({ project_id: doc.projectId ?? undefined, title: doc.title }),
       });
       const started = await invoke<ExportStarted>("export_project", {
         eventId,
-        id: doc.projectId,
-        timeline: doc.timeline,
+        source: doc.source,
+        timeline: doc.projectId === null
+          ? { ...doc.timeline, render_settings: $state.snapshot(this.settings) }
+          : doc.timeline,
         target,
         base: doc.baseSnapshot,
       });

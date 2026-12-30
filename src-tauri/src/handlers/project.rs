@@ -66,6 +66,20 @@ pub struct ProjectBrief {
     pub title: String,
 }
 
+/// A material edit has no project row until the user saves it.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum EditorSource {
+    Project(i64),
+    Draft(String),
+}
+
+#[derive(Serialize)]
+pub struct MaterialDraft {
+    pub title: String,
+    pub timeline: String,
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct ExportStarted {
     pub task: TaskRow,
@@ -199,13 +213,11 @@ async fn create_project_inner(
     ))
 }
 
-#[cfg_attr(not(test), tauri::command)]
-pub async fn create_project(
-    state: state_type!(),
-    title: String,
+async fn material_timeline(
+    state: &State,
     material_ids: Vec<i64>,
-) -> Result<ProjectView, String> {
-    let materials = materials_by_id(&state, &material_ids).await?;
+) -> Result<(Option<VideoRow>, Timeline), String> {
+    let mut materials = materials_by_id(state, &material_ids).await?;
     // Preserve the complete sequence, including repeated uses of a material.
     let mut clips = Vec::with_capacity(material_ids.len());
     for id in material_ids {
@@ -217,8 +229,46 @@ pub async fn create_project(
         }
         clips.push((id, material.duration));
     }
-    let first = clips.first().and_then(|(id, _)| materials.get(id));
-    create_project_inner(&state, title, first, Timeline::from_materials(&clips)).await
+    let first = clips.first().and_then(|(id, _)| materials.remove(id));
+    Ok((first, Timeline::from_materials(&clips)))
+}
+
+#[cfg_attr(not(test), tauri::command)]
+pub async fn get_material_draft(
+    state: state_type!(),
+    material_ids: Vec<i64>,
+) -> Result<MaterialDraft, String> {
+    let (first, timeline) = material_timeline(&state, material_ids).await?;
+    let first = first.ok_or("请选择要剪辑的素材")?;
+    Ok(MaterialDraft {
+        title: material_title(&first),
+        timeline: timeline.to_json(),
+    })
+}
+
+#[cfg_attr(not(test), tauri::command)]
+pub async fn create_project(
+    state: state_type!(),
+    title: String,
+    material_ids: Vec<i64>,
+) -> Result<ProjectView, String> {
+    let (first, timeline) = material_timeline(&state, material_ids).await?;
+    create_project_inner(&state, title, first.as_ref(), timeline).await
+}
+
+#[cfg_attr(not(test), tauri::command)]
+pub async fn save_material_draft(
+    state: state_type!(),
+    title: String,
+    timeline: Timeline,
+) -> Result<ProjectView, String> {
+    let materials = materials_by_id(&state, &timeline.material_ids()).await?;
+    validate_timeline(&timeline, &materials)?;
+    let first = timeline
+        .clips
+        .first()
+        .and_then(|clip| materials.get(&clip.material_id));
+    create_project_inner(&state, title, first, timeline).await
 }
 
 /// Keep the editor's current selection, including edits not yet autosaved,
@@ -226,21 +276,16 @@ pub async fn create_project(
 #[cfg_attr(not(test), tauri::command)]
 pub async fn create_project_from_range(
     state: state_type!(),
-    id: i64,
+    source: EditorSource,
     mut timeline: Timeline,
     range: ProjectExportRange,
 ) -> Result<ProjectView, String> {
-    let project = state.db.get_project(id).await?;
-    timeline.render_settings = Timeline::parse(&project.timeline)?.render_settings;
+    let info = source
+        .export_info(&state, Some(&mut timeline.render_settings))
+        .await?;
     let selection = range.timeline(&timeline)?;
-    let materials = materials_by_id(&state, &selection.material_ids()).await?;
-    validate_timeline(&selection, &materials)?;
-    let first = selection
-        .clips
-        .first()
-        .and_then(|clip| materials.get(&clip.material_id));
-    let title = format!("{} - {:.2}–{:.2} 秒", project.title, range.start, range.end);
-    create_project_inner(&state, title, first, selection).await
+    let title = format!("{} - {:.2}–{:.2} 秒", info.title, range.start, range.end);
+    save_material_draft(state, title, selection).await
 }
 
 #[cfg_attr(not(test), tauri::command)]
@@ -696,7 +741,7 @@ pub(crate) async fn project_upload_video(
     let (_, done) = queue_export(
         state,
         event_id,
-        &project,
+        project.into(),
         timeline,
         &materials,
         ExportTarget::Upload(target.clone()),
@@ -856,28 +901,76 @@ mod saved_export;
 pub(crate) use review_frames::preview_project_frames;
 pub(crate) use saved_export::{checked_material_path, export_saved_project, local_path};
 
+#[derive(Serialize)]
+struct ExportInfo {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    project_id: Option<i64>,
+    title: String,
+}
+
+impl From<ProjectRow> for ExportInfo {
+    fn from(project: ProjectRow) -> Self {
+        Self {
+            project_id: Some(project.id),
+            title: project.title,
+        }
+    }
+}
+
+impl EditorSource {
+    /// Saved cuts share encoding settings with uploads. A draft owns its entire snapshot.
+    async fn export_info(
+        self,
+        state: &State,
+        settings: Option<&mut RenderSettings>,
+    ) -> Result<ExportInfo, String> {
+        match self {
+            Self::Project(id) => {
+                let project = state.db.get_project(id).await?;
+                if let Some(settings) = settings {
+                    *settings = Timeline::parse(&project.timeline)?.render_settings;
+                }
+                Ok(project.into())
+            }
+            Self::Draft(title) => {
+                let title = match title.trim() {
+                    "" => "未命名切片",
+                    name => name,
+                };
+                Ok(ExportInfo {
+                    project_id: None,
+                    title: title.to_owned(),
+                })
+            }
+        }
+    }
+}
+
 /// Render the cut to an MP4 file chosen in the desktop save dialog.
 #[cfg_attr(not(test), tauri::command)]
 pub async fn export_project(
     state: state_type!(),
     event_id: String,
-    id: i64,
+    source: EditorSource,
     timeline: Timeline,
     target: String,
     base: Timeline,
 ) -> Result<ExportStarted, String> {
-    let project = state.db.get_project(id).await?;
+    let info = source.export_info(&state, None).await?;
     if timeline.clips.is_empty() {
         return Err("时间轴上还没有片段".to_string());
     }
     let materials = materials_by_id(&state, &timeline.material_ids()).await?;
     validate_timeline(&timeline, &materials)?;
-    let timeline = save_editor_timeline(&state.db, id, timeline, &base).await?;
+    let timeline = match info.project_id {
+        Some(id) => save_editor_timeline(&state.db, id, timeline, &base).await?,
+        None => timeline,
+    };
     let path = mp4_path(PathBuf::from(target));
     let (task, _) = queue_export(
         &state,
         &event_id,
-        &project,
+        info,
         timeline,
         &materials,
         ExportTarget::User(path.clone()),
@@ -894,12 +987,20 @@ pub async fn export_project(
 pub async fn export_project_materials(
     state: state_type!(),
     event_id: String,
-    id: i64,
+    source: EditorSource,
     timeline: Timeline,
     ranges: Vec<ProjectExportRange>,
     frame_interpolation: Option<bool>,
 ) -> Result<TaskRow, String> {
-    materials::queue(&state, event_id, id, timeline, ranges, frame_interpolation).await
+    materials::queue(
+        &state,
+        event_id,
+        source,
+        timeline,
+        ranges,
+        frame_interpolation,
+    )
+    .await
 }
 
 /// Cut the marked window out of the main track by stream copy, without
@@ -908,11 +1009,11 @@ pub async fn export_project_materials(
 pub async fn export_project_quick_cut(
     state: state_type!(),
     event_id: String,
-    id: i64,
+    source: EditorSource,
     timeline: Timeline,
     range: ProjectExportRange,
 ) -> Result<TaskRow, String> {
-    quick_cut::queue(&state, event_id, id, timeline, range).await
+    quick_cut::queue(&state, event_id, source, timeline, range).await
 }
 
 /// `path` with the `.mp4` extension the encoder writes.
@@ -951,29 +1052,31 @@ impl ExportJob {
 async fn queue_export(
     state: &State,
     event_id: &str,
-    project: &ProjectRow,
+    info: ExportInfo,
     timeline: Timeline,
     materials: &HashMap<i64, VideoRow>,
     target: ExportTarget,
 ) -> Result<(TaskRow, oneshot::Receiver<Result<(), String>>), String> {
     let output = output_dir(state).await;
-    let cache = state
-        .temp_storage
-        .root()
-        .join(segment_cache_dir(project.id));
-    let cached_bytes = directory_size(&cache).await;
+    let cache = info
+        .project_id
+        .map(|id| state.temp_storage.root().join(segment_cache_dir(id)));
+    let cached = match cache.as_deref() {
+        Some(path) => Some((path, directory_size(path).await)),
+        None => None,
+    };
     let writes = export_writes(
         target.path(),
         timeline.duration(),
         timeline.render_settings.bitrate_kbps,
-        Some((&cache, cached_bytes)),
+        cached,
     );
     check_free_space(&writes).await?;
-    let job = ExportJob::new(&output, timeline, materials, Some(cache));
+    let job = ExportJob::new(&output, timeline, materials, cache);
     if let ExportTarget::User(path) = &target {
         job.check_destination(path)?;
     }
-    let mut metadata = json!({ "project_id": project.id, "title": project.title });
+    let mut metadata = json!(info);
     let task = TaskRow::pending(event_id, "export_project", "等待导出", metadata.to_string());
     state.db.add_task(&task).await?;
     let reporter = ProgressReporter::new(state.db.clone(), &state.events, event_id).await?;
@@ -1190,6 +1293,31 @@ mod tests {
         );
         let writes = export_writes(target, -1.0, 10_000, None);
         assert_eq!(writes.map(|(_, bytes)| bytes), [0, 0]);
+    }
+
+    #[tokio::test]
+    async fn draft_exports_keep_local_settings_and_omit_the_project_id() {
+        let directory = tempfile::tempdir().unwrap();
+        let state = crate::state::test_state(directory.path()).await;
+        let mut settings = RenderSettings {
+            frame_interpolation: true,
+            ..Default::default()
+        };
+        let draft = EditorSource::Draft("  录制  ".into())
+            .export_info(&state, Some(&mut settings))
+            .await
+            .unwrap();
+        assert_eq!(json!(draft), json!({ "title": "录制" }));
+        assert!(settings.frame_interpolation);
+        assert!(state.db.get_projects().await.unwrap().is_empty());
+
+        let saved = state.db.add_project(&sample_project()).await.unwrap();
+        let info = EditorSource::Project(saved.id)
+            .export_info(&state, Some(&mut settings))
+            .await
+            .unwrap();
+        assert_eq!(info.project_id, Some(saved.id));
+        assert_eq!(settings, RenderSettings::default());
     }
 
     #[test]
@@ -1597,7 +1725,7 @@ mod tests {
         let rejected = export_project(
             state.clone(),
             "export".into(),
-            project.id,
+            EditorSource::Project(project.id),
             timeline.clone(),
             alias.to_string_lossy().into_owned(),
             timeline.clone(),

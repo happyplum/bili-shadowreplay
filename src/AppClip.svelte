@@ -6,13 +6,14 @@
 
   const params = new URLSearchParams(window.location.search);
   const projectId = Number(params.get("project")) || null;
+  const materialIds = params.get("materials")?.split(",").map(Number) ?? [];
   const materialId = Number(params.get("material")) || null;
 </script>
 
 <TaskCenter />
 
-{#if projectId}
-  <ProjectEditor {projectId} />
+{#if projectId || materialIds.length}
+  <ProjectEditor {projectId} {materialIds} />
 {:else if materialId}
   <MaterialPreview {materialId} />
 {:else}

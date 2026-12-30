@@ -13,9 +13,10 @@ export const HISTORY_LIMIT = 100;
 export const SAVE_DELAY_MS = 800;
 
 export type SaveState = "saved" | "pending" | "saving" | "error";
+type EditorView = Pick<ProjectItem, "title" | "timeline">;
 
 export interface ProjectDocumentOptions {
-  getProjectId: () => number;
+  getProjectId: () => number | null;
   confirm: (message: string) => boolean | Promise<boolean>;
   alert: (message: string) => void;
   getFrameRate: () => number;
@@ -37,7 +38,8 @@ export function sameTimeline(next: ProjectTimeline, before: ProjectTimeline) {
  * holds and the title saved alongside them.
  */
 export class ProjectDocument {
-  project = $state<ProjectItem | null>(null);
+  project = $state<EditorView | null>(null);
+  private initialDraft = $state.raw<ProjectTimeline | null>(null);
   timeline = $state.raw<ProjectTimeline>(emptyTimeline());
   undoStack = $state.raw<ProjectTimeline[]>([]);
   redoStack = $state.raw<ProjectTimeline[]>([]);
@@ -65,8 +67,18 @@ export class ProjectDocument {
     return this.options.getProjectId();
   }
 
+  get source(): { project: number } | { draft: string } {
+    const id = this.projectId;
+    return id === null ? { draft: this.title } : { project: id };
+  }
+
+  get hasUnsavedChanges() {
+    return this.projectId === null && this.initialDraft !== null &&
+      (this.title !== this.titleBase || !sameTimeline(this.timeline, this.initialDraft));
+  }
+
   get baseSnapshot(): ProjectTimeline {
-    return parseTimeline(this.syncedTimeline);
+    return this.initialDraft ?? parseTimeline(this.syncedTimeline);
   }
 
   get hasScheduledSave() {
@@ -116,6 +128,7 @@ export class ProjectDocument {
 
   // Keep the project current, merging the backend's edits into local ones.
   async refreshProject() {
+    if (this.projectId === null) return;
     // Do not advance the base underneath a pointer gesture. Read after commit
     // or cancellation, and discard a read that raced the start of a drag.
     while (this.saving || this.gestureFinished) await (this.saving ?? this.gestureFinished);
@@ -146,6 +159,7 @@ export class ProjectDocument {
   }
 
   scheduleSave() {
+    if (this.projectId === null) return;
     this.saveState = "pending";
     this.cancelScheduledSave();
     this.saveTimer = setTimeout(() => this.autosaveTimeline(), SAVE_DELAY_MS);
@@ -157,6 +171,7 @@ export class ProjectDocument {
 
   /** Share in-flight writes and drain edits made during them. Failures remain retryable. */
   async flushSave() {
+    if (this.projectId === null) return;
     this.cancelScheduledSave();
     while (this.saving || this.saveState !== "saved") {
       if (this.gestureFinished) {
@@ -220,10 +235,12 @@ export class ProjectDocument {
   private restoreHistory(target: ProjectTimeline) {
     // Output settings are not edits, so history leaves them as they are. A
     // step from before the clips were put on frames goes on them again.
-    this.timeline = snapClips({
-      ...target,
-      render_settings: this.timeline.render_settings,
-    }, this.options.getFrameRate());
+    const restored = { ...target, render_settings: this.timeline.render_settings };
+    // Undoing the first edit restores the exact original duration, including a
+    // fractional last frame. Snapping it would leave an untouched draft dirty.
+    this.timeline = target.clips === this.initialDraft?.clips
+      ? restored
+      : snapClips(restored, this.options.getFrameRate());
     this.scheduleSave();
   }
 
@@ -274,7 +291,7 @@ export class ProjectDocument {
   }
 
   async saveInfo() {
-    if (!this.project) return;
+    if (!this.project || this.projectId === null) return;
     // Blur, close and export can coincide. Drain newer edits after the shared write.
     while (this.titleSaving || this.title !== this.titleBase) {
       if (!this.titleSaving) {
@@ -295,8 +312,9 @@ export class ProjectDocument {
   }
 
   /** Install the loaded project, its settled timeline and its title. */
-  async initialize(view: ProjectItem, loaded: ProjectTimeline) {
+  async initialize(view: EditorView, loaded: ProjectTimeline) {
     this.project = view;
+    this.initialDraft = this.projectId === null ? loaded : null;
     this.timeline = loaded;
     this.syncedTimeline = view.timeline;
     this.title = this.titleBase = this.latestTitle = view.title;
@@ -305,6 +323,14 @@ export class ProjectDocument {
 
   async handleCloseRequested(event: { preventDefault(): void }) {
     try {
+      if (this.projectId === null) {
+        if (!this.hasUnsavedChanges) return;
+        const discard = await this.options.confirm(
+          "有未保存的修改，是否放弃修改并关闭？取消后可继续编辑并点击「保存为切片」。",
+        );
+        if (!discard) event.preventDefault();
+        return;
+      }
       // Closing does not blur the current edit. Tauri destroys the window after
       // this handler returns unless we explicitly keep it open for a retry.
       if (await this.options.getResolutionSaving() === false) {

@@ -9,11 +9,11 @@ const TASK_TYPE: &str = "export_project_quick_cut";
 pub(super) async fn queue(
     state: &State,
     event_id: String,
-    id: i64,
+    source: EditorSource,
     timeline: Timeline,
     range: ProjectExportRange,
 ) -> Result<TaskRow, String> {
-    let project = state.db.get_project(id).await?;
+    let info = source.export_info(state, None).await?;
     // The editor's timeline is what the user marked; the render export takes
     // the submitted timeline too.
     range.validate(timeline.duration())?;
@@ -40,21 +40,16 @@ pub(super) async fn queue(
     let bytes = seconds.saturating_mul(EXPORT_BYTES_PER_SECOND * 2);
     check_free_space(&[(output.clone(), bytes)]).await?;
 
-    let task = TaskRow::pending(
-        event_id,
-        TASK_TYPE,
-        "等待无损导出",
-        json!({ "project_id": id, "title": project.title }).to_string(),
-    );
+    let task = TaskRow::pending(event_id, TASK_TYPE, "等待无损导出", json!(info).to_string());
     enqueue(state, task, output, move |reporter, output| async move {
-        cut(&reporter, &project, &pieces, &files, &output).await
+        cut(&reporter, &info.title, &pieces, &files, &output).await
     })
     .await
 }
 
 async fn cut(
     reporter: &ProgressReporter,
-    project: &ProjectRow,
+    title: &str,
     pieces: &[quick_cut::QuickCutPiece],
     files: &HashMap<i64, PathBuf>,
     output: &Path,
@@ -95,7 +90,7 @@ async fn cut(
         size,
         status: 0,
         bvid: String::new(),
-        title: format!("{} - 无损导出", project.title),
+        title: format!("{title} - 无损导出"),
         created_at: Local::now().to_rfc3339(),
         duration,
     });
@@ -145,7 +140,7 @@ mod tests {
         let error = queue(
             &state,
             "blocked-1".into(),
-            project.id,
+            EditorSource::Project(project.id),
             timeline,
             ProjectExportRange {
                 start: 4.0,
@@ -213,7 +208,7 @@ mod tests {
             duration: 4.0,
         }];
         let files = HashMap::from([(7, source)]);
-        let batch = cut(&reporter, &project, &pieces, &files, output.path())
+        let batch = cut(&reporter, &project.title, &pieces, &files, output.path())
             .await
             .unwrap();
         assert_eq!(batch.videos.len(), 1);

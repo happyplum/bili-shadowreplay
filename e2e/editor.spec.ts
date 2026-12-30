@@ -79,15 +79,15 @@ test("quick cut creates a project and only lossless export creates a material", 
   const recording = await bsr.invoke<Material>("import_external_video", {
     eventId: "quick-import", filePath: source, title: "OBS",
   });
-  const project = await bsr.invoke<{ id: number; timeline: string }>("create_project", {
-    title: "Quick cut", materialIds: [recording.id],
+  const draft = await bsr.invoke<{ title: string; timeline: string }>("get_material_draft", {
+    materialIds: [recording.id],
   });
-  const selection = { id: project.id, timeline: JSON.parse(project.timeline), range: { start: 2, end: 5 } };
+  expect(await bsr.invoke("get_projects")).toHaveLength(0);
+  const selection = { source: { draft: draft.title }, timeline: JSON.parse(draft.timeline), range: { start: 2, end: 5 } };
   const cut = await bsr.invoke<{ id: number; timeline: string }>("create_project_from_range", selection);
-  expect(cut.id).not.toBe(project.id);
   expect(JSON.parse(cut.timeline).clips).toMatchObject([{ material_id: recording.id, start: 2, end: 5 }]);
   expect(await bsr.invoke("get_all_videos")).toHaveLength(1);
-  expect(await bsr.invoke("get_project", { id: project.id })).toMatchObject({ timeline: project.timeline });
+  expect(await bsr.invoke("get_projects")).toMatchObject([{ id: cut.id, duration: 3 }]);
   const task = await bsr.invoke<{ id: string }>("export_project_quick_cut", {
     ...selection, eventId: "lossless-export",
   });
@@ -99,6 +99,7 @@ test("quick cut creates a project and only lossless export creates a material", 
   }, { timeout: 30_000 }).toBe("success");
 
   const rows = await bsr.invoke<Material[]>("get_all_videos");
+  expect(await bsr.invoke("get_projects")).toHaveLength(1);
   const [clip] = rows.filter((row) => row.id !== recording.id);
   expect(rows).toHaveLength(2);
   expect(clip.external_path).toBeFalsy();
@@ -116,13 +117,16 @@ test("import a 30 fps MP4, trim in the editor and export at 60 fps with original
   bsr,
 }) => {
   const title = "BSR editor test";
-  const editor = await test.step("Import the local video and open a project from its row", async () => {
+  let editor = await test.step("Open a local recording for editing without creating a project", async () => {
     // Bypass only the OS picker. The Rust importer still probes and registers the original.
     await bsr.invoke("import_external_video", { eventId: "test-import", filePath: bsr.media, title });
     const material = page.getByRole("row").filter({ hasText: title });
     await expect(material).toContainText("0:12");
-    await material.getByTitle("用此素材新建切片").click();
-    return bsr.projectWindow();
+    await material.getByTitle("打开剪辑器").click();
+    const draft = await bsr.editorWindow("materials");
+    await expect(draft.getByText("临时剪辑", { exact: true })).toBeVisible();
+    expect(await bsr.invoke("get_projects")).toHaveLength(0);
+    return draft;
   });
 
   const clips = editor.locator('[data-kind="clips"]');
@@ -151,9 +155,15 @@ test("import a 30 fps MP4, trim in the editor and export at 60 fps with original
     await clips.first().click();
     await remove.click();
     await expect(clips).toHaveAttribute("title", `${title}（0:06.0）`);
-    await expect(editor.getByText("已保存", { exact: true })).toBeVisible();
+    await expect(editor.getByText("有未保存的修改", { exact: true })).toBeVisible();
+    expect(await bsr.invoke("get_projects")).toHaveLength(0);
+    await editor.getByRole("button", { name: "保存为切片", exact: true }).click();
+    const draft = editor;
+    editor = await bsr.editorWindow("project");
+    await expect.poll(() => draft.isClosed()).toBe(true);
+    expect(await bsr.invoke("get_projects")).toMatchObject([{ title, duration: 6 }]);
     await editor.reload();
-    await expect(clock).toHaveText("0:00.000 / 0:06.000");
+    await expect(editor.locator(".transport .clock")).toHaveText("0:00.000 / 0:06.000");
   });
 
   await test.step("Enable CPU interpolation and inspect the rendered MP4", async () => {
@@ -182,7 +192,7 @@ test("import a 30 fps MP4, trim in the editor and export at 60 fps with original
     expect(timeline.clips).toMatchObject([{ start: 2, end: 8 }]);
     expect(timeline.render_settings).toMatchObject({ codec: "h264", frame_interpolation: true });
     const started = await bsr.invoke<{ path: string; task: { id: string } }>("export_project", {
-      id, target, eventId: "test-export", timeline, base: timeline,
+      source: { project: id }, target, eventId: "test-export", timeline, base: timeline,
     });
     expect(started.path).toBe(target);
     await expect.poll(async () => {

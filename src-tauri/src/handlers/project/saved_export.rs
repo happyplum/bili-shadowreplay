@@ -102,7 +102,7 @@ pub(crate) async fn export_saved_project(state: &State, id: i64) -> Result<Expor
     let (task, _) = queue_export(
         state,
         &task_id,
-        &project,
+        project.into(),
         timeline,
         &materials,
         ExportTarget::Managed(path.clone()),

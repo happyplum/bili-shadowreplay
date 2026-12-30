@@ -414,10 +414,30 @@ impl PreviewWindow {
     }
 
     fn project(project_id: i64) -> Self {
+        Self::editor(
+            format!("Project:{project_id}"),
+            format!("project={project_id}"),
+        )
+    }
+
+    fn material_editor(material_ids: &[i64]) -> Self {
+        let ids = material_ids
+            .iter()
+            .map(i64::to_string)
+            .collect::<Vec<_>>()
+            .join(",");
+        // Reopening the same ordered selection focuses its unsaved editor.
+        Self::editor(
+            format!("Project:Materials:{}", ids.replace(',', "-")),
+            format!("materials={ids}"),
+        )
+    }
+
+    fn editor(label: String, query: String) -> Self {
         Self {
-            label: format!("Project:{project_id}"),
-            url: format!("index_clip.html?project={project_id}"),
-            title: format!("Project window:{project_id}"),
+            label,
+            url: format!("index_clip.html?{query}"),
+            title: "剪辑器".into(),
             size: (1360.0, 860.0),
             // Keep the material bin and preview usable side by side.
             min_size: Some((1100.0, 680.0)),
@@ -488,6 +508,18 @@ pub async fn open_project(state: state_type!(), project_id: i64) -> Result<(), S
     open_or_focus_window(&state, PreviewWindow::project(project_id))
 }
 
+#[cfg(not(test))]
+#[tauri::command]
+pub async fn open_material_editor(
+    state: state_type!(),
+    material_ids: Vec<i64>,
+) -> Result<(), String> {
+    if material_ids.is_empty() || material_ids.iter().any(|id| *id <= 0) {
+        return Err("请选择要剪辑的素材".into());
+    }
+    open_or_focus_window(&state, PreviewWindow::material_editor(&material_ids))
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
@@ -506,6 +538,10 @@ mod tests {
         assert_eq!(project.size, (1360.0, 860.0));
         assert_eq!(project.min_size, Some((1100.0, 680.0)));
         assert!(project.html5_drag_drop);
+        let draft = PreviewWindow::material_editor(&[7, 3]);
+        assert_eq!(draft.label, "Project:Materials:7-3");
+        assert_eq!(draft.url, "index_clip.html?materials=7,3");
+        assert!(draft.html5_drag_drop);
     }
 
     #[test]

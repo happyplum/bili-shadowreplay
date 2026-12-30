@@ -13,7 +13,7 @@ const REPO = "https://github.com/powerlive-io/bili-shadowreplay";
 const steps: { title: string; text: string; scene: Component }[] = [
   {
     title: "导入素材",
-    text: "一次选入多段本地录像。可以先预览，再用一段或多段素材新建切片。",
+    text: "一次选入多段本地录像。可以先预览，再选择一段或多段素材进入剪辑器。",
     scene: SceneMaterials,
   },
   {
@@ -258,7 +258,7 @@ const extras = [
           <p>从一个本地文件开始，不需要连接外部服务。</p>
           <ul class="os-list">
             <li><b>01</b><span>打开「素材」，点击「导入视频」。</span></li>
-            <li><b>02</b><span>用整段素材新建切片，在剪辑器中打点并快速切片。</span></li>
+            <li><b>02</b><span>点击「打开剪辑器」，设好入点和出点后点击「快速切片」。</span></li>
             <li><b>03</b><span>打开切片，点击「导出」选择保存位置。</span></li>
           </ul>
           <div class="actions">

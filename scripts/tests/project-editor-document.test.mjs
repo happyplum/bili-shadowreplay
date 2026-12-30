@@ -15,13 +15,13 @@ const baseTimeline = () => ({
   render_settings: { codec: "hevc", priority: "speed", bitrate_kbps: 10000, resolution: "original" },
 });
 
-function fixture({ frameRate = 30, timeline = baseTimeline(), invoke } = {}) {
+function fixture({ frameRate = 30, timeline = baseTimeline(), projectId = 7, confirm = async () => true, invoke } = {}) {
   const calls = [];
   const alerts = [];
   const inserted = [];
   const doc = new ProjectDocument({
-    getProjectId: () => 7,
-    confirm: async () => true,
+    getProjectId: () => projectId,
+    confirm,
     alert: (message) => alerts.push(message),
     getFrameRate: () => frameRate,
     requestFrameRate: () => calls.push("frameRate"),
@@ -43,6 +43,46 @@ test("same timeline compares identity before serialized content", () => {
   assert.equal(sameTimeline(timeline, timeline), true);
   assert.equal(sameTimeline(baseTimeline(), baseTimeline()), true);
   assert.equal(sameTimeline(baseTimeline(), { ...baseTimeline(), clips: [] }), false);
+});
+
+test("a material session only prompts for real changes and never writes a project on close", async () => {
+  const commands = [], prompts = [];
+  let discard = false;
+  const { doc } = fixture({
+    projectId: null,
+    invoke: async command => commands.push(command),
+    confirm: async message => { prompts.push(message); return discard; },
+  });
+  const view = { title: "Recording", timeline: JSON.stringify({ clips: [clip("a", 0, 10.01)] }) };
+  await doc.initialize(view, timelineApi.parseTimeline(view.timeline));
+  const close = async () => {
+    let prevented = false;
+    await doc.handleCloseRequested({ preventDefault() { prevented = true; } });
+    return !prevented;
+  };
+  assert.equal(await close(), true);
+  doc.commit(timelineApi.trimClip(doc.timeline, "a", "end", 8, 10.01, 30));
+  assert.equal(doc.hasScheduledSave, false);
+  assert.equal(doc.hasUnsavedChanges, true);
+  doc.undo();
+  assert.equal(doc.timeline.clips[0].end, 10.01);
+  assert.equal(await close(), true);
+  assert.deepEqual(prompts, []);
+
+  doc.title = "Renamed";
+  assert.deepEqual(plain(doc.source), { draft: "Renamed" });
+  await doc.saveInfo();
+  await doc.refreshProject();
+  assert.equal(await close(), false);
+  assert.match(prompts[0], /保存为切片/);
+  doc.title = view.title;
+  assert.equal(doc.hasUnsavedChanges, false);
+  doc.redo();
+  assert.equal(await close(), false);
+  discard = true;
+  assert.equal(await close(), true);
+  doc.dispose();
+  assert.deepEqual(commands, []);
 });
 
 test("commits form bounded undo and redo steps, keeping output settings out of history", (t) => {

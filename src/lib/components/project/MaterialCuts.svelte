@@ -8,7 +8,7 @@
   import { formatTimecode } from "../../time-format";
 
   interface Props {
-    projectId: number;
+    projectId: number | null;
     currentClip?: TimelineClip;
     placed: PlacedClip[];
     materials: ReadonlyMap<number, { name: string }>;

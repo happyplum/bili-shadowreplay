@@ -46,7 +46,9 @@ async function fixture({ pick = async () => "/export.mp4" } = {}) {
   const doc = {
     projectId: 1,
     project: { id: 1 },
+    get source() { return this.projectId === null ? { draft: this.title } : { project: this.projectId }; },
     get timeline() { return f.timeline ?? plain(saved); },
+    set timeline(value) { f.timeline = value; },
     get title() { return f.title ?? "Test clip"; },
     get baseSnapshot() { return JSON.parse(f.syncedTimeline ?? JSON.stringify(saved)); },
     async saveAll() { calls.push("saveTimeline"); },
@@ -233,8 +235,27 @@ test("in/out export submits precisely the marked window and the unsaved timeline
   const task = await f.state.exportRangesAsMaterials("cut-1", [range], false);
   assert.equal(task.id, "cut-1");
   assert.deepEqual(f.calls, ["export_project_materials"]);
-  assert.deepEqual(f.batches, [{ id: 1, eventId: "cut-1", timeline: snapshot, ranges: [range], frameInterpolation: false }]);
+  assert.deepEqual(f.batches, [{ source: { project: 1 }, eventId: "cut-1", timeline: snapshot, ranges: [range], frameInterpolation: false }]);
   assert.deepEqual(f.doc.timeline, snapshot);
+});
+
+test("a material session exports ranges and files without storing a project or its output options", async () => {
+  const f = await fixture();
+  f.doc.projectId = null;
+  await f.state.changeOutputResolution("portrait");
+  assert.equal(f.doc.timeline.render_settings.resolution, "portrait");
+  await f.state.exportRangesAsMaterials("cut-1", [{ start: 1, end: 3 }], true);
+  await f.state.openSettings();
+  f.state.settings.frame_interpolation = true;
+  f.state.settings.frame_interpolation_engine = "rife_vulkan";
+  await f.state.confirm();
+  assert.deepEqual(f.calls, ["export_project_materials", "pick", "export_project"]);
+  assert.deepEqual(f.batches[0].source, { draft: f.doc.title });
+  assert.deepEqual(f.exports[0].source, f.batches[0].source);
+  assert.deepEqual(f.exports[0].timeline.render_settings, plain(f.state.settings));
+  assert.deepEqual(f.exports[0].base, f.saved);
+  assert.deepEqual(f.doc.timeline.render_settings, { ...defaults(), resolution: "portrait" });
+  assert.deepEqual(JSON.parse(f.control.announced[0].metadata), { title: f.doc.title });
 });
 
 test("editor resolution previews immediately and persists through the output settings endpoint", async () => {

@@ -17,7 +17,7 @@
   let material: VideoItem | null = $state(null);
   let url = $state("");
   let error = $state("");
-  let creating = $state(false);
+  let openingEditor = $state(false);
   let video: HTMLVideoElement = $state();
   let player: HTMLElement = $state();
   let controls: MaterialPlaybackControls = $state();
@@ -33,19 +33,16 @@
     }
   });
 
-  async function createProject() {
-    if (!material || creating) return;
-    creating = true;
+  async function openEditor() {
+    if (!material || openingEditor) return;
+    openingEditor = true;
     try {
-      const project = await invoke<{ id: number }>("create_project", {
-        title: "",
-        materialIds: [material.id],
-      });
-      await invoke("open_project", { projectId: project.id });
+      video?.pause();
+      await invoke("open_material_editor", { materialIds: [material.id] });
     } catch (cause) {
-      alert("新建切片失败：" + cause);
+      alert("打开剪辑器失败：" + cause);
     } finally {
-      creating = false;
+      openingEditor = false;
     }
   }
 </script>
@@ -62,9 +59,9 @@
       {/if}
       {#snippet actions()}
         {#if material}
-          <button class="ui-btn ui-btn-sm" disabled={creating} onclick={createProject}>
+          <button class="ui-btn ui-btn-sm" disabled={openingEditor} onclick={openEditor}>
             <Clapperboard size={14} />
-            用整段素材新建切片
+            打开剪辑器
           </button>
         {/if}
       {/snippet}
