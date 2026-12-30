@@ -713,6 +713,17 @@
             <span class="drop-label">{insertion === preview.length ? "追加" : "插入"} · {formatTimecode(at)}</span>
           </div>
         {/if}
+        {#each highlightedRanges as range}
+          <div
+            class="cut-highlight"
+            aria-hidden="true"
+            style:left="{range.start * pxPerSecond}px"
+            style:width="{(range.end - range.start) * pxPerSecond}px"
+          ></div>
+        {/each}
+        {#if inPoint !== null && outPoint !== null && outPoint > inPoint}
+          <div class="range-span" style:left="{inPoint * pxPerSecond}px" style:width="{(outPoint - inPoint) * pxPerSecond}px" data-range-span></div>
+        {/if}
       </div>
       <div class="selection-status">
         {#if selected.size > 1}
@@ -725,18 +736,6 @@
       {/each}
       {#if snapTime !== null}
         <div class="snap-line" style:left="{snapTime * pxPerSecond}px"></div>
-      {/if}
-      {#each highlightedRanges as range}
-        <div
-          class="cut-highlight"
-          aria-hidden="true"
-          style:left="{range.start * pxPerSecond}px"
-          style:width="{(range.end - range.start) * pxPerSecond}px"
-          style:height="{RULER_HEIGHT + TRACK_HEIGHT}px"
-        ></div>
-      {/each}
-      {#if inPoint !== null && outPoint !== null && outPoint > inPoint}
-        <div class="range-span" style:left="{inPoint * pxPerSecond}px" style:width="{(outPoint - inPoint) * pxPerSecond}px" style:top="{RULER_HEIGHT}px" data-range-span></div>
       {/if}
       {#if inPoint !== null}
         {@render pointMark(inPoint, "in")}
@@ -905,10 +904,15 @@
     height: 100%;
   }
 
-  .clip {
+  .clip,
+  .cut-highlight,
+  .range-span {
     position: absolute;
     top: 4px;
     bottom: 4px;
+  }
+
+  .clip {
     left: calc(var(--start) * var(--pps) * 1px);
     width: max(3px, calc(var(--length) * var(--pps) * 1px));
     overflow: visible;
@@ -1115,8 +1119,6 @@
   .out-mark { color: #f97316; }
 
   .cut-highlight {
-    position: absolute;
-    top: 0;
     z-index: 10;
     min-width: 2px;
     pointer-events: none;
@@ -1126,8 +1128,6 @@
   }
 
   .range-span {
-    position: absolute;
-    bottom: 0;
     z-index: 1;
     background: rgb(34 197 94 / 12%);
     border-top: 1px solid rgb(34 197 94 / 55%);
