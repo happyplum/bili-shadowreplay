@@ -107,9 +107,9 @@ const current = computed(
     </div>
 
     <div class="range-actions">
-      <b>入点 / 出点</b>
-      <span class="tb-button">设入点</span>
-      <span class="tb-button">设出点</span>
+      <b>选区</b>
+      <span class="tb-button">入点</span>
+      <span class="tb-button">出点</span>
       <span class="tb-button">快速切片</span>
       <span class="tb-button">导出为素材</span>
     </div>

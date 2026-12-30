@@ -138,15 +138,15 @@ test("the one in point and out point land on the timeline as marks and export as
 
     // SC1: mark in at 5 s, move, mark out at 20 s.
     state.time = 5;
-    flushSync(() => button("设入点").click());
+    flushSync(() => button("入点").click());
     state.time = 20;
-    flushSync(() => button("设出点").click());
+    flushSync(() => button("出点").click());
     assert.deepEqual([state.inPoint, state.outPoint], [5, 20]);
     assert.deepEqual(marks(), { in: [5], out: [20], span: [[5, 15]] });
     state.time = 20;
     flushSync();
     assert.equal(exportButton().disabled, false);
-    assert.match(button("设入点").textContent, /0:0?5\.00/);
+    assert.match(button("入点").textContent, /0:0?5\.00/);
 
     // Scrubbing just beside the mark is precise. A drag on the mark preserves
     // the grab offset, previews before release, and doesn't change the clips.
@@ -177,14 +177,14 @@ test("the one in point and out point land on the timeline as marks and export as
 
     // SC2: re-marking replaces the earlier point; one mark each, never two.
     state.time = 8;
-    flushSync(() => button("设入点").click());
+    flushSync(() => button("入点").click());
     state.time = 30;
-    flushSync(() => button("设出点").click());
+    flushSync(() => button("出点").click());
     assert.deepEqual(marks(), { in: [8], out: [30], span: [[8, 22]] });
 
     // An out point before the in point is kept on the track, reported, and blocks export.
     state.time = 3;
-    flushSync(() => button("设出点").click());
+    flushSync(() => button("出点").click());
     assert.deepEqual(marks(), { in: [8], out: [3], span: [] });
     state.time = 3;
     flushSync();
@@ -197,7 +197,7 @@ test("the one in point and out point land on the timeline as marks and export as
 
     // Back to a valid window, then export: exactly that window is submitted.
     state.time = 30;
-    flushSync(() => button("设出点").click());
+    flushSync(() => button("出点").click());
     flushSync(() => exportButton().click());
     assert.deepEqual(submitted, []);
     assert.equal(button("快速打点").disabled, true);
@@ -209,13 +209,13 @@ test("the one in point and out point land on the timeline as marks and export as
     flushSync();
     assert.deepEqual(submitted, [{ ranges: [{ start: 8, end: 30 }], interpolate: true }]);
     // While the export runs, marking and exporting are locked.
-    assert.equal(button("设入点").disabled, true);
-    assert.equal(button("设出点").disabled, true);
+    assert.equal(button("入点").disabled, true);
+    assert.equal(button("出点").disabled, true);
     assert.equal(button("快速打点").disabled, true);
     assert.equal(doc.querySelector("[data-in-mark]").classList.contains("movable"), false);
     assert.match(doc.querySelector(".range-result").textContent, /正在导出/);
     state.time = 12;
-    flushSync(() => button("设入点").click());
+    flushSync(() => button("入点").click());
     assert.equal(state.inPoint, 8);
     assert.deepEqual(marks(), { in: [8], out: [30], span: [[8, 22]] });
   } finally {
@@ -258,9 +258,9 @@ test("quick cut creates an editable project even if the lossless export is block
     // Nothing marked: both disabled.
     assert.equal(quick().disabled, true);
     state.time = 5;
-    flushSync(() => byText("设入点").click());
+    flushSync(() => byText("入点").click());
     state.time = 20;
-    flushSync(() => byText("设出点").click());
+    flushSync(() => byText("出点").click());
     // A plain window: both routes open, and the quick cut is the primary one.
     assert.equal(quick().disabled, false);
     assert.equal(exportBtn().disabled, false);
@@ -281,7 +281,7 @@ test("quick cut creates an editable project even if the lossless export is block
     assert.equal(byText("查看任务"), undefined);
     assert.ok(byText("打开切片"));
     assert.deepEqual([state.inPoint, state.outPoint], [null, null]);
-    assert.equal(byText("设入点").disabled, false);
+    assert.equal(byText("入点").disabled, false);
   } finally {
     await unmount(toolbar).catch(() => {});
     host.remove();

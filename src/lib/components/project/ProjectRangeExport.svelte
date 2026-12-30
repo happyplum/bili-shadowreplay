@@ -241,10 +241,10 @@
         class:active={inPoint !== null}
         disabled={!canMark}
         aria-keyshortcuts="["
-        title="在播放头处设入点，再次设置会覆盖（[）"
+        title="将播放头位置设为选区入点（[）"
         onclick={markIn}
       >
-        设入点
+        入点
         <kbd>[</kbd>
         <span class="range-value" data-in-point>{inPoint === null ? "" : formatTimecode(inPoint, 2)}</span>
       </button>
@@ -254,10 +254,10 @@
         class:active={outPoint !== null}
         disabled={!canMark}
         aria-keyshortcuts="]"
-        title="在播放头处设出点，再次设置会覆盖（]）"
+        title="将播放头位置设为选区出点（]）"
         onclick={markOut}
       >
-        设出点
+        出点
         <kbd>]</kbd>
         <span class="range-value" data-out-point>{outPoint === null ? "" : formatTimecode(outPoint, 2)}</span>
       </button>
