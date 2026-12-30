@@ -881,7 +881,7 @@
           <StickerPanel
             active={show && panel === "sticker"}
             bind:group={stickerGroup}
-            onPick={(sticker, size) => addSticker(sticker.src, size)}
+            onPick={addSticker}
           />
         </div>
       </div>

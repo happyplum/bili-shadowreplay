@@ -1,9 +1,7 @@
 <script lang="ts">
   import { ImagePlus, Loader2, X } from "lucide-svelte";
   import {
-    builtinStickerRef,
     CALLOUTS,
-    customStickerRef,
     deleteCustomSticker,
     importSticker,
     loadCustomStickers,
@@ -16,11 +14,7 @@
     /** Paste images only while the editor is open. */
     active: boolean;
     group: string;
-    /**
-     * `src` is the image's URL and `ref` names it for good, as kept in
-     * projects; `size` is for pictures that should start larger than an emoji.
-     */
-    onPick: (sticker: { src: string; ref: string }, size?: number) => void;
+    onPick: (src: string, size?: number) => void;
   }
 
   const EMPHASIS = "强调";
@@ -142,7 +136,7 @@
               {@const id = `art-${theme}-${art}`}
               <button type="button" class="aspect-square rounded-lg p-1.5 focus-visible:outline-accent"
                 style:background={palette.background} title={label} aria-label={`添加${palette.label}插画：${label}`}
-                onclick={() => onPick({ src: stickerUrl(id), ref: builtinStickerRef(id) }, 680)}>
+                onclick={() => onPick(stickerUrl(id), 680)}>
                 <img src={stickerUrl(id)} alt="" class="h-full w-full" draggable="false" loading="lazy" />
               </button>
             {/each}
@@ -156,7 +150,7 @@
         <button
           type="button"
           class="flex flex-col items-center rounded-[8px] bg-control/60 px-1 pb-2 text-[12px] text-fg-secondary transition-colors hover:bg-control-hover focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent"
-          onclick={() => onPick({ src: stickerUrl(sticker.id), ref: sticker.ref })}
+          onclick={() => onPick(stickerUrl(sticker.id))}
         >
           <span class="relative flex aspect-square w-full items-center justify-center">
             <span class="absolute h-1/4 w-1/4 rounded-full bg-fg-muted/30"></span>
@@ -190,7 +184,7 @@
             type="button"
             class="flex h-full w-full items-center justify-center rounded-[8px] bg-control/60 p-1 transition-colors hover:bg-control-hover focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent"
             aria-label="添加贴纸"
-            onclick={() => onPick({ src: sticker.url, ref: customStickerRef(sticker) }, 420)}
+            onclick={() => onPick(sticker.url, 420)}
           >
             <img
               src={sticker.url}
@@ -245,7 +239,7 @@
           class="flex aspect-square items-center justify-center rounded-[8px] transition-[background-color,transform] hover:scale-110 hover:bg-control-hover focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent"
           title={sticker.glyph}
           aria-label={sticker.name}
-          onclick={() => onPick({ src: stickerUrl(sticker.id), ref: builtinStickerRef(sticker.id) })}
+          onclick={() => onPick(stickerUrl(sticker.id))}
         >
           <img src={stickerUrl(sticker.id)} alt="" class="h-7 w-7" loading="lazy" decoding="async" draggable="false" />
         </button>

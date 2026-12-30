@@ -275,12 +275,6 @@ export interface ProgressUpdate {
   progress?: StageProgress;
 }
 
-export interface ProgressFinished {
-  id: string;
-  success: boolean;
-  message: string;
-}
-
 export function generateEventId() {
   return Math.random().toString(36).substring(2, 15);
 }
