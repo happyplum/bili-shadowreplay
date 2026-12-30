@@ -18,7 +18,9 @@
   import BatchActionLayout from "../lib/components/BatchActionLayout.svelte";
   import DeleteConfirmModal from "../lib/components/DeleteConfirmModal.svelte";
   import UploadEditor from "../lib/components/upload/UploadEditor.svelte";
-  import UploadPreview from "../lib/components/upload/UploadPreview.svelte";
+  import PreviewThumbnail from "../lib/components/PreviewThumbnail.svelte";
+  import VideoPreview from "../lib/components/VideoPreview.svelte";
+  import { uploadPreview, type PreviewSource } from "../lib/video-preview";
   import UploadSourceDialog from "../lib/components/upload/UploadSourceDialog.svelte";
   import { invoke, withOutputCovers } from "../lib/invoker";
   import { loadBilibiliAccountOptions, type AccountOption } from "../lib/account-options";
@@ -73,7 +75,7 @@
   let showSourceDialog = $state(false);
   let editingId: number | null = $state(null);
   let preview: UploadItem | null = $state(null);
-  let playback = $state.raw<UploadItem | null>(null);
+  let playback = $state.raw<PreviewSource | null>(null);
   let draftRequest = 0;
   const selectedUploads = new SvelteSet<number>();
   let uploadsToDelete: UploadRow[] | null = $state(null);
@@ -361,25 +363,17 @@
                   </td>
                   <td class="px-4 py-2.5">
                     <div class="flex items-center gap-3">
-                      <button
-                        type="button"
-                        class="group/cover relative flex h-10 w-16 shrink-0 items-center justify-center overflow-hidden rounded-[6px] border border-line bg-sunken focus-visible:outline-accent"
-                        title={previewBlocked || "播放预览"}
-                        aria-label={`封面预览「${upload.title}」`}
-                        disabled={!!previewBlocked}
-                        onclick={() => (playback = upload)}
+                      <PreviewThumbnail
+                        label={`封面预览「${upload.title}」`}
+                        disabledReason={previewBlocked}
+                        onclick={() => (playback = uploadPreview(upload))}
                       >
                         {#if upload.coverUrl}
                           <img src={upload.coverUrl} alt="封面" class="h-full w-full object-cover" />
                         {:else if previewBlocked}
                           <Upload class="h-4 w-4 text-fg-faint" />
                         {/if}
-                        {#if !previewBlocked}
-                          <span class="absolute grid h-5 w-5 place-items-center rounded-full bg-black/55 text-white transition-colors group-hover/cover:bg-black/75 group-focus-visible/cover:bg-black/75">
-                            <Play class="ml-px h-3 w-3" fill="currentColor" />
-                          </span>
-                        {/if}
-                      </button>
+                      </PreviewThumbnail>
                       <button
                         type="button"
                         class="min-w-0 flex-1 text-left"
@@ -446,7 +440,7 @@
                         title={previewBlocked || "预览"}
                         aria-label={`预览「${upload.title}」`}
                         disabled={!!previewBlocked}
-                        onclick={() => (playback = upload)}
+                        onclick={() => (playback = uploadPreview(upload))}
                       >
                         <Play class="h-3.5 w-3.5 text-accent-fg" />
                       </button>
@@ -493,7 +487,7 @@
 </BatchActionLayout>
 
 {#if playback}
-  <UploadPreview upload={playback} onClose={() => (playback = null)} />
+  <VideoPreview source={playback} label="投稿预览" onClose={() => (playback = null)} />
 {/if}
 
 {#if showSourceDialog}

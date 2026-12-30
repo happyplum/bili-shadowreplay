@@ -1,23 +1,24 @@
 <script lang="ts">
   import { X } from "lucide-svelte";
   import { onMount } from "svelte";
-  import { mountToViewport } from "../../actions/mountToViewport";
-  import { trapFocus } from "../../focus-trap";
-  import type { RenderResolution, UploadItem } from "../../interface";
-  import { invoke } from "../../invoker";
-  import { pageVisibility } from "../../page-visibility";
-  import { createPreviewAudio, ProjectPreviewPlayer } from "../../project-playback";
-  import { renderDimensions } from "../../project-timeline";
-  import MaterialPlaybackControls from "../MaterialPlaybackControls.svelte";
-  import { projectPlayback, sourceVideoUrl } from "./upload-media";
+  import { mountToViewport } from "../actions/mountToViewport";
+  import { trapFocus } from "../focus-trap";
+  import type { RenderResolution } from "../interface";
+  import { invoke } from "../invoker";
+  import { pageVisibility } from "../page-visibility";
+  import { createPreviewAudio, ProjectPreviewPlayer } from "../project-playback";
+  import { renderDimensions } from "../project-timeline";
+  import { projectPlayback, type PreviewSource } from "../video-preview";
+  import MaterialPlaybackControls from "./MaterialPlaybackControls.svelte";
 
   interface Props {
-    upload: UploadItem;
-    resolution?: RenderResolution;
+    source: PreviewSource;
+    label?: string;
     onClose: () => void;
   }
 
-  let { upload, resolution, onClose }: Props = $props();
+  let { source, label, onClose }: Props = $props();
+  let resolution: RenderResolution = "original";
   const visible = pageVisibility();
   let first: HTMLVideoElement;
   let second: HTMLVideoElement;
@@ -36,8 +37,7 @@
 
   function setCanvas() {
     if (aspect || !first.videoWidth) return;
-    const size = renderDimensions(upload.source === "project"
-      ? resolution ?? upload.render_settings.resolution : "original", first.videoWidth, first.videoHeight);
+    const size = renderDimensions(resolution, first.videoWidth, first.videoHeight);
     aspect = size.width / size.height;
   }
 
@@ -52,9 +52,10 @@
     let player: ProjectPreviewPlayer | undefined;
 
     async function start() {
-      if (upload.source === "project") {
-        const { voices, segments, materialIds } = await projectPlayback(upload.source_id);
+      if (source.kind === "project") {
+        const { voices, segments, materialIds, resolution: savedResolution } = await projectPlayback(source.id);
         if (closed) return;
+        resolution = source.resolution ?? savedResolution;
         const audio = createPreviewAudio();
         const cut = new ProjectPreviewPlayer(first, second, audio);
         player = cut;
@@ -68,9 +69,9 @@
         }).then(({ video_starts }) => cut.setVideoStarts(video_starts))
           .catch((cause) => console.warn("读取切片画面起点失败", cause));
       } else {
-        const url = await sourceVideoUrl(upload);
+        const url = await source.url();
         if (closed) return;
-        if (!url) throw new Error("找不到投稿来源文件。");
+        if (!url) throw new Error("找不到视频源文件。");
         first.src = url;
         media = first;
       }
@@ -112,13 +113,13 @@
     class:fullscreen
     role="dialog"
     aria-modal="true"
-    aria-label="投稿预览"
+    aria-label={label ?? (source.kind === "project" ? "切片预览" : "素材预览")}
   >
     {#if !fullscreen}
       <div class="ui-modal-header">
-        <h3 class="truncate" title={upload.source_title}>{upload.source_title || "投稿预览"}</h3>
+        <h3 class="truncate" title={source.title}>{source.title}</h3>
         <span class="ml-auto shrink-0 text-[11px] font-normal text-fg-muted">
-          {upload.source === "project" ? "本地切片预览 · 不含补帧" : "本地视频预览"}
+          {source.kind === "project" ? "本地切片预览 · 不含补帧" : "本地视频预览"}
         </span>
         <button type="button" class="ui-btn ui-btn-icon ui-btn-ghost" aria-label="关闭预览" onclick={onClose}>
           <X class="h-4 w-4" />

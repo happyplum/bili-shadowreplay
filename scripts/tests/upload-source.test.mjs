@@ -16,11 +16,7 @@ before(async () => {
       name: "upload-source-fixture", enforce: "pre",
       resolveId(id) { if ([entry, "../../invoker", "@tauri-apps/plugin-dialog", "lucide-svelte"].includes(id)) return `\0${id}`; },
       load(id) {
-        if (id === "\0lucide-svelte") return `
-          const icon = () => {};
-          export { icon as Clapperboard, icon as FileVideo, icon as Film, icon as FolderOpen,
-            icon as Loader2, icon as RefreshCw, icon as Search, icon as X };
-        `;
+        if (id === "\0lucide-svelte") return { code: "export default new Proxy({}, { get: () => () => {} });", syntheticNamedExports: true };
         if (id === "\0@tauri-apps/plugin-dialog") return "export const open = window.openDialog;";
         if (id === "\0../../invoker") return "export const invoke = window.invoke, withOutputCovers = async rows => rows;";
         if (id === `\0${entry}`) return `
@@ -44,6 +40,7 @@ async function picker(t, { openDialog, invoke = async () => [] } = {}) {
   });
   t.after(() => window.close());
   const picked = [], alerts = [];
+  window.__TAURI_OS_PLUGIN_INTERNALS__ = { platform: "windows" };
   window.pick = async pick => picked.push(pick.source === "file" ? pick.file : [pick.source, pick.item.id]);
   window.alert = message => alerts.push(message);
   window.openDialog = openDialog;

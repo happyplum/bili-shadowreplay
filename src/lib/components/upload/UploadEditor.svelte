@@ -46,8 +46,9 @@
   import TagInput from "../TagInput.svelte";
   import RenderSettingsFields from "../RenderSettingsFields.svelte";
   import UploadDestination from "./UploadDestination.svelte";
-  import UploadPreview from "./UploadPreview.svelte";
-  import { sourceVideoUrl } from "./upload-media";
+  import PreviewThumbnail from "../PreviewThumbnail.svelte";
+  import VideoPreview from "../VideoPreview.svelte";
+  import { sourceVideoUrl, uploadPreview, type PreviewSource } from "../../video-preview";
 
   interface Props {
     upload: UploadItem;
@@ -75,7 +76,7 @@
   let editorProject: CoverProject | null = $state.raw(null);
   let openingCover = $state(false);
   let showCoverEditor = $state(false);
-  let showPlayback = $state(false);
+  let playback = $state.raw<PreviewSource | null>(null);
   let coverUrl = $state("");
   let coverFailed = $state(false);
   let videoUrl = $state("");
@@ -84,6 +85,7 @@
 
   let editable = $derived(isUploadEditable(upload));
   let busy = $derived(saving || posting || openingCover);
+  let previewBlocked = $derived(upload.source_state === "missing" ? "投稿来源不可用" : busy ? "请等待当前操作完成" : "");
   let originalProfile = $derived(parseProfile(base.profile));
   let originalSettings = $derived(normalizeRenderSettings(base.render_settings));
   let settingsChanged = $derived(base.source === "project" && JSON.stringify(renderSettings) !== JSON.stringify(originalSettings));
@@ -206,6 +208,10 @@
     covers = images;
   }
 
+  function previewVideo() {
+    playback = uploadPreview(upload, renderSettings.resolution);
+  }
+
   async function openCover() {
     if (busy) return;
     openingCover = true;
@@ -262,7 +268,7 @@
 
 <svelte:window
   onkeydown={(event) => {
-    if (pageVisible() && event.key === "Escape" && !event.defaultPrevented && !event.isComposing && !showCoverEditor && !showPlayback) {
+    if (pageVisible() && event.key === "Escape" && !event.defaultPrevented && !event.isComposing && !showCoverEditor && !playback) {
       event.preventDefault();
       if (confirmClose) void continueEditing();
       else {
@@ -280,7 +286,7 @@
   <div
     use:trapFocus={{ active: pageVisible(), initial: () => (editable ? titleInput : closeButton) }}
     class="ui-modal upload-sheet"
-    inert={showPlayback}
+    inert={!!playback}
     role="dialog"
     aria-modal="true"
     aria-labelledby="upload-editor-title"
@@ -362,16 +368,22 @@
         <aside class="media-column" aria-label="视频来源与封面">
           <section>
             <h4 class="field-label">{append ? "分 P 预览" : "视频封面"}</h4>
-            <div class="cover-frame">
+            <PreviewThumbnail
+              class="aspect-video w-full"
+              label={`封面预览「${upload.source_title || "未命名"}」`}
+              disabledReason={previewBlocked}
+              large
+              onclick={previewVideo}
+            >
               {#if coverUrl && !coverFailed}
-                <img src={coverUrl} alt="视频封面" onerror={() => (coverFailed = true)} />
+                <img class="h-full w-full object-cover" src={coverUrl} alt="视频封面" onerror={() => (coverFailed = true)} />
               {:else}
-                <div class="empty-frame">
-                  <Picture size={28} strokeWidth={1.3} />
+                <span class="empty-frame" class:pt-14={!previewBlocked}>
+                  {#if previewBlocked}<Picture size={28} strokeWidth={1.3} />{/if}
                   <span>{append ? "暂无预览" : "尚未设置封面"}</span>
-                </div>
+                </span>
               {/if}
-            </div>
+            </PreviewThumbnail>
             {#if append}
               <p class="ui-hint mt-2">新分 P 排在末尾，原封面和稿件信息不变。</p>
             {:else if editable}
@@ -385,9 +397,7 @@
           <section class="source-block">
             <div class="mb-2 flex items-center justify-between gap-2">
               <h4 class="field-label"><SourceIcon size={15} />{sourceLabels[upload.source]}来源</h4>
-              <button type="button" class="ui-btn ui-btn-sm"
-                disabled={busy || upload.source_state === "missing"}
-                onclick={() => (showPlayback = true)}>
+              <button type="button" class="ui-btn ui-btn-sm" disabled={!!previewBlocked} onclick={previewVideo}>
                 <Play size={13} class="text-accent-fg" />预览
               </button>
             </div>
@@ -521,8 +531,8 @@
   </div>
 </div>
 
-{#if showPlayback}
-  <UploadPreview {upload} resolution={renderSettings.resolution} onClose={() => (showPlayback = false)} />
+{#if playback}
+  <VideoPreview source={playback} label="投稿预览" onClose={() => (playback = null)} />
 {/if}
 {#if showCoverEditor}
   <CoverEditor
@@ -573,20 +583,15 @@
   .copy-column :global(.ui-input), .account-block select { font-size: 13px; }
   .copy-column :global(select.ui-input) { height: 32px; }
   .field-label { margin-bottom: 8px; font-size: 13px; font-weight: 600; }
-  .cover-frame {
-    aspect-ratio: 16 / 9;
-    overflow: hidden;
-    border-radius: 8px;
-    background: #273343;
-    color: #dce4ef;
-  }
-  .cover-frame img { width: 100%; height: 100%; object-fit: cover; }
   .empty-frame {
     display: grid;
     align-content: center;
     justify-items: center;
     gap: 8px;
     height: 100%;
+    width: 100%;
+    background-color: #273343;
+    color: #dce4ef;
     font-size: 12px;
     background-image: linear-gradient(to right, transparent calc(100% - 1px), #ffffff12 0),
       linear-gradient(to bottom, transparent calc(100% - 1px), #ffffff12 0);
