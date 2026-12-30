@@ -1,7 +1,7 @@
 use thiserror::Error;
 
 #[derive(Error, Debug)]
-pub enum RecorderError {
+pub enum PublishError {
     #[error("IO error: {0}")]
     IoError(#[from] std::io::Error),
     #[error("Invalid cookies")]

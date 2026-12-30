@@ -441,7 +441,7 @@ pub(super) async fn create_upload_draft(state: &State, args: &Value) -> Result<V
             .await
             .map_err(|_| format!("No Bilibili account with UID {uid}"))?;
     }
-    let mut profile = to_value(recorder::platforms::bilibili::profile::Profile::default())?;
+    let mut profile = to_value(bili_publish::profile::Profile::default())?;
     apply_profile_fields(args, &mut profile);
     let view = handlers::upload::create_upload(
         state,
@@ -550,17 +550,13 @@ mod tests {
 
     #[test]
     fn profile_fields_patch_only_what_is_given() {
-        let mut profile =
-            to_value(recorder::platforms::bilibili::profile::Profile::default()).unwrap();
+        let mut profile = to_value(bili_publish::profile::Profile::default()).unwrap();
         apply_profile_fields(&json!({ "title": "高光", "tid": 171 }), &mut profile);
         assert_eq!(profile["title"], "高光");
         assert_eq!(profile["tid"], 171);
         assert_eq!(profile["copyright"], 1);
         assert_eq!(profile["desc"], "");
-        assert!(
-            serde_json::from_value::<recorder::platforms::bilibili::profile::Profile>(profile)
-                .is_ok()
-        );
+        assert!(serde_json::from_value::<bili_publish::profile::Profile>(profile).is_ok());
     }
 
     #[test]

@@ -1,13 +1,9 @@
 use crate::database::account::AccountRow;
 use crate::state::State;
 use crate::state_type;
+use bili_publish::account::Account;
+use bili_publish::api::{self, QrInfo, QrStatus};
 use chrono::Utc;
-use recorder::account::Account;
-use recorder::platforms::bilibili;
-use recorder::platforms::bilibili::api::UserInfoCache;
-use recorder::platforms::bilibili::api::{QrInfo, QrStatus};
-use recorder::UserInfo;
-
 use reqwest::header::HeaderValue;
 #[cfg(not(test))]
 use tauri::State as TauriState;
@@ -31,12 +27,10 @@ fn get_item_from_cookies(name: &str, cookies: &str) -> Result<String, String> {
 
 fn lookup_account(cookies: &str) -> Result<Account, String> {
     Ok(Account {
-        platform: "bilibili".to_string(),
         cookies: cookies.to_string(),
         csrf: get_item_from_cookies("bili_jct", cookies)
             .map_err(|_| "Invalid bilibili cookies".to_string())?,
         id: get_item_from_cookies("DedeUserID", cookies)?,
-        ..Default::default()
     })
 }
 
@@ -54,23 +48,15 @@ pub async fn add_account(
         .map_err(|e| format!("Invalid cookies: {e}"))?;
     let account = lookup_account(cookies)?;
     let client = reqwest::Client::new();
-    let info = bilibili::api::get_user_info(&client, &account, &account.id)
+    let info = api::get_user_info(&client, &account, &account.id)
         .await
         .map_err(|e| e.to_string())?;
-    let user_info = UserInfo {
-        user_id: info.user_id,
-        user_name: info.user_name,
-        user_avatar: info.user_avatar_url,
-    };
-    if let Err(error) = state.db.save_user_info(&user_info).await {
-        log::warn!("Failed to persist Bilibili user info: {error}");
-    }
 
     let row = AccountRow {
-        platform: account.platform,
-        uid: user_info.user_id,
-        name: user_info.user_name,
-        avatar: user_info.user_avatar,
+        platform,
+        uid: info.user_id,
+        name: info.user_name,
+        avatar: info.user_avatar_url,
         csrf: account.csrf,
         cookies: account.cookies,
         created_at: Utc::now().to_rfc3339(),
@@ -90,14 +76,14 @@ pub async fn remove_account(
     }
     let account = state.db.get_account(&platform, &uid).await?;
     let client = reqwest::Client::new();
-    let _ = bilibili::api::logout(&client, &account.to_account()).await;
+    let _ = api::logout(&client, &account.to_account()).await;
     Ok(state.db.remove_account(&platform, &uid).await?)
 }
 
 #[cfg_attr(not(test), tauri::command)]
 pub async fn get_qr_status(_state: state_type!(), qrcode_key: &str) -> Result<QrStatus, ()> {
     let client = reqwest::Client::new();
-    match bilibili::api::get_qr_status(&client, qrcode_key).await {
+    match api::get_qr_status(&client, qrcode_key).await {
         Ok(qr_status) => Ok(qr_status),
         Err(_e) => Err(()),
     }
@@ -106,7 +92,7 @@ pub async fn get_qr_status(_state: state_type!(), qrcode_key: &str) -> Result<Qr
 #[cfg_attr(not(test), tauri::command)]
 pub async fn get_qr(_state: state_type!()) -> Result<QrInfo, ()> {
     let client = reqwest::Client::new();
-    match bilibili::api::get_qr(&client).await {
+    match api::get_qr(&client).await {
         Ok(qr_info) => Ok(qr_info),
         Err(_e) => Err(()),
     }
@@ -119,12 +105,9 @@ mod tests {
     #[test]
     fn lookup_account_for_bilibili_fills_id_and_csrf() {
         let account = lookup_account("DedeUserID=42; bili_jct=csrf-token").unwrap();
-        assert_eq!(account.platform, "bilibili");
         assert_eq!(account.id, "42");
         assert_eq!(account.csrf, "csrf-token");
         assert_eq!(account.cookies, "DedeUserID=42; bili_jct=csrf-token");
-        assert!(account.name.is_empty());
-        assert!(account.avatar.is_empty());
     }
 
     #[test]

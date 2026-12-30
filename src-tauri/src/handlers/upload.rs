@@ -4,9 +4,9 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
+use bili_publish::api::creator::{ArchivePage, Creator, Season};
+use bili_publish::profile::Profile;
 use chrono::Local;
-use recorder::platforms::bilibili::api::creator::{ArchivePage, Creator, Season};
-use recorder::platforms::bilibili::profile::Profile;
 use serde::Serialize;
 use serde_json::json;
 use tokio::sync::oneshot;
@@ -717,7 +717,7 @@ mod tests {
     #[tokio::test]
     async fn upload_task_reports_the_file_being_transferred() {
         use crate::database::account::AccountRow;
-        use recorder::platforms::bilibili::profile::{Archive, UploadTarget};
+        use bili_publish::profile::{Archive, UploadTarget};
 
         let root = tempfile::tempdir().unwrap();
         let state = crate::state::test_state(root.path()).await;

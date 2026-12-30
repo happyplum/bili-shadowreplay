@@ -4,9 +4,8 @@ use crate::ffmpeg;
 use crate::ffmpeg::runner::TempArtifact;
 use crate::progress::progress_reporter::{ProgressReporter, ProgressReporterTrait};
 use base64::Engine;
+use bili_publish::profile::{Profile, UploadTarget};
 use chrono::{Local, Utc};
-use recorder::platforms::bilibili;
-use recorder::platforms::bilibili::profile::{Profile, UploadTarget};
 use std::path::{Path, PathBuf};
 use tokio::fs::File;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -567,7 +566,7 @@ pub(crate) async fn upload_video_file(
     cover43_path: Option<&Path>,
     mut profile: Profile,
 ) -> Result<PostedVideo, UploadError> {
-    use bilibili::api::SubmitError;
+    use bili_publish::api::SubmitError;
 
     let account = state
         .db
@@ -576,17 +575,17 @@ pub(crate) async fn upload_video_file(
         .map_err(String::from)?
         .to_account();
     let client = upload_client()?;
-    let creator = bilibili::api::creator::Creator::new(&client, &account);
+    let creator = bili_publish::api::creator::Creator::new(&client, &account);
     if !profile.is_append() {
         reporter.update("正在上传封面").await;
         let cover_base64 = cover_data_url(cover_path).await?;
-        profile.cover = bilibili::api::upload_cover(&client, &account, &cover_base64)
+        profile.cover = bili_publish::api::upload_cover(&client, &account, &cover_base64)
             .await
             .map_err(|e| format!("封面上传失败：{e}"))?;
         // Without it Bilibili crops the 16:9 cover, so a failure is not fatal.
         if let Some(path) = cover43_path {
             profile.cover43 = match cover_data_url(path).await {
-                Ok(data) => bilibili::api::upload_cover(&client, &account, &data)
+                Ok(data) => bili_publish::api::upload_cover(&client, &account, &data)
                     .await
                     .inspect_err(|e| log::warn!("Failed to upload the 4:3 cover: {e}"))
                     .ok(),
@@ -597,7 +596,7 @@ pub(crate) async fn upload_video_file(
 
     // prepare_video transfers the entire file, including all upload chunks.
     reporter.update("正在上传视频").await;
-    let video = bilibili::api::prepare_video(&client, &account, file)
+    let video = bili_publish::api::prepare_video(&client, &account, file)
         .await
         .map_err(|e| format!("视频上传失败：{e}"))?;
     let editing = match &profile.target {
@@ -627,7 +626,7 @@ pub(crate) async fn upload_video_file(
             "正在提交新稿件"
         })
         .await;
-    match bilibili::api::submit_video(&client, request, editing).await {
+    match bili_publish::api::submit_video(&client, request, editing).await {
         Ok(ret) => {
             // The video is already posted. A placement failure must never
             // allow another submission of the same file.
@@ -720,15 +719,6 @@ pub async fn get_all_videos(state: state_type!()) -> Result<Vec<VideoRow>, Strin
 }
 
 #[cfg_attr(not(test), tauri::command)]
-pub async fn get_video_cover(state: state_type!(), id: i64) -> Result<String, String> {
-    state
-        .db
-        .get_video_cover(id)
-        .await
-        .map_err(|e| e.to_string())
-}
-
-#[cfg_attr(not(test), tauri::command)]
 pub async fn delete_video(state: state_type!(), id: i64) -> Result<(), String> {
     let _operation = crate::material::output_operation().await;
     let video = state.db.get_video(id).await?;
@@ -756,13 +746,13 @@ pub async fn delete_video(state: state_type!(), id: i64) -> Result<(), String> {
 #[cfg_attr(not(test), tauri::command)]
 pub async fn get_video_typelist(
     state: state_type!(),
-) -> Result<Vec<bilibili::response::Typelist>, String> {
+) -> Result<Vec<bili_publish::response::Typelist>, String> {
     let account = state.db.get_account_by_platform("bilibili").await?;
     #[cfg(feature = "e2e")]
     let client = upload_client()?;
     #[cfg(not(feature = "e2e"))]
     let client = reqwest::Client::new();
-    match bilibili::api::get_video_typelist(&client, &account.to_account()).await {
+    match bili_publish::api::get_video_typelist(&client, &account.to_account()).await {
         Ok(typelist) => Ok(typelist),
         Err(e) => Err(e.to_string()),
     }

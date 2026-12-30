@@ -1,6 +1,7 @@
 //! Account-scoped Bilibili creator-center destinations.
-use super::{generate_user_agent_header, upload_json, Account, Client};
-use crate::platforms::bilibili::profile::{Archive, NamedId, Profile, UploadTarget, Video};
+use super::{upload_json, Account, Client};
+use crate::profile::{Archive, NamedId, Profile, UploadTarget, Video};
+use crate::user_agent_generator::random_user_agent_headers;
 use reqwest::{Method, Request, RequestBuilder};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -36,7 +37,7 @@ impl<'a> Creator<'a> {
     fn request(&self, method: Method, path: &str) -> RequestBuilder {
         self.client
             .request(method, format!("{}{path}", self.host))
-            .headers(generate_user_agent_header())
+            .headers(random_user_agent_headers())
             .header("cookie", &self.account.cookies)
             .header("referer", "https://member.bilibili.com/")
             .timeout(Duration::from_secs(30))
@@ -367,7 +368,6 @@ mod tests {
             id: "42".into(),
             cookies: "example=42".into(),
             csrf: "example".into(),
-            ..Default::default()
         }
     }
 

@@ -5,10 +5,8 @@ use super::response::PostVideoMetaResponse;
 use super::response::PreuploadResponse;
 use super::response::VideoSubmitData;
 use crate::account::Account;
-use crate::errors::RecorderError;
-use crate::utils::user_agent_generator;
-use crate::UserInfo as RecorderUserInfo;
-use async_trait::async_trait;
+use crate::errors::PublishError;
+use crate::user_agent_generator::random_user_agent_headers;
 use pct_str::PctString;
 use pct_str::URIReserved;
 use regex::Regex;
@@ -56,12 +54,12 @@ struct UploadParams<'a> {
 }
 
 impl UploadParams<'_> {
-    fn chunk_count(&self) -> Result<usize, RecorderError> {
+    fn chunk_count(&self) -> Result<usize, PublishError> {
         let size = self.preupload_response.chunk_size as u64;
         if self.file_size == 0 || size == 0 {
-            return Err(RecorderError::InvalidValue);
+            return Err(PublishError::InvalidValue);
         }
-        usize::try_from(self.file_size.div_ceil(size)).map_err(|_| RecorderError::InvalidValue)
+        usize::try_from(self.file_size.div_ceil(size)).map_err(|_| PublishError::InvalidValue)
     }
 }
 
@@ -71,13 +69,6 @@ pub struct UserInfo {
     pub user_name: String,
     pub user_sign: String,
     pub user_avatar_url: String,
-}
-
-/// Saved Bilibili account profiles.
-#[async_trait]
-pub trait UserInfoCache: Send + Sync {
-    async fn get_user_info(&self, user_id: &str) -> Result<Option<RecorderUserInfo>, String>;
-    async fn save_user_info(&self, user_info: &RecorderUserInfo) -> Result<(), String>;
 }
 
 #[derive(Default, Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -94,15 +85,11 @@ pub struct QrStatus {
     pub cookies: String,
 }
 
-fn generate_user_agent_header() -> reqwest::header::HeaderMap {
-    user_agent_generator::random_user_agent_headers()
-}
-
-fn account_headers(cookies: &str) -> Result<header::HeaderMap, RecorderError> {
-    let mut headers = generate_user_agent_header();
+fn account_headers(cookies: &str) -> Result<header::HeaderMap, PublishError> {
+    let mut headers = random_user_agent_headers();
     headers.insert(
         header::COOKIE,
-        cookies.parse().map_err(|_| RecorderError::InvalidCookies)?,
+        cookies.parse().map_err(|_| PublishError::InvalidCookies)?,
     );
     Ok(headers)
 }
@@ -120,13 +107,13 @@ mod account_header_tests {
         }
         assert!(matches!(
             account_headers("a=1\r\n"),
-            Err(RecorderError::InvalidCookies)
+            Err(PublishError::InvalidCookies)
         ));
     }
 }
 
-pub async fn get_qr(client: &Client) -> Result<QrInfo, RecorderError> {
-    let headers = generate_user_agent_header();
+pub async fn get_qr(client: &Client) -> Result<QrInfo, PublishError> {
+    let headers = random_user_agent_headers();
     let res: serde_json::Value = client
         .get(format!(
             "{}/x/passport-login/web/qrcode/generate",
@@ -140,17 +127,17 @@ pub async fn get_qr(client: &Client) -> Result<QrInfo, RecorderError> {
     Ok(QrInfo {
         oauth_key: res["data"]["qrcode_key"]
             .as_str()
-            .ok_or(RecorderError::InvalidValue)?
+            .ok_or(PublishError::InvalidValue)?
             .to_string(),
         url: res["data"]["url"]
             .as_str()
-            .ok_or(RecorderError::InvalidValue)?
+            .ok_or(PublishError::InvalidValue)?
             .to_string(),
     })
 }
 
-pub async fn get_qr_status(client: &Client, qrcode_key: &str) -> Result<QrStatus, RecorderError> {
-    let headers = generate_user_agent_header();
+pub async fn get_qr_status(client: &Client, qrcode_key: &str) -> Result<QrStatus, PublishError> {
+    let headers = random_user_agent_headers();
     let res: serde_json::Value = client
         .get(format!(
             "{}/x/passport-login/web/qrcode/poll?qrcode_key={qrcode_key}",
@@ -166,26 +153,26 @@ pub async fn get_qr_status(client: &Client, qrcode_key: &str) -> Result<QrStatus
     if code == 0 {
         let login_url = res["data"]["url"]
             .as_str()
-            .ok_or(RecorderError::InvalidValue)?;
+            .ok_or(PublishError::InvalidValue)?;
         cookies = resolve_qr_login(login_url).await?;
     }
     Ok(QrStatus { code, cookies })
 }
 
 /// Exchange the ticket URL returned by QR polling for account cookies.
-async fn resolve_qr_login(login_url: &str) -> Result<String, RecorderError> {
+async fn resolve_qr_login(login_url: &str) -> Result<String, PublishError> {
     let client = Client::builder()
         .redirect(redirect::Policy::none())
         .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36")
         .build()?;
-    let mut current_url = Url::parse(login_url).map_err(|error| RecorderError::ApiError {
+    let mut current_url = Url::parse(login_url).map_err(|error| PublishError::ApiError {
         error: format!("QR login returned an invalid URL: {error}"),
     })?;
     let mut cookie_values = HashMap::new();
 
     for redirect_count in 0..=QR_LOGIN_MAX_REDIRECTS {
         if current_url.scheme() != "https" {
-            return Err(RecorderError::ApiError {
+            return Err(PublishError::ApiError {
                 error: "QR login redirected to a non-HTTPS URL".to_string(),
             });
         }
@@ -204,7 +191,7 @@ async fn resolve_qr_login(login_url: &str) -> Result<String, RecorderError> {
 
         let response = request.send().await?;
         for set_cookie in response.headers().get_all(header::SET_COOKIE) {
-            let set_cookie = set_cookie.to_str().map_err(|_| RecorderError::ApiError {
+            let set_cookie = set_cookie.to_str().map_err(|_| PublishError::ApiError {
                 error: "QR login returned an invalid Set-Cookie header".to_string(),
             })?;
             if let Some((name, value)) = parse_set_cookie(set_cookie) {
@@ -219,26 +206,26 @@ async fn resolve_qr_login(login_url: &str) -> Result<String, RecorderError> {
         let location = response.headers().get(header::LOCATION).cloned();
         drop(response);
         let Some(location) = location else {
-            return Err(RecorderError::ApiError {
+            return Err(PublishError::ApiError {
                 error: "QR login succeeded but did not return complete account cookies".to_string(),
             });
         };
         if redirect_count == QR_LOGIN_MAX_REDIRECTS {
-            return Err(RecorderError::ApiError {
+            return Err(PublishError::ApiError {
                 error: "QR login redirected too many times".to_string(),
             });
         }
-        let location = location.to_str().map_err(|_| RecorderError::ApiError {
+        let location = location.to_str().map_err(|_| PublishError::ApiError {
             error: "QR login returned an invalid redirect URL".to_string(),
         })?;
         current_url = current_url
             .join(location)
-            .map_err(|error| RecorderError::ApiError {
+            .map_err(|error| PublishError::ApiError {
                 error: format!("QR login returned an invalid redirect URL: {error}"),
             })?;
     }
 
-    Err(RecorderError::ApiError {
+    Err(PublishError::ApiError {
         error: "QR login redirected too many times".to_string(),
     })
 }
@@ -303,7 +290,7 @@ mod qr_login_tests {
     }
 }
 
-pub async fn logout(client: &Client, account: &Account) -> Result<(), RecorderError> {
+pub async fn logout(client: &Client, account: &Account) -> Result<(), PublishError> {
     let headers = account_headers(&account.cookies)?;
     let url = format!(
         "{}/login/exit/v2",
@@ -320,13 +307,13 @@ pub async fn logout(client: &Client, account: &Account) -> Result<(), RecorderEr
     Ok(())
 }
 
-async fn read_info_json(response: reqwest::Response) -> Result<Value, RecorderError> {
+async fn read_info_json(response: reqwest::Response) -> Result<Value, PublishError> {
     let status = response.status();
     if status == reqwest::StatusCode::PRECONDITION_FAILED {
-        return Err(RecorderError::SecurityControlError);
+        return Err(PublishError::SecurityControlError);
     }
     if !status.is_success() {
-        return Err(RecorderError::InvalidResponseStatus { status });
+        return Err(PublishError::InvalidResponseStatus { status });
     }
     Ok(response.json().await?)
 }
@@ -335,7 +322,7 @@ pub async fn get_user_info(
     client: &Client,
     account: &Account,
     user_id: &str,
-) -> Result<UserInfo, RecorderError> {
+) -> Result<UserInfo, PublishError> {
     let params: Value = json!({
         "mid": user_id.to_string(),
         "platform": "web",
@@ -362,13 +349,13 @@ pub async fn get_user_info(
 pub fn parse_user_info_response(
     res: &serde_json::Value,
     user_id: &str,
-) -> Result<UserInfo, RecorderError> {
+) -> Result<UserInfo, PublishError> {
     let code = res["code"]
         .as_u64()
-        .ok_or_else(|| RecorderError::InvalidResponseJson { resp: res.clone() })?;
+        .ok_or_else(|| PublishError::InvalidResponseJson { resp: res.clone() })?;
     if code != 0 {
         log::error!("Get user info failed {code}");
-        return Err(RecorderError::InvalidResponseJson { resp: res.clone() });
+        return Err(PublishError::InvalidResponseJson { resp: res.clone() });
     }
     Ok(UserInfo {
         user_id: user_id.to_string(),
@@ -378,78 +365,13 @@ pub fn parse_user_info_response(
     })
 }
 
-/// Get Bilibili user information, using the persistent profile cache first.
-pub async fn get_user_info_cached(
-    client: &Client,
-    account: &Account,
-    user_id: &str,
-    cache: &dyn UserInfoCache,
-) -> Result<RecorderUserInfo, RecorderError> {
-    match cache.get_user_info(user_id).await {
-        Ok(Some(user_info)) => return Ok(user_info),
-        Ok(None) => {}
-        Err(error) => {
-            // Continue with the account lookup even when the cache is unavailable.
-            log::warn!("Failed to read cached Bilibili user info: {error}");
-        }
-    }
-
-    let user_info = get_user_info(client, account, user_id).await?;
-    let user_info = RecorderUserInfo {
-        user_id: user_info.user_id,
-        user_name: user_info.user_name,
-        user_avatar: user_info.user_avatar_url,
-    };
-
-    // A cache write failure should not make an otherwise successful profile
-    // request fail. The next lookup can fetch the profile again.
-    if let Err(error) = cache.save_user_info(&user_info).await {
-        log::warn!("Failed to persist Bilibili user info: {error}");
-    }
-
-    Ok(user_info)
-}
-
-#[cfg(test)]
-mod user_info_cache_tests {
-    use super::*;
-
-    struct HitCache;
-
-    #[async_trait]
-    impl UserInfoCache for HitCache {
-        async fn get_user_info(&self, user_id: &str) -> Result<Option<RecorderUserInfo>, String> {
-            Ok(Some(RecorderUserInfo {
-                user_id: user_id.to_string(),
-                user_name: "cached name".to_string(),
-                user_avatar: "https://example.com/avatar.jpg".to_string(),
-            }))
-        }
-
-        async fn save_user_info(&self, _user_info: &RecorderUserInfo) -> Result<(), String> {
-            panic!("a cache hit must not be written again");
-        }
-    }
-
-    #[tokio::test]
-    async fn cached_user_info_does_not_require_a_network_request() {
-        let info = get_user_info_cached(&Client::new(), &Account::default(), "123", &HitCache)
-            .await
-            .unwrap();
-
-        assert_eq!(info.user_id, "123");
-        assert_eq!(info.user_name, "cached name");
-        assert_eq!(info.user_avatar, "https://example.com/avatar.jpg");
-    }
-}
-
 #[cfg(test)]
 mod info_response_tests {
     use super::*;
     use reqwest::StatusCode;
     use wiremock::{matchers::method, Mock, MockServer, ResponseTemplate};
 
-    async fn error_for_non_json_body(status: StatusCode) -> RecorderError {
+    async fn error_for_non_json_body(status: StatusCode) -> PublishError {
         let server = MockServer::start().await;
         Mock::given(method("GET"))
             .respond_with(ResponseTemplate::new(status.as_u16()).set_body_string("not JSON"))
@@ -464,12 +386,12 @@ mod info_response_tests {
     async fn checks_status_before_decoding_json() {
         assert!(matches!(
             error_for_non_json_body(StatusCode::PRECONDITION_FAILED).await,
-            RecorderError::SecurityControlError
+            PublishError::SecurityControlError
         ));
         for expected in [StatusCode::FOUND, StatusCode::SERVICE_UNAVAILABLE] {
             assert!(matches!(
                 error_for_non_json_body(expected).await,
-                RecorderError::InvalidResponseStatus { status } if status == expected
+                PublishError::InvalidResponseStatus { status } if status == expected
             ));
         }
     }
@@ -478,13 +400,13 @@ mod info_response_tests {
     async fn malformed_json_on_success_preserves_the_decode_error() {
         assert!(matches!(
             error_for_non_json_body(StatusCode::CREATED).await,
-            RecorderError::ClientError(error) if error.is_decode()
+            PublishError::ClientError(error) if error.is_decode()
         ));
     }
 }
 
 // Method from js code
-pub async fn get_sign(client: &Client, mut parameters: Value) -> Result<String, RecorderError> {
+pub async fn get_sign(client: &Client, mut parameters: Value) -> Result<String, PublishError> {
     let table = vec![
         46, 47, 18, 2, 53, 8, 23, 32, 15, 50, 10, 31, 58, 3, 45, 35, 27, 43, 5, 49, 33, 9, 42, 19,
         29, 28, 14, 39, 12, 38, 41, 13, 37, 48, 7, 16, 24, 55, 40, 61, 26, 17, 0, 1, 60, 51, 30, 4,
@@ -495,12 +417,12 @@ pub async fn get_sign(client: &Client, mut parameters: Value) -> Result<String, 
             "{}/x/web-interface/nav",
             bilibili_origin("https://api.bilibili.com")
         ))
-        .headers(generate_user_agent_header())
+        .headers(random_user_agent_headers())
         .send()
         .await?
         .json()
         .await?;
-    let invalid_response = || RecorderError::InvalidResponseJson {
+    let invalid_response = || PublishError::InvalidResponseJson {
         resp: nav_info.clone(),
     };
     let re = Regex::new(r"wbi/(.*).png").expect("wbi regex is a valid literal");
@@ -539,7 +461,7 @@ pub async fn get_sign(client: &Client, mut parameters: Value) -> Result<String, 
         .as_secs();
     let parameters = parameters
         .as_object_mut()
-        .ok_or_else(|| RecorderError::InvalidValue)?;
+        .ok_or_else(|| PublishError::InvalidValue)?;
     parameters.insert("wts".to_owned(), serde_json::Value::String(wts.to_string()));
     // Get all keys from parameters into vec
     let mut keys = parameters
@@ -556,7 +478,7 @@ pub async fn get_sign(client: &Client, mut parameters: Value) -> Result<String, 
         let value = parameters
             .get(x)
             .and_then(|value| value.as_str())
-            .ok_or_else(|| RecorderError::InvalidValue)?
+            .ok_or_else(|| PublishError::InvalidValue)?
             .replace(['!', '\'', '(', ')', '*'], "");
         let value = PctString::encode(value.chars(), URIReserved);
         params.push_str(value.as_str());
@@ -573,27 +495,27 @@ pub async fn get_sign(client: &Client, mut parameters: Value) -> Result<String, 
 
 // Upload URLs can contain uploadId or csrf. Never forward URLs, response
 // bodies or deserialization errors containing server-supplied values to logs.
-async fn upload_json(request: reqwest::RequestBuilder) -> Result<Value, RecorderError> {
+async fn upload_json(request: reqwest::RequestBuilder) -> Result<Value, PublishError> {
     let response = request.send().await.map_err(reqwest::Error::without_url)?;
     if !response.status().is_success() {
-        return Err(RecorderError::InvalidResponseStatus {
+        return Err(PublishError::InvalidResponseStatus {
             status: response.status(),
         });
     }
     response
         .json()
         .await
-        .map_err(|_| RecorderError::InvalidResponse)
+        .map_err(|_| PublishError::InvalidResponse)
 }
 
-fn check_upos_response(body: &Value, require_ack: bool) -> Result<(), RecorderError> {
+fn check_upos_response(body: &Value, require_ack: bool) -> Result<(), PublishError> {
     let ok = body.get("OK");
     let code = body.get("code");
     if (require_ack && ok.is_none() && code.is_none())
         || ok.is_some_and(|v| v.as_i64() != Some(1))
         || code.is_some_and(|v| v.as_i64() != Some(0))
     {
-        return Err(RecorderError::InvalidResponse);
+        return Err(PublishError::InvalidResponse);
     }
     Ok(())
 }
@@ -616,12 +538,12 @@ async fn preupload_video(
     client: &Client,
     account: &Account,
     video_file: &Path,
-) -> Result<PreuploadResponse, RecorderError> {
+) -> Result<PreuploadResponse, PublishError> {
     let headers = account_headers(&account.cookies)?;
     let file_name = video_file
         .file_name()
         .and_then(|name| name.to_str())
-        .ok_or_else(|| RecorderError::InvalidValue)?;
+        .ok_or_else(|| PublishError::InvalidValue)?;
     let response = upload_json(
         client
             .get(format!("{}/preupload", member_origin()))
@@ -630,14 +552,14 @@ async fn preupload_video(
     )
     .await?;
     check_upos_response(&response, false)?;
-    serde_json::from_value(response).map_err(|_| RecorderError::InvalidResponse)
+    serde_json::from_value(response).map_err(|_| PublishError::InvalidResponse)
 }
 
 async fn post_video_meta(
     client: &Client,
     preupload_response: &PreuploadResponse,
     file_size: u64,
-) -> Result<PostVideoMetaResponse, RecorderError> {
+) -> Result<PostVideoMetaResponse, PublishError> {
     let url = format!(
         "{}?uploads=&output=json&profile=ugcfx/bup&filesize={}&partsize={}&biz_id={}",
         upos_url(preupload_response),
@@ -652,14 +574,14 @@ async fn post_video_meta(
     )
     .await?;
     check_upos_response(&response, false)?;
-    serde_json::from_value(response).map_err(|_| RecorderError::InvalidResponse)
+    serde_json::from_value(response).map_err(|_| PublishError::InvalidResponse)
 }
 
 async fn upload_video(
     client: &Client,
     params: &UploadParams<'_>,
     mut file: impl tokio::io::AsyncRead + Unpin,
-) -> Result<usize, RecorderError> {
+) -> Result<usize, PublishError> {
     let file_size = params.file_size;
     let chunk_size = params.preupload_response.chunk_size as u64;
     let total_chunks = params.chunk_count()?;
@@ -667,7 +589,7 @@ async fn upload_video(
     let capacity = chunk_size.min(file_size) as usize;
     buffer
         .try_reserve_exact(capacity)
-        .map_err(|_| RecorderError::InvalidValue)?;
+        .map_err(|_| PublishError::InvalidValue)?;
     buffer.resize(capacity, 0);
 
     let start = Instant::now();
@@ -740,7 +662,7 @@ async fn upload_video(
         }
 
         if !success {
-            return Err(RecorderError::UploadError {
+            return Err(PublishError::UploadError {
                 err: format!("Failed to upload chunk {chunk} after {max_retries} retries"),
             });
         }
@@ -751,7 +673,7 @@ async fn upload_video(
         );
     }
     if file.read(&mut [0]).await? != 0 {
-        return Err(RecorderError::UploadError {
+        return Err(PublishError::UploadError {
             err: "Video grew during upload".into(),
         });
     }
@@ -762,9 +684,9 @@ async fn end_upload(
     client: &Client,
     params: &UploadParams<'_>,
     chunks: usize,
-) -> Result<(), RecorderError> {
+) -> Result<(), PublishError> {
     if chunks != params.chunk_count()? {
-        return Err(RecorderError::InvalidValue);
+        return Err(PublishError::InvalidValue);
     }
     let preupload_response = params.preupload_response;
     let url = format!(
@@ -792,15 +714,15 @@ pub async fn prepare_video(
     client: &Client,
     account: &Account,
     video_file: &Path,
-) -> Result<profile::Video, RecorderError> {
+) -> Result<profile::Video, PublishError> {
     let file = File::open(video_file).await?;
     let file_size = file.metadata().await?.len();
     if file_size == 0 {
-        return Err(RecorderError::InvalidValue);
+        return Err(PublishError::InvalidValue);
     }
     let preupload = preupload_video(client, account, video_file).await?;
     if preupload.chunk_size == 0 {
-        return Err(RecorderError::InvalidValue);
+        return Err(PublishError::InvalidValue);
     }
     let metaposted = post_video_meta(client, &preupload, file_size).await?;
     let params = UploadParams {
@@ -813,7 +735,7 @@ pub async fn prepare_video(
     let filename = Path::new(&metaposted.key)
         .file_stem()
         .and_then(|name| name.to_str())
-        .ok_or_else(|| RecorderError::InvalidValue)?;
+        .ok_or_else(|| PublishError::InvalidValue)?;
     Ok(profile::Video {
         title: filename.to_string(),
         filename: filename.to_string(),
@@ -879,7 +801,7 @@ pub async fn upload_cover(
     client: &Client,
     account: &Account,
     cover: &str,
-) -> Result<String, RecorderError> {
+) -> Result<String, PublishError> {
     let url = format!(
         "{}/x/vu/web/cover/up?ts={}&csrf={}",
         member_origin(),
@@ -890,19 +812,19 @@ pub async fn upload_cover(
     let params = [("csrf", account.csrf.clone()), ("cover", cover.to_string())];
     let body = upload_json(client.post(url).headers(headers).form(&params)).await?;
     if body["code"].as_i64() != Some(0) {
-        return Err(RecorderError::InvalidResponse);
+        return Err(PublishError::InvalidResponse);
     }
     body["data"]["url"]
         .as_str()
         .filter(|url| !url.is_empty())
         .map(str::to_string)
-        .ok_or(RecorderError::InvalidResponse)
+        .ok_or(PublishError::InvalidResponse)
 }
 
 pub async fn get_video_typelist(
     client: &Client,
     account: &Account,
-) -> Result<Vec<response::Typelist>, RecorderError> {
+) -> Result<Vec<response::Typelist>, PublishError> {
     let url = format!("{}/x/vupre/web/archive/pre?lang=cn", member_origin());
     let headers = account_headers(&account.cookies)?;
     let resp: GeneralResponse = client
@@ -916,11 +838,11 @@ pub async fn get_video_typelist(
         if let response::Data::VideoTypeList(data) = resp.data {
             Ok(data.typelist)
         } else {
-            Err(RecorderError::InvalidResponse)
+            Err(PublishError::InvalidResponse)
         }
     } else {
         log::error!("Get video typelist failed with code {}", resp.code);
-        Err(RecorderError::InvalidResponse)
+        Err(PublishError::InvalidResponse)
     }
 }
 
@@ -955,18 +877,18 @@ mod upload_tests {
             .build();
         assert!(matches!(
             upload_video(&client, &params, broken).await,
-            Err(RecorderError::IoError(e)) if e.to_string() == "disk"
+            Err(PublishError::IoError(e)) if e.to_string() == "disk"
         ));
         assert!(matches!(
             upload_video(&client, &params, &b"ab"[..]).await,
-            Err(RecorderError::IoError(e)) if e.kind() == std::io::ErrorKind::UnexpectedEof
+            Err(PublishError::IoError(e)) if e.kind() == std::io::ErrorKind::UnexpectedEof
         ));
         params.file_size = 5;
         assert_eq!(params.chunk_count().unwrap(), 2);
         for chunks in [0, 1, 3] {
             assert!(matches!(
                 end_upload(&client, &params, chunks).await,
-                Err(RecorderError::InvalidValue)
+                Err(PublishError::InvalidValue)
             ));
         }
     }
@@ -996,7 +918,7 @@ mod upload_tests {
             .await
             .unwrap_err();
         assert!(!format!("{error:?}").contains("secret"));
-        assert!(matches!(error, RecorderError::InvalidResponseStatus { .. }));
+        assert!(matches!(error, PublishError::InvalidResponseStatus { .. }));
     }
 
     #[tokio::test]

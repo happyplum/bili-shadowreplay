@@ -10,13 +10,6 @@ CREATE TABLE accounts (
     PRIMARY KEY (uid, platform)
 );
 
-CREATE TABLE bilibili_user_profiles (
-    user_id TEXT PRIMARY KEY NOT NULL,
-    user_name TEXT NOT NULL,
-    user_avatar TEXT NOT NULL,
-    updated_at TEXT NOT NULL
-);
-
 CREATE TABLE videos (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     title TEXT NOT NULL,

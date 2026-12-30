@@ -1,4 +1,4 @@
-use recorder::account::Account;
+use bili_publish::account::Account;
 
 use super::credentials::CredentialCipher;
 use super::Database;
@@ -20,10 +20,7 @@ pub struct AccountRow {
 impl AccountRow {
     pub fn to_account(&self) -> Account {
         Account {
-            platform: self.platform.clone(),
             id: self.uid.clone(),
-            name: self.name.clone(),
-            avatar: self.avatar.clone(),
             csrf: self.csrf.clone(),
             cookies: self.cookies.clone(),
         }
