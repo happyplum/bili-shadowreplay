@@ -13,7 +13,7 @@ use serde_json::{json, Value};
 
 use crate::{
     database::{upload::UploadRow, Database},
-    handlers::{cover_ai, project::checked_material_path, upload, upload::draft},
+    handlers::{project::checked_material_path, upload, upload::draft},
     state::State,
 };
 
@@ -26,27 +26,17 @@ static STYLES: LazyLock<Vec<String>> = LazyLock::new(|| {
 });
 const TITLE_LIMIT: usize = 256;
 
-fn source_properties() -> Value {
-    json!({
+pub(super) fn frame_schema() -> Value {
+    let mut fields = json!({
         "id": { "type": "integer", "minimum": 1, "description": "Editable upload draft id." },
         "material_id": { "type": "integer", "minimum": 1, "description": "Library material id from get_all_videos or get_project." },
         "title": { "type": "string", "minLength": 1, "maxLength": TITLE_LIMIT, "description": "Cover text only. Defaults to the draft title." }
-    })
-}
-
-pub(super) fn frame_schema() -> Value {
-    let mut fields = source_properties();
+    });
     fields["timestamp"] = json!({ "type": "number", "minimum": 0, "description": "Seconds from the start of the material, before its end." });
     fields["style"] = json!({ "type": "string", "enum": *STYLES, "default": "yellow" });
     fields["x"] = json!({ "type": "number", "minimum": 0, "maximum": 1, "default": 0.5, "description": "Title center from the left, adjusted to fit both crops." });
     fields["y"] = json!({ "type": "number", "minimum": 0, "maximum": 1, "default": 0.78, "description": "Title center from the top." });
     super::schema(fields, &["id", "material_id", "timestamp"])
-}
-
-pub(super) fn ai_schema() -> Value {
-    let mut fields = source_properties();
-    fields["allow_remote"] = json!({ "type": "boolean", "enum": [true], "description": "Set true only after the user explicitly agrees to send frames from the whole material and the title to the configured model." });
-    super::schema(fields, &["id", "material_id", "allow_remote"])
 }
 
 struct Source {
@@ -135,45 +125,6 @@ pub(in crate::mcp) async fn design(state: &State, args: &Value) -> Result<Value,
     .await
 }
 
-pub(in crate::mcp) async fn design_ai(state: &State, args: &Value) -> Result<Value, String> {
-    #[derive(Deserialize)]
-    #[serde(deny_unknown_fields)]
-    struct Ai<'a> {
-        id: i64,
-        material_id: i64,
-        #[serde(borrow)]
-        title: Option<&'a str>,
-        allow_remote: bool,
-    }
-    let ai = Ai::deserialize(args).map_err(|_| "Expected id, material_id and allow_remote")?;
-    if !ai.allow_remote {
-        return Err("Sending frames and the title to a possibly remote model requires explicit user consent".into());
-    }
-    let operation = crate::material::output_operation().await;
-    let source = source(state, ai.id, ai.material_id, ai.title).await?;
-    // Pin the approved material, not a possibly unrelated file or changing timeline.
-    // Only the cover title, not the rest of the upload form, goes to the model.
-    let design = cover_ai::design_upload_cover(
-        command_state!(state),
-        0,
-        Some(draft::DraftSource {
-            source: "material".into(),
-            source_id: ai.material_id,
-            file: String::new(),
-        }),
-        Some(json!({ "title": source.title })),
-    )
-    .await?;
-    drop(operation);
-    let mut response = json!({ "material_id": ai.material_id });
-    if design.warning.is_some() {
-        response["warning"] =
-            json!("AI suggestion failed; preview uses the default frame and layout.");
-    }
-    preview(state, source.upload, design.project, response).await
-}
-
-// Keep the exact preview (including a nondeterministic AI choice) server-side.
 // Tokens are single-use, scoped to the running database and original draft.
 struct Design {
     token: String,
@@ -267,18 +218,11 @@ mod tests {
 
     #[test]
     fn only_local_preview_is_read_only_and_apply_warns_about_overwriting() {
-        let list = crate::mcp::protocol::tool_list(tools::definitions());
-        let tools = list["tools"].as_array().unwrap();
+        let tools = tools::definitions();
         let tool = |name: &str| tools.iter().find(|t| t["name"] == name).unwrap();
-        let ai = tool("design_upload_cover_ai");
-        assert_eq!(ai["annotations"]["openWorldHint"], true);
         assert_eq!(
             tool("design_upload_cover")["annotations"]["openWorldHint"],
             false
-        );
-        assert_eq!(
-            ai["inputSchema"]["properties"]["allow_remote"]["enum"],
-            json!([true])
         );
         assert_eq!(
             tool("apply_upload_cover")["annotations"]["destructiveHint"],
@@ -288,9 +232,10 @@ mod tests {
             tool("design_upload_cover")["annotations"]["readOnlyHint"],
             true
         );
-        for name in ["design_upload_cover_ai", "apply_upload_cover"] {
-            assert_eq!(tool(name)["annotations"]["readOnlyHint"], false);
-        }
+        assert_eq!(
+            tool("apply_upload_cover")["annotations"]["readOnlyHint"],
+            false
+        );
     }
 
     async fn fixture() -> (tempfile::TempDir, State, UploadRow) {
@@ -339,11 +284,9 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn refuses_unsafe_inputs_and_requires_remote_consent() {
+    async fn refuses_unsafe_cover_inputs() {
         let (_root, state, row) = fixture().await;
-        let mut ai = json!({ "id": row.id, "material_id": row.source_id });
-        let mut args = ai.clone();
-        args["timestamp"] = json!(0.25);
+        let mut args = json!({ "id": row.id, "material_id": row.source_id, "timestamp": 0.25 });
         for (field, invalid) in [
             ("id", json!(0)),
             ("timestamp", json!(-1)),
@@ -360,21 +303,11 @@ mod tests {
             bad[field] = invalid;
             assert!(design(&state, &bad).await.is_err(), "{field}");
         }
-        assert!(design_ai(&state, &ai)
-            .await
-            .unwrap_err()
-            .contains("allow_remote"));
-        ai["allow_remote"] = false.into();
-        assert!(design_ai(&state, &ai)
-            .await
-            .unwrap_err()
-            .contains("consent"));
         let mut outside = state.db.get_video(row.source_id).await.unwrap();
         outside.file = "../outside.mp4".into();
         let outside = state.db.add_video(&outside).await.unwrap();
-        ai["material_id"] = outside.id.into();
-        ai["allow_remote"] = true.into();
-        assert!(design_ai(&state, &ai)
+        args["material_id"] = outside.id.into();
+        assert!(design(&state, &args)
             .await
             .unwrap_err()
             .contains("local file"));

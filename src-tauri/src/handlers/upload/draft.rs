@@ -25,7 +25,7 @@ pub struct DraftSource {
 }
 
 impl DraftSource {
-    pub(crate) async fn row(
+    async fn row(
         self,
         state: &State,
         profile: Value,

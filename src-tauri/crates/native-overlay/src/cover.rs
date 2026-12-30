@@ -514,7 +514,7 @@ impl Project {
 }
 
 /// Create ordinary editable layers, including explicit line breaks so reopening
-/// in a browser need not repeat font selection or AI layout.
+/// in a browser need not repeat font selection or text wrapping.
 pub fn design(background: String, title: &str, style: &str, x: f32, y: f32) -> Result<Project> {
     let title = title.trim();
     if title.is_empty() || title.chars().count() > 256 {

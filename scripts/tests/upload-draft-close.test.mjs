@@ -6,7 +6,7 @@ import ts from "typescript";
 
 const source = await readFile(new URL("../../src/lib/components/upload/UploadEditor.svelte", import.meta.url), "utf8");
 const ast = ts.createSourceFile("editor.ts", source.match(/<script lang="ts">([\s\S]*?)<\/script>/)[1], ts.ScriptTarget.Latest, true);
-const names = ["close", "saveDraft", "persist", "draftSource", "saveCover", "setTags", "generateCover", "post", "changeAccount"];
+const names = ["close", "saveDraft", "persist", "draftSource", "saveCover", "setTags", "post", "changeAccount"];
 const handlers = ast.statements.filter(node => ts.isFunctionDeclaration(node) && names.includes(node.name?.text));
 const code = ts.transpileModule(handlers.map(node => node.getText(ast)).join("\n"), {
   compilerOptions: { target: ts.ScriptTarget.ES2022 },
@@ -16,7 +16,7 @@ function editor() {
   const calls = [];
   const f = vm.createContext({
     calls, editable: true, busy: false, dirty: false, saving: false, posting: false,
-    covers: null, confirmClose: false, generatingCover: false, saveError: "", coverEditorKey: 0,
+    covers: null, confirmClose: false, saveError: "", coverEditorKey: 0,
     base: { id: 0, source: "project", source_id: 3, file: "", updated_at: "" },
     settingsChanged: true, renderSettings: { bitrate_kbps: 12000, frame_interpolation: true, frame_interpolation_engine: "rife_vulkan" },
     originalSettings: { bitrate_kbps: 10000 },
@@ -42,21 +42,15 @@ test("closing a clean preview does not create a row; dirty close only asks", () 
   assert.match(source, /onclick=\{onClose\}>不保存/);
 });
 
-test("manual and AI cover changes stay local until an explicit save", async () => {
+test("manual cover changes stay local until an explicit save", async () => {
   const f = editor();
-  const design = { cover: "wide preview", project: { version: 1 }, warning: null };
-  f.invoke = async (cmd, args) => {
-    f.calls.push([cmd, args]);
-    return cmd === "design_upload_cover" ? design : { id: 42 };
-  };
+  const design = { cover: "manual", project: { version: 1 } };
   f.setTags(["clip"]);
-  await f.saveCover({ cover: "manual", project: { version: 1 } });
+  await f.saveCover(design);
   assert.deepEqual(f.calls, []);
-  await f.generateCover();
-  assert.deepEqual(f.calls.map(([cmd]) => cmd), ["design_upload_cover"]);
-  assert.equal(f.calls[0][1].profile.tag, "clip");
   await f.saveDraft();
-  const [cmd, { edit }] = f.calls[1];
+  const [cmd, { edit }] = f.calls[0];
+  assert.equal(edit.profile.tag, "clip");
   assert.equal(cmd, "save_upload_draft");
   assert.equal(edit.uid, "", "saving needs no posting account");
   assert.equal(edit.coverProject, design.project);
@@ -64,7 +58,7 @@ test("manual and AI cover changes stay local until an explicit save", async () =
   assert.equal(edit.renderSettings.value.frame_interpolation, true);
   assert.equal(edit.renderSettings.value.frame_interpolation_engine, "rife_vulkan");
   assert.equal(edit.renderSettings.value.bitrate_kbps, 12000);
-  assert.equal(f.calls[2], "closed");
+  assert.equal(f.calls[1], "closed");
 });
 
 test("save failure retains all input; retry closes only after acknowledgement", async () => {

@@ -1,6 +1,5 @@
 pub mod account;
 pub mod config;
-pub mod cover_ai;
 pub mod cover_fonts;
 pub mod macros;
 pub mod migrate;

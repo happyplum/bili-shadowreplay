@@ -223,30 +223,6 @@ pub(crate) fn ensure_editable(upload: &UploadRow) -> Result<(), String> {
     }
 }
 
-/// The video file to pick cover frames from, the same one `upload_view`
-/// serves for the frame slider: a material, a project's first material, or
-/// the uploaded file itself.
-pub(crate) async fn frame_video_path(state: &State, upload: &UploadRow) -> Option<PathBuf> {
-    match upload.source.as_str() {
-        "material" => {
-            let material = state.db.get_video(upload.source_id).await.ok()?;
-            Some(material.source_path(&output_dir(state).await))
-        }
-        "project" => {
-            let project = state.db.get_project(upload.source_id).await.ok()?;
-            let timeline = Timeline::parse(&project.timeline).ok()?;
-            let clip = timeline.clips.first()?;
-            let material = state.db.get_video(clip.material_id).await.ok()?;
-            Some(material.source_path(&output_dir(state).await))
-        }
-        "file" => {
-            let path = PathBuf::from(&upload.file);
-            path.is_file().then_some(path)
-        }
-        _ => None,
-    }
-}
-
 #[cfg_attr(not(test), tauri::command)]
 pub async fn get_upload_archives(
     state: state_type!(),

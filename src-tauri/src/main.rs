@@ -12,7 +12,6 @@ mod feedback;
 mod ffmpeg;
 mod handlers;
 mod image_signature;
-mod llm;
 mod material;
 mod material_assets;
 mod mcp;
@@ -361,11 +360,9 @@ fn setup_invoke_handlers(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<
         crate::handlers::config::get_config,
         crate::handlers::config::get_mcp_server_status,
         crate::handlers::config::update_mcp_server,
-        crate::handlers::config::list_llm_models,
         crate::handlers::config::get_static_port,
         crate::handlers::config::set_output_path,
         crate::handlers::config::update_notify,
-        crate::handlers::config::update_llm_config,
         crate::handlers::video::cancel,
         crate::handlers::video::get_video,
         crate::handlers::video::get_all_videos,
@@ -399,7 +396,6 @@ fn setup_invoke_handlers(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<
         crate::handlers::upload::get_upload,
         crate::handlers::upload::draft::preview_upload,
         crate::handlers::upload::draft::save_upload_draft,
-        crate::handlers::cover_ai::design_upload_cover,
         crate::handlers::upload::delete_upload,
         crate::handlers::upload::post_upload,
         crate::handlers::task::get_tasks,

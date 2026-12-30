@@ -1,11 +1,11 @@
-use crate::config::{Config, LlmProvider};
+use crate::config::Config;
 use crate::events::{AppEvent, DataChange};
 use crate::state::State;
 use tauri::State as TauriState;
 
 #[tauri::command]
 pub async fn get_config(state: TauriState<'_, State>) -> Result<Config, ()> {
-    Ok(state.config.read().await.clone().redacted())
+    Ok(state.config.read().await.clone())
 }
 
 #[tauri::command]
@@ -25,99 +25,6 @@ pub async fn update_mcp_server(
         .mcp_server
         .set_enabled(state.inner().clone(), enabled, port)
         .await
-}
-
-#[tauri::command]
-pub async fn update_llm_config(
-    state: TauriState<'_, State>,
-    provider: String,
-    endpoint: Option<String>,
-    api_key: Option<String>,
-    model: String,
-) -> Result<(), String> {
-    state
-        .config
-        .write()
-        .await
-        .set_llm_config(provider, endpoint, api_key, model)
-}
-
-#[derive(serde::Deserialize)]
-struct OpenAiModelList {
-    #[serde(default)]
-    data: Vec<OpenAiModel>,
-}
-
-#[derive(serde::Deserialize)]
-struct OpenAiModel {
-    id: String,
-}
-
-#[derive(serde::Deserialize)]
-struct OllamaModelList {
-    #[serde(default)]
-    models: Vec<OllamaModel>,
-}
-
-#[derive(serde::Deserialize)]
-struct OllamaModel {
-    name: String,
-}
-
-// Discovery contacts a caller-selected provider; expose it over desktop IPC only.
-#[tauri::command]
-pub async fn list_llm_models(
-    state: TauriState<'_, State>,
-    provider: String,
-    endpoint: Option<String>,
-    api_key: Option<String>,
-) -> Result<Vec<String>, String> {
-    let config =
-        state
-            .config
-            .read()
-            .await
-            .llm
-            .with_settings(provider, endpoint, api_key, String::new())?;
-    let connection = config.connection()?;
-    let endpoint = connection.endpoint;
-    let client = reqwest::Client::new();
-    let mut models: Vec<String> = match connection.provider {
-        LlmProvider::Ollama => {
-            let response = client
-                .get(format!("{endpoint}/api/tags"))
-                .send()
-                .await
-                .map_err(|e| e.to_string())?
-                .error_for_status()
-                .map_err(|e| e.to_string())?
-                .json::<OllamaModelList>()
-                .await
-                .map_err(|e| e.to_string())?;
-            response
-                .models
-                .into_iter()
-                .map(|model| model.name)
-                .collect()
-        }
-        _ => {
-            let response = client
-                .get(format!("{endpoint}/models"))
-                .bearer_auth(connection.api_key)
-                .send()
-                .await
-                .map_err(|e| e.to_string())?
-                .error_for_status()
-                .map_err(|e| e.to_string())?
-                .json::<OpenAiModelList>()
-                .await
-                .map_err(|e| e.to_string())?;
-            response.data.into_iter().map(|model| model.id).collect()
-        }
-    };
-    models.sort();
-    models.dedup();
-    Ok(models)
 }
 
 #[cfg(not(test))]

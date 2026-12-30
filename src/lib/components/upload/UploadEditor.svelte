@@ -17,7 +17,6 @@
     Pen,
     Play,
     SlidersHorizontal,
-    Sparkles,
     Upload,
     X,
   } from "lucide-svelte";
@@ -73,7 +72,6 @@
   let confirmClose = $state(false);
   let saveError = $state("");
   let posting = $state(false);
-  let generatingCover = $state(false);
   let editorProject: CoverProject | null = $state.raw(null);
   let openingCover = $state(false);
   let showCoverEditor = $state(false);
@@ -142,7 +140,7 @@
   $effect(() => {
     const remote = upload;
     untrack(() => {
-      if (remote.id && !dirty && !busy && !showCoverEditor && !generatingCover) adopt(remote);
+      if (remote.id && !dirty && !busy && !showCoverEditor) adopt(remote);
     });
   });
 
@@ -189,7 +187,7 @@
   }
 
   async function saveDraft() {
-    if (!editable || busy || generatingCover) return;
+    if (!editable || busy) return;
     saving = true;
     confirmClose = false;
     saveError = "";
@@ -209,7 +207,7 @@
   }
 
   async function openCover() {
-    if (busy || generatingCover) return;
+    if (busy) return;
     openingCover = true;
     try {
       editorProject = covers?.project ?? null;
@@ -226,31 +224,8 @@
     }
   }
 
-  /** AI 挑一帧画面并排上标题，生成即替换当前封面；不满意可再手动编辑。 */
-  async function generateCover() {
-    const title = profile.title.trim();
-    if (!editable || busy || generatingCover || !title) return;
-    generatingCover = true;
-    try {
-      const design = await invoke<Covers & { warning: string | null }>("design_upload_cover", {
-        id: base.id, source: base.id ? null : draftSource(), profile: $state.snapshot(profile),
-      });
-      covers = design;
-      if (design.warning) {
-        alert(`已用默认画面生成封面：${design.warning}`);
-      }
-    } catch (error) {
-      alert("生成封面失败：" + (error instanceof Error ? error.message : error));
-    } finally {
-      generatingCover = false;
-    }
-  }
-
   async function post() {
-    // Not while a cover generation runs: it saves its cover after the
-    // upload is claimed, which is refused, so the old cover would publish.
-    if (!editable || blocker || busy || generatingCover)
-      return;
+    if (!editable || blocker || busy) return;
     posting = true;
     const eventId = generateEventId();
     try {
@@ -273,7 +248,7 @@
   }
 
   function close() {
-    if (busy || generatingCover) return;
+    if (busy) return;
     if (dirty) confirmClose = true;
     else onClose();
   }
@@ -334,7 +309,7 @@
         type="button"
         class="ui-btn ui-btn-icon ui-btn-ghost"
         aria-label="关闭"
-        disabled={busy || generatingCover}
+        disabled={busy}
         bind:this={closeButton}
         onclick={close}
       >
@@ -400,23 +375,10 @@
             {#if append}
               <p class="ui-hint mt-2">新分 P 排在末尾，原封面和稿件信息不变。</p>
             {:else if editable}
-              <div class="cover-tools">
-                <button type="button" class="ui-btn ui-btn-sm ui-btn-ghost"
-                  disabled={busy || generatingCover} onclick={openCover}>
-                  <Pen size={13} /> 编辑封面
-                </button>
-                <button type="button" class="ui-btn ui-btn-sm ui-btn-ghost"
-                  disabled={busy || generatingCover || !profile.title.trim()}
-                  title={profile.title.trim() ? "AI 挑选画面并排上标题" : "先填写标题再生成封面"}
-                  onclick={generateCover}>
-                  {#if generatingCover}
-                    <Loader2 class="h-3 w-3 animate-spin" />
-                  {:else}
-                    <Sparkles class="h-3 w-3" />
-                  {/if}
-                  {generatingCover ? "生成中…" : "AI 生成封面"}
-                </button>
-              </div>
+              <button type="button" class="ui-btn ui-btn-sm ui-btn-ghost mt-1.5"
+                disabled={busy} onclick={openCover}>
+                <Pen size={13} /> 编辑封面
+              </button>
             {/if}
           </section>
 
@@ -536,11 +498,11 @@
           {accounts.length === 0 ? "可先存草稿，投稿前请在「账号」页登录。" : blocker || destination}
         </p>
         <div class="publish-actions">
-          <button type="button" class="ui-btn" disabled={busy || generatingCover} onclick={saveDraft}>{saving ? "保存中…" : "保存草稿"}</button>
+          <button type="button" class="ui-btn" disabled={busy} onclick={saveDraft}>{saving ? "保存中…" : "保存草稿"}</button>
           <button
             type="button"
             class="ui-btn ui-btn-primary"
-            disabled={Boolean(blocker) || busy || generatingCover}
+            disabled={Boolean(blocker) || busy}
             title={blocker || undefined}
             onclick={post}
           >
@@ -630,7 +592,6 @@
       linear-gradient(to bottom, transparent calc(100% - 1px), #ffffff12 0);
     background-size: 33.333% 33.333%;
   }
-  .cover-tools { display: flex; justify-content: space-between; gap: 4px; padding-top: 6px; }
   .source-block, .media-options { border-top: 1px solid rgb(var(--c-line-strong)); padding-top: 16px; margin-top: 16px; }
   .source-block .field-label { margin: 0; }
   .source-block > p + p { margin-top: 5px; }
@@ -677,8 +638,6 @@
     }
     .source-block { border: 0; padding: 0; margin: 0; }
     .media-options { grid-column: 1 / -1; margin: 0; padding-top: 10px; }
-    .cover-tools { flex-wrap: wrap; justify-content: flex-start; gap: 0; }
-    .cover-tools .ui-btn { padding-inline: 3px; }
     .publish-bar, .decision-bar { align-items: start; flex-wrap: wrap; }
     .publish-actions, .decision-actions { margin-left: auto; }
     .publish-bar p { max-width: 100%; }

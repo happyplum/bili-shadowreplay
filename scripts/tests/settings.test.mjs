@@ -40,8 +40,6 @@ before(async () => {
 const settle = () => new Promise(resolve => setImmediate(resolve));
 async function page(t, {
   configError = false, mainWindow = false, saveNotify = () => {},
-  llm = { provider: "openai", endpoint: "", api_key_configured: false, model: "" },
-  listModels = () => [],
 } = {}) {
   const dom = new JSDOM('<!doctype html><div id="app"></div>', {
     url: "http://localhost:4321/", runScripts: "outside-only",
@@ -51,7 +49,7 @@ async function page(t, {
   w.mainWindow = mainWindow;
   const commands = [];
   const config = {
-    output: "./output", llm, clip_notify: false, post_notify: true,
+    output: "./output", clip_notify: false, post_notify: true,
     mcp_enabled: false, mcp_port: 23456,
   };
   const mcpStatus = () => ({
@@ -73,13 +71,6 @@ async function page(t, {
       return mcpStatus();
     }
     if (name === "update_notify") return saveNotify(args);
-    if (name === "update_llm_config") config.llm = {
-      provider: args.provider, endpoint: args.endpoint ?? "", model: args.model,
-      api_key_configured: args.apiKey === undefined
-        ? args.provider === config.llm.provider && config.llm.api_key_configured
-        : !!args.apiKey,
-    };
-    if (name === "list_llm_models") return listModels(args);
   }
   w.__TAURI_OS_PLUGIN_INTERNALS__ = { platform: "macos" };
   w.__TAURI_INTERNALS__ = {
@@ -121,142 +112,18 @@ function trackSettingsScroll(w, row) {
   return scrolls;
 }
 
-test("cloud providers have local logos and save without an endpoint or another provider's credentials", async t => {
-  const original = { provider: "custom", endpoint: "https://proxy.test/v1", api_key_configured: true, model: "old-model" };
-  const { w, commands, config, row } = await page(t, { llm: original });
-  const providers = row("llm-provider");
-  assert.equal(row("llm-endpoint").querySelector("input").value, original.endpoint);
-  for (const id of ["glm", "kimi", "deepseek", "openrouter", "openai"]) {
-    const radio = providers.querySelector(`input[value="${id}"]`);
-    assert.equal(radio.closest("label").querySelector("img").getAttribute("src"), `/imgs/model-providers/${id}.svg`);
-    const previous = config.llm;
-    radio.click();
-    await settle();
-    assert.ok(radio.checked);
-    assert.equal(config.llm, previous);
-    assert.equal(row("llm-endpoint"), null);
-    const key = row("llm-api-key").querySelector("input");
-    const model = row("llm-model").querySelector("input");
-    assert.equal(key.value, "");
-    assert.equal(model.value, "");
-    const status = row("llm").querySelector('[role="status"]');
-    assert.match(status.textContent, /API Key、模型名称/);
-    editInput(w, key, `${id}-key`);
-    await settle();
-    assert.match(status.textContent, /还需填写模型名称/);
-    editInput(w, model, `${id}-model`);
-    await settle();
-    assert.doesNotMatch(status.textContent, /还需填写/);
-    row("llm").querySelector("button[type=submit]").click();
-    await settle();
-    assert.deepEqual(commands.at(-1), ["update_llm_config", {
-      provider: id, apiKey: `${id}-key`, model: `${id}-model`,
-    }]);
-    assert.equal(key.value, "");
-    assert.match(key.placeholder, /已配置/);
-    assert.match(row("llm").querySelector('[role="status"]').textContent, /已保存/);
-  }
-});
-
-test("model edits omit the stored key; replacement and removal are explicit", async t => {
-  const { w, commands, row } = await page(t, {
-    llm: { provider: "kimi", endpoint: "", api_key_configured: true, model: "old" },
-  });
-  const key = row("llm-api-key").querySelector("input[type=password]");
-  const save = async () => {
-    await settle();
-    row("llm").querySelector("button[type=submit]").click();
-    await settle();
-    assert.equal(key.value, "");
-    return commands.at(-1);
-  };
-  assert.equal(key.value, "");
-  assert.match(key.placeholder, /已配置/);
-  editInput(w, row("llm-model").querySelector("input"), "new");
-  assert.deepEqual(await save(), ["update_llm_config", { provider: "kimi", model: "new" }]);
-  editInput(w, key, " replacement ");
-  assert.deepEqual(await save(), ["update_llm_config", { provider: "kimi", model: "new", apiKey: "replacement" }]);
-  row("llm-api-key").querySelector("input[type=checkbox]").click();
-  assert.deepEqual(await save(), ["update_llm_config", { provider: "kimi", model: "new", apiKey: "" }]);
-  assert.doesNotMatch(key.placeholder, /已配置/);
-});
-
-test("custom and Ollama keep editable addresses; changing a custom destination prevents key reuse", async t => {
-  const { w, commands, row } = await page(t, {
-    llm: { provider: "custom", endpoint: "https://proxy.test/v1", api_key_configured: true, model: "a-model" },
-  });
-  const endpoint = () => row("llm-endpoint").querySelector("input");
-  const key = () => row("llm-api-key").querySelector("input");
-  editInput(w, key(), "replacement");
-  editInput(w, endpoint(), "https://new.test/v1/");
-  await settle();
-  assert.equal(key().value, "");
-  assert.doesNotMatch(key().placeholder, /已配置/);
-  [...row("llm").querySelectorAll("button")].find(button => button.textContent.trim() === "还原").click();
-  await settle();
-  assert.equal(endpoint().value, "https://proxy.test/v1");
-  assert.equal(key().value, "");
-  assert.match(key().placeholder, /已配置/);
-  assert.equal(commands.some(([name]) => name === "update_llm_config"), false);
-
-  row("llm-provider").querySelector('input[value="ollama"]').click();
-  await settle();
-  assert.equal(endpoint().value, "");
-  assert.equal(endpoint().required, false);
-  assert.equal(row("llm-api-key"), null);
-  editInput(w, row("llm-model").querySelector("input"), "qwen3");
-  await settle();
-  row("llm").querySelector("button[type=submit]").click();
-  await settle();
-  assert.deepEqual(commands.at(-1), ["update_llm_config", {
-    provider: "ollama", endpoint: "", model: "qwen3",
-  }]);
-});
-
-test("desktop discovery works with preset endpoints and discards results from a previous provider", async t => {
-  let resolveOpenAi;
-  const { w, commands, row } = await page(t, {
-    llm: { provider: "openai", endpoint: "", api_key_configured: true, model: "" },
-    listModels: ({ provider }) => provider === "openai"
-      ? new Promise(resolve => { resolveOpenAi = resolve; })
-      : ["deepseek-flash"],
-  });
-  const discover = row("llm-model").querySelector("button");
-  discover.click();
-  await settle();
-  assert.deepEqual(commands.at(-1), ["list_llm_models", { provider: "openai" }]);
-  row("llm-provider").querySelector('input[value="deepseek"]').click();
-  await settle();
-  assert.equal(discover.disabled, true);
-  resolveOpenAi(["gpt-4.1-mini"]);
-  await settle();
-  assert.equal(row("llm-model").querySelector("select"), null);
-  editInput(w, row("llm-api-key").querySelector("input"), "test-deepseek-key");
-  await settle();
-  discover.click();
-  await settle();
-  assert.deepEqual(commands.at(-1), ["list_llm_models", { provider: "deepseek", apiKey: "test-deepseek-key" }]);
-  const select = row("llm-model").querySelector("select");
-  select.value = "deepseek-flash";
-  select.dispatchEvent(new w.Event("change", { bubbles: true }));
-  await settle();
-  assert.equal(row("llm-model").querySelector("input").value, "deepseek-flash");
-  assert.equal(commands.some(([name]) => name === "update_llm_config"), false);
-});
-
 test("desktop settings keep native actions and only the personal editing workflow", async t => {
   const { w, commands, row } = await page(t, { mainWindow: true });
-  for (const id of ["theme", "launch-at-login", "notify-clip", "notify-post", "llm-model"]) {
+  for (const id of ["theme", "launch-at-login", "notify-clip", "notify-post"]) {
     assert.ok(row(id), id);
   }
-  assert.ok(row("llm-model").querySelector('[title="获取模型列表"]'));
   for (const id of ["output-path", "log-folder"]) assert.ok(row(id).querySelector("button"));
   assert.ok(!commands.some(([name]) => name === "get_powerlive_status"));
   const sidebar = settingsSidebar(w);
   sidebar.pageButton("设置").click();
   await settle();
   assert.equal(sidebar.menu().hidden, false);
-  assert.deepEqual(sidebar.titles(), ["基础设置", "MCP Server", "存储设置", "通知设置", "AI 封面模型"]);
+  assert.deepEqual(sidebar.titles(), ["基础设置", "MCP Server", "存储设置", "通知设置"]);
 });
 
 test("MCP status, drafts and client URLs follow the saved port", async t => {
@@ -373,7 +240,7 @@ test("the sidebar adds the other sections after retrying a failed config read", 
   error.parentElement.querySelector("button").click();
   await settle();
   assert.ok(sidebar.titles().includes("存储设置"));
-  assert.ok(sidebar.titles().includes("AI 封面模型"));
+  assert.ok(sidebar.titles().includes("通知设置"));
 });
 
 test("the command palette reveals individual settings", async t => {
@@ -383,7 +250,7 @@ test("the command palette reveals individual settings", async t => {
 
   for (const [query, id, top] of [
     ["存储设置 素材保存路径", "output-path", 800],
-    ["deepseek", "llm-provider", 500],
+    ["通知设置 投稿完成通知", "notify-post", 500],
   ]) {
     if (!sidebar.menu().hidden) sidebar.disclosure().click();
     sidebar.pageButton("素材").click();
@@ -397,7 +264,7 @@ test("the command palette reveals individual settings", async t => {
     assert.equal(sidebar.currentPage(), "设置");
     assert.equal(sidebar.menu().hidden, false);
     assert.equal(sidebar.menu().querySelector('[aria-current="location"]').textContent.trim(),
-      id === "output-path" ? "存储设置" : "AI 封面模型");
+      id === "output-path" ? "存储设置" : "通知设置");
     assert.deepEqual(scrolls.at(-1), [top - 72, "auto"]);
   }
 });

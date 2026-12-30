@@ -137,17 +137,6 @@ async fn local_material_references_allow_reading_by_id_without_disclosing_the_pa
     .unwrap();
     for upload in [&draft["upload"], &project_draft["upload"]] {
         assert_eq!(upload["video"]["path"], video.file);
-        let row = state
-            .db
-            .get_upload(upload["id"].as_i64().unwrap())
-            .await
-            .unwrap();
-        assert_eq!(
-            handlers::upload::frame_video_path(&state, &row)
-                .await
-                .as_deref(),
-            Some(source.as_path())
-        );
     }
     let draft_id = &draft["upload"]["id"];
     let preview = call(

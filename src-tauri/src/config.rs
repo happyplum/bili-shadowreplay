@@ -2,16 +2,11 @@ use serde::{Deserialize, Serialize};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
-mod llm;
-pub use llm::{LlmConfig, LlmConnection, LlmProvider};
-
 #[derive(Deserialize, Serialize, Clone)]
 pub struct Config {
     pub output: String,
     pub clip_notify: bool,
     pub post_notify: bool,
-    #[serde(default)]
-    pub llm: LlmConfig,
     #[serde(default)]
     pub mcp_enabled: bool,
     #[serde(default = "default_mcp_port")]
@@ -28,15 +23,9 @@ fn default_mcp_port() -> u16 {
 
 fn read_settings(path: &str) -> Result<Option<Config>, String> {
     match std::fs::read_to_string(path) {
-        Ok(content) => {
-            let mut config: Config = toml::from_str(&content)
-                .map_err(|error| format!("Invalid config {path}: {}", error.message()))?;
-            config
-                .llm
-                .normalize()
-                .map_err(|error| format!("Invalid config {path}: {error}"))?;
-            Ok(Some(config))
-        }
+        Ok(content) => toml::from_str(&content)
+            .map(Some)
+            .map_err(|error| format!("Invalid config {path}: {}", error.message())),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
         Err(error) => Err(format!("Failed to read config {path}: {error}")),
     }
@@ -61,32 +50,12 @@ impl Config {
             output: default_output.to_string_lossy().into_owned(),
             clip_notify: true,
             post_notify: true,
-            llm: LlmConfig::default(),
             mcp_enabled: false,
             mcp_port: DEFAULT_MCP_PORT,
             config_path: config_path_str,
         };
         config.try_save()?;
         Ok(config)
-    }
-
-    pub fn redacted(mut self) -> Self {
-        self.llm = self.llm.redacted();
-        self
-    }
-
-    pub fn set_llm_config(
-        &mut self,
-        provider: String,
-        endpoint: Option<String>,
-        api_key: Option<String>,
-        model: String,
-    ) -> Result<(), String> {
-        let mut next = self.clone();
-        next.llm = self.llm.with_settings(provider, endpoint, api_key, model)?;
-        next.try_save()?;
-        *self = next;
-        Ok(())
     }
 
     pub fn try_save(&self) -> Result<(), String> {
@@ -133,7 +102,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn saving_preferences_keeps_the_model_key_private_and_writes_only_current_settings() {
+    fn saving_preferences_writes_only_current_settings() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("config.toml");
         let original = r#"
@@ -141,29 +110,17 @@ output = "original"
 clip_notify = false
 post_notify = true
 unused = "extra"
-
-[llm]
-provider = "custom"
-endpoint = "https://example.test/v1/"
-api_key = "cover-key"
-model = "cover-model"
 "#;
         std::fs::write(&path, original).unwrap();
         let mut config = Config::load(&path, directory.path()).unwrap();
         assert_eq!(std::fs::read_to_string(&path).unwrap(), original);
-        assert_eq!(config.llm.provider, "custom");
-        assert_eq!(config.llm.endpoint, "https://example.test/v1");
         config.clip_notify = true;
         config.try_save().unwrap();
 
         let saved: toml::Table = toml::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
         assert!(!saved.contains_key("unused"));
-        assert_eq!(saved["llm"]["api_key"].as_str(), Some("cover-key"));
-        let view = serde_json::to_value(Config::load(&path, directory.path()).unwrap().redacted())
-            .unwrap();
+        let view = serde_json::to_value(Config::load(&path, directory.path()).unwrap()).unwrap();
         assert_eq!(view["clip_notify"], true);
-        assert_eq!(view["llm"]["api_key_configured"], true);
-        assert!(view["llm"].get("api_key").is_none());
         assert!(view.get("config_path").is_none());
     }
 
@@ -172,11 +129,10 @@ model = "cover-model"
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("config.toml");
         let config = Config::load(&path, directory.path()).unwrap();
-        let wrong_destination = format!(
-            "{}\nendpoint = 'https://other.test/v1'",
-            include_str!("../config.example.toml")
-        );
-        for broken in ["output = [", &wrong_destination] {
+        for broken in [
+            "output = [",
+            "output = 42\nclip_notify = true\npost_notify = true",
+        ] {
             std::fs::write(&path, broken).unwrap();
             assert!(Config::load(&path, directory.path()).is_err());
             assert!(config.try_save().is_err());

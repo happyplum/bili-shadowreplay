@@ -204,7 +204,6 @@ export interface Config {
   post_notify: boolean;
   mcp_enabled: boolean;
   mcp_port: number;
-  llm: LlmConfig;
 }
 
 export interface McpServerStatus {
@@ -213,15 +212,6 @@ export interface McpServerStatus {
   port: number;
   url: string;
   error: string | null;
-}
-
-export type LlmProvider = "glm" | "kimi" | "deepseek" | "openrouter" | "openai" | "ollama" | "custom";
-
-export interface LlmConfig {
-  provider: LlmProvider;
-  endpoint: string;
-  api_key_configured: boolean;
-  model: string;
 }
 
 export interface VideoType {

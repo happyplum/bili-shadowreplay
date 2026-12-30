@@ -265,16 +265,11 @@ fn editing_definitions() -> Vec<(&'static str, String, Value)> {
             covers::frame_schema(),
         ),
         (
-            "design_upload_cover_ai",
-            "Only with explicit user consent: sends candidate frames from the selected material and the cover title to BSR's configured vision model, which may be remote. Preview 16:9 and 4:3 covers without saving; use apply_upload_cover with the returned design_id to save.".into(),
-            covers::ai_schema(),
-        ),
-        (
             "apply_upload_cover",
             "Replace the draft's covers and editable cover project with the reviewed design. Requires the original unchanged draft and a recent, single-use design_id. Never publishes.".into(),
             schema(json!({
                 "id": { "type": "integer", "minimum": 1, "description": "Original upload draft id." },
-                "design_id": { "type": "string", "minLength": 36, "maxLength": 36, "description": "From design_upload_cover or design_upload_cover_ai." }
+                "design_id": { "type": "string", "minLength": 36, "maxLength": 36, "description": "From design_upload_cover." }
             }), &["id", "design_id"]),
         ),
         (

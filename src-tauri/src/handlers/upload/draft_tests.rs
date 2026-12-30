@@ -317,12 +317,7 @@ async fn file_draft_preserves_original_through_preview_output_switch_and_deletio
         .unwrap();
     assert_eq!(loaded.source_state, "file");
     assert!(loaded.video.is_none());
-    assert_eq!(
-        super::frame_video_path(&state, &loaded.upload)
-            .await
-            .as_deref(),
-        Some(input.as_path())
-    );
+    assert_eq!(Path::new(&loaded.upload.file), input.as_path());
     super::delete_upload(state, loaded.upload.id).await.unwrap();
     assert!(input.is_file());
     assert!(!cover.exists());
@@ -396,7 +391,7 @@ async fn output_switch_uses_database_assets_without_claiming_neighbors() {
 #[tokio::test]
 async fn editable_cover_design_round_trip() {
     use super::{draft::save_upload_draft, ensure_cover_exports};
-    use crate::handlers::cover_ai::design_upload_cover;
+    use native_overlay::cover;
     use serde_json::{from_value, json, Value};
 
     let (root, state, _) = test_app().await;
@@ -405,38 +400,19 @@ async fn editable_cover_design_round_trip() {
         .join("crates/ffmpeg_utils/src/video_frame/fixtures/seek.mp4");
     let source = json!({"source":"file", "file":video});
     let profile = json!({"title":"精彩回顾：最后一刻的精彩瞬间"});
-    // Only the model is stubbed. Frame extraction, layout, save and re-render use production code.
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = listener.local_addr().unwrap();
-    state.config.write().await.llm = crate::config::LlmConfig::default()
-        .with_settings(
-            "custom".into(),
-            Some(format!("http://{address}/v1")),
-            Some("fixture".into()),
-            "fixture".into(),
-        )
+    let frame = ffmpeg_utils::extract_jpeg_scaled(&video, 0.1, Some(2), Some(1920))
+        .await
         .unwrap();
-    let app = axum::Router::new().route("/v1/chat/completions", axum::routing::post(|axum::Json(request):axum::Json<Value>| async move {
-            assert!(request.to_string().contains("data:image/jpeg;base64,"));
-            axum::Json(json!({"id":"test","object":"chat.completion","created":1,"model":"fixture",
-                "choices":[{"index":0,"message":{"role":"assistant","content":"{\"frame_index\":1,\"style\":\"tag-red\",\"position\":{\"x\":0.5,\"y\":0.8}}"},"finish_reason":"stop"}],
-                "usage":{"prompt_tokens":10,"completion_tokens":10,"total_tokens":20}}))
-        }));
-    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-    let design = design_upload_cover(
-        state.clone(),
-        0,
-        Some(from_value(source.clone()).unwrap()),
-        Some(profile.clone()),
+    let project = cover::design(
+        cover::jpeg_url(&frame),
+        profile["title"].as_str().unwrap(),
+        "tag-red",
+        0.5,
+        0.8,
     )
-    .await
     .unwrap();
-    server.abort();
-    assert_eq!(design.warning, None);
-    assert!(state.db.get_uploads().await.unwrap().is_empty());
     // Exercise the wire encoding, rather than widening f32 to f64 via to_value.
-    let document: Value =
-        serde_json::from_slice(&serde_json::to_vec(&design.project).unwrap()).unwrap();
+    let document: Value = serde_json::from_slice(&serde_json::to_vec(&project).unwrap()).unwrap();
     let mut edit =
         json!({"id":0,"source":source,"profile":profile,"uid":"","coverProject":document});
     let row = save_upload_draft(state.clone(), from_value(edit.clone()).unwrap())
@@ -482,7 +458,7 @@ async fn editable_cover_design_round_trip() {
         saved.cover_project
     );
     edit["coverProject"] = Value::Null;
-    edit["covers"] = json!({"cover": design.cover});
+    edit["covers"] = json!({"cover": cover::jpeg_url(&wide)});
     let replaced = save_upload_draft(state, from_value(edit).unwrap())
         .await
         .unwrap()

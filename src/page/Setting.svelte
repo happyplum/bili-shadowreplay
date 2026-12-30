@@ -5,7 +5,6 @@
   import type { Config, McpServerStatus } from "../lib/interface";
   import { Copy, FolderOpen, Monitor, Moon, RefreshCw, Sun } from "lucide-svelte";
   import { onMount } from "svelte";
-  import LlmSettings from "../lib/components/LlmSettings.svelte";
   import PageTitlebar from "../lib/components/PageTitlebar.svelte";
   import {
     settingsSections,
@@ -663,11 +662,6 @@
         {#if notifyError}
           <p class="text-[12px] text-danger-fg" role="alert">{notifyError}</p>
         {/if}
-      </div>
-
-      <div class="space-y-3">
-        {@render sectionHeading("llm")}
-        <LlmSettings initialConfig={settings.llm} />
       </div>
     {/if}
   </div>

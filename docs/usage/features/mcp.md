@@ -96,6 +96,4 @@ MCP 是外部工具和桌面应用之间的调用协议。在电脑上打开 BSR
 { "id": 18, "material_id": 34, "timestamp": 8.5, "title": "穿过山谷", "style": "tag-red", "x": 0.5, "y": 0.78 }
 ```
 
-`design_upload_cover_ai` 会将从**整份素材**抽取的画面和标题发送给配置的视觉模型，可能包含切片中未保留的部分。请先征得用户明确同意，再传入草稿 `id`、`material_id`、`allow_remote: true` 和可选标题。
-
-两种方式都先预览，返回 16:9、4:3 两张 JPEG 和 `design_id`。核对后用原草稿 `id` 和选定的 `design_id` 调用 `apply_upload_cover`。编号只能使用一次，草稿被修改或编号过期后请重新预览。最后在桌面端核对[稿件、封面和发布方式](./publish.md)。
+预览会返回 16:9、4:3 两张 JPEG 和 `design_id`。核对后用原草稿 `id` 和选定的 `design_id` 调用 `apply_upload_cover`。编号只能使用一次，草稿被修改或编号过期后请重新预览。最后在桌面端核对[稿件、封面和发布方式](./publish.md)。

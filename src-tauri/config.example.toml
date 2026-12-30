@@ -3,12 +3,3 @@ clip_notify = true
 post_notify = true
 mcp_enabled = false
 mcp_port = 18763
-
-# Used for AI-assisted cover design.
-[llm]
-# glm, kimi, deepseek, openrouter and openai use their official API addresses.
-# Use custom for another OpenAI-compatible address, or ollama for a local server.
-provider = "openai"
-# endpoint = "https://example.com/v1" # Required for custom; optional for ollama.
-api_key = ""
-model = ""

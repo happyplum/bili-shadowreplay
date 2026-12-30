@@ -1,4 +1,4 @@
-import { Bell, Bot, FileText, HardDrive, Plug } from "lucide-svelte";
+import { Bell, FileText, HardDrive, Plug } from "lucide-svelte";
 
 interface SettingsSection {
   title: string;
@@ -39,16 +39,6 @@ export const settingsSections = {
     options: [
       { id: "notify-clip", title: "素材生成通知", keywords: ["notification", "material"] },
       { id: "notify-post", title: "投稿完成通知", keywords: ["notification", "upload", "post"] },
-    ],
-  },
-  llm: {
-    title: "AI 封面模型",
-    icon: Bot,
-    options: [
-      { id: "llm-provider", title: "模型提供商", keywords: ["llm", "provider", "glm", "智谱", "kimi", "deepseek", "openrouter", "openai", "ollama", "自定义"] },
-      { id: "llm-endpoint", title: "API Endpoint", keywords: ["llm", "endpoint"] },
-      { id: "llm-api-key", title: "API Key", keywords: ["llm", "key", "token"] },
-      { id: "llm-model", title: "模型名称", keywords: ["llm", "model"] },
     ],
   },
 } satisfies Record<string, SettingsSection>;

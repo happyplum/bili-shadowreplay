@@ -45,7 +45,6 @@ enum Action {
     CreateUploadDraft,
     UpdateUploadDraft,
     DesignUploadCover,
-    DesignUploadCoverAi,
     ApplyUploadCover,
     DeleteUpload,
 }
@@ -95,7 +94,6 @@ impl Action {
             "create_upload_draft" => Self::CreateUploadDraft,
             "update_upload_draft" => Self::UpdateUploadDraft,
             "design_upload_cover" => Self::DesignUploadCover,
-            "design_upload_cover_ai" => Self::DesignUploadCoverAi,
             "apply_upload_cover" => Self::ApplyUploadCover,
             "delete_upload" => Self::DeleteUpload,
             _ => return None,
@@ -140,10 +138,6 @@ impl Action {
             Self::GetVideoTypelist => ActionCapabilities {
                 open_world: true,
                 ..READ_ONLY
-            },
-            Self::DesignUploadCoverAi => ActionCapabilities {
-                open_world: true,
-                ..WRITE
             },
             Self::UpdateVideoNote
             | Self::UpdateUploadRenderSettings
@@ -390,7 +384,6 @@ pub(super) async fn call(state: &State, name: &str, args: Value) -> Result<Value
         Action::CreateUploadDraft => workflow::create_upload_draft(state, &args).await,
         Action::UpdateUploadDraft => workflow::update_upload_draft(state, &args).await,
         Action::DesignUploadCover => workflow::covers::design(state, &args).await,
-        Action::DesignUploadCoverAi => workflow::covers::design_ai(state, &args).await,
         Action::ApplyUploadCover => workflow::covers::apply(state, &args).await,
         Action::DeleteUpload => {
             let id = argument(&args, "id")?;
