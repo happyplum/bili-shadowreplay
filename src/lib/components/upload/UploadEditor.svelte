@@ -39,7 +39,7 @@
     sourceLabels,
     targetBlocker,
   } from "../../uploads";
-  import type { AccountOption } from "../../account-options";
+  import { readLastUploadUid, rememberUploadUid, type AccountOption } from "../../account-options";
   import { readCoverProject, type CoverProject } from "../../cover-elements";
   import CoverEditor from "../cover/CoverEditor.svelte";
   import TypeSelect from "../TypeSelect.svelte";
@@ -65,7 +65,13 @@
   let base = $state.raw(untrack(() => upload));
   let profile = $state(untrack(() => parseProfile(base.profile)));
   let fallbackTid: number | undefined = $state();
-  let uid = $state(untrack(() => base.uid));
+  // Account options can arrive after the editor opens. Only new previews use the preference.
+  const rememberedUid = readLastUploadUid();
+  let initialUid = $derived(base.id || base.uid
+    ? base.uid
+    : accounts.find((account) => account.uid === rememberedUid)?.uid ?? "");
+  let selectedUid = $state<string>();
+  let uid = $derived(selectedUid ?? initialUid);
   let renderSettings = $state(untrack(() => normalizeRenderSettings(base.render_settings)));
   type Covers = { cover: string; project: CoverProject };
   let covers: Covers | null = $state.raw(null);
@@ -89,7 +95,7 @@
   let originalProfile = $derived(parseProfile(base.profile));
   let originalSettings = $derived(normalizeRenderSettings(base.render_settings));
   let settingsChanged = $derived(base.source === "project" && JSON.stringify(renderSettings) !== JSON.stringify(originalSettings));
-  let dirty = $derived(uid !== base.uid || JSON.stringify(profile) !== JSON.stringify(originalProfile)
+  let dirty = $derived(uid !== initialUid || JSON.stringify(profile) !== JSON.stringify(originalProfile)
     || settingsChanged || covers !== null);
   let active = $derived(isUploadActive(upload));
   let uploadStatusLabel = $derived(createUploadStatusLabel($activeTasks));
@@ -148,7 +154,7 @@
 
   function adopt(item: UploadItem) {
     base = item;
-    uid = item.uid;
+    selectedUid = undefined;
     profile = parseProfile(item.profile);
     renderSettings = normalizeRenderSettings(item.render_settings);
     covers = null;
@@ -184,7 +190,8 @@
 
   function changeAccount(next: string) {
     if (uid === next) return;
-    uid = next;
+    selectedUid = next;
+    rememberUploadUid(next);
     if (profile.target) profile.target = { kind: profile.target.kind };
   }
 

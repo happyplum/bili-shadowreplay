@@ -20,7 +20,9 @@ function editor() {
     base: { id: 0, source: "project", source_id: 3, file: "", updated_at: "" },
     settingsChanged: true, renderSettings: { bitrate_kbps: 12000, frame_interpolation: true, frame_interpolation_engine: "rife_vulkan" },
     originalSettings: { bitrate_kbps: 10000 },
-    profile: { title: "new", tid: 27 }, fallbackTid: undefined, uid: "", blocker: "",
+    profile: { title: "new", tid: 27 }, fallbackTid: undefined, selectedUid: undefined, blocker: "",
+    get uid() { return this.selectedUid ?? ""; },
+    rememberUploadUid: uid => calls.push(["remember", uid]),
     upload: { source: "project" }, $state: { snapshot: structuredClone },
     onClose: () => calls.push("closed"), onChanged: async () => {}, saveUploadTemplate() {},
     adopt: row => { f.base = row; }, invoke: async (cmd, args) => { calls.push([cmd, args]); return { id: 42 }; },
@@ -80,7 +82,7 @@ test("save failure retains all input; retry closes only after acknowledgement", 
 
 test("direct posting uses the id returned by the explicit save", async () => {
   const f = editor();
-  f.uid = "1";
+  f.selectedUid = "1";
   await f.post();
   assert.equal(f.calls[0][0], "save_upload_draft");
   assert.equal(f.calls[1][0], "post_upload");
@@ -91,12 +93,13 @@ test("direct posting uses the id returned by the explicit save", async () => {
 test("switching accounts clears the previous selection without silently switching to a new post", () => {
   for (const target of [{ kind: "append", archive: { aid: 9 } }, { kind: "season", season: { id: 1 }, section: { id: 2 } }]) {
     const f = editor();
-    f.uid = "1";
+    f.selectedUid = "1";
     f.profile.target = target;
     f.changeAccount("1");
     assert.equal(f.profile.target, target);
     f.changeAccount("2");
     assert.equal(f.uid, "2");
+    assert.deepEqual(f.calls, [["remember", "2"]]);
     assert.deepEqual({ ...f.profile.target }, { kind: target.kind });
   }
 });
