@@ -554,6 +554,7 @@
       KeyO: () => setPreview("end"),
       Delete: deleteSelection,
       Backspace: deleteSelection,
+      KeyM: () => rangeExport?.quickMark(),
       BracketLeft: () => rangeExport?.markIn(),
       BracketRight: () => rangeExport?.markOut(),
     }[event.code];

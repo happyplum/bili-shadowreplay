@@ -116,6 +116,18 @@ test("the one in point and out point land on the timeline as marks and export as
       };
     };
 
+    // A mark click jumps exactly. The quick button then removes only that end.
+    state.time = 20;
+    flushSync(() => button("快速打点").click());
+    state.time = 5;
+    flushSync(() => button("快速打点").click());
+    flushSync(() => doc.querySelector("[data-out-mark]").click());
+    assert.equal(state.time, 20);
+    flushSync(() => button("快速打点").click());
+    assert.deepEqual(marks(), { in: [5], out: [], span: [] });
+    flushSync(() => doc.querySelector('[aria-label="清除入点和出点"]').click());
+    assert.deepEqual(marks(), { in: [], out: [], span: [] });
+
     // SC1: mark in at 5 s, move, mark out at 20 s.
     state.time = 5;
     flushSync(() => button("设入点").click());
@@ -153,6 +165,7 @@ test("the one in point and out point land on the timeline as marks and export as
     flushSync(() => button("设出点").click());
     flushSync(() => exportButton().click());
     assert.deepEqual(submitted, []);
+    assert.equal(button("快速打点").disabled, true);
     const dialog = doc.querySelector('[role="dialog"]');
     const choice = (label) => [...dialog.querySelectorAll("button")].find((b) => b.textContent.includes(label));
     assert.equal(choice("无损导出").disabled, false);
@@ -163,6 +176,7 @@ test("the one in point and out point land on the timeline as marks and export as
     // While the export runs, marking and exporting are locked.
     assert.equal(button("设入点").disabled, true);
     assert.equal(button("设出点").disabled, true);
+    assert.equal(button("快速打点").disabled, true);
     assert.match(doc.querySelector(".range-result").textContent, /正在导出/);
     state.time = 12;
     flushSync(() => button("设入点").click());

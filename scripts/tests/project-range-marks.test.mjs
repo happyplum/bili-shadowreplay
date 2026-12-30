@@ -7,7 +7,7 @@ import ts from "typescript";
 const component = await readFile(new URL("../../src/lib/components/project/ProjectRangeExport.svelte", import.meta.url), "utf8");
 const script = component.match(/<script lang="ts">([\s\S]*?)<\/script>/)[1];
 const parsed = ts.createSourceFile("ProjectRangeExport.ts", script, ts.ScriptTarget.Latest, true);
-const names = ["markIn", "markOut", "clearMarks", "submit", "currentPosition"];
+const names = ["markIn", "markOut", "quickMark", "setMarks", "submit", "currentPosition"];
 const handlers = parsed.statements.filter((node) => ts.isFunctionDeclaration(node) && names.includes(node.name?.text));
 assert.equal(handlers.length, names.length);
 const code = ts.transpileModule(handlers.map((node) => node.getText(parsed)).join("\n").replace(/^export /gm, ""), {
@@ -15,11 +15,11 @@ const code = ts.transpileModule(handlers.map((node) => node.getText(parsed)).joi
 }).outputText;
 const plain = (value) => JSON.parse(JSON.stringify(value));
 
-// The editor's keymap is the only place [ and ] reach the component; prove the
-// two codes are wired to the mark handlers rather than to a removed batch flow.
+// Check all three shortcuts in the editor's unmodified keymap.
 const editor = await readFile(new URL("../../src/lib/components/project/ProjectEditor.svelte", import.meta.url), "utf8");
 const keymap = editor.match(/const handled = event\.shiftKey \? \{[^}]*\}\[event\.code\] : \{([^}]*)/)[1];
 const binding = (code) => keymap.match(new RegExp(`${code}: \\(\\) => (\\w+)\\?*\\.(\\w+)\\(\\)`));
+assert.deepEqual(binding("KeyM").slice(1), ["rangeExport", "quickMark"]);
 assert.deepEqual(binding("BracketLeft").slice(1), ["rangeExport", "markIn"]);
 assert.deepEqual(binding("BracketRight").slice(1), ["rangeExport", "markOut"]);
 
@@ -45,7 +45,7 @@ function marks({ duration = 60 } = {}) {
   };
   const context = vm.createContext(state);
   vm.runInContext(`
-    Object.defineProperty(this, "canMark", { get() { return this.enabled && !(this.preparing || this.taskId !== null); } });
+    Object.defineProperty(this, "canMark", { get() { return this.enabled && !this.choosingExport && !this.busy; } });
     Object.defineProperty(this, "range", { get() {
       if (this.inPoint === null || this.outPoint === null) return null;
       if (this.outPoint <= this.inPoint || this.outPoint > this.duration) return null;
@@ -129,12 +129,34 @@ test("a mark left past the end by a shortened project is kept but blocks export"
   assert.deepEqual([m.state.inPoint, m.state.outPoint], [50, 58]);
 });
 
-test("clearing removes both points", () => {
+test("quick marking orders either direction, adjusts the nearer end and cancels only the hit", async () => {
   const m = marks();
-  m.seek(3);
-  m.state.markIn();
-  m.seek(8);
-  m.state.markOut();
-  m.state.clearMarks();
-  assert.deepEqual([m.state.inPoint, m.state.outPoint], [null, null]);
+  const mark = (time, start, end) => {
+    m.seek(time);
+    m.state.quickMark();
+    assert.deepEqual([m.state.inPoint, m.state.outPoint], [start, end]);
+  };
+  mark(10, 10, null);
+  mark(5, 5, 10);
+  mark(2, 2, 10);
+  mark(16, 2, 16);
+  mark(4, 4, 16);
+  mark(15, 4, 15);
+  mark(9.5, 4, 9.5); // halfway moves the out point
+  mark(4, null, 9.5);
+  mark(12, 9.5, 12);
+  mark(12, 9.5, null);
+  mark(9.5, null, null);
+  mark(0.1, 0.1, null);
+  mark(0.2, 0.1, 0.2);
+  mark(0.15, 0.1, 0.15); // decimal midpoint despite floating-point roundoff
+  mark(0.1, null, 0.15);
+  mark(0.15, null, null);
+  mark(60, null, 60);
+  mark(0, 0, 60);
+  mark(60, 0, null);
+  mark(1 / 60, 0, 1 / 60);
+  await m.state.submit("normal");
+  assert.deepEqual(m.submitted, [[{ start: 0, end: 1 / 60 }]]);
+  mark(0, 0, 1 / 60); // locked during export
 });

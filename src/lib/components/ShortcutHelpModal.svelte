@@ -28,6 +28,7 @@
   ];
 
   const editShortcuts: Shortcut[] = [
+    { keys: [["M"]], description: "快速打点 / 调整较近的一端 / 原位取消" },
     { keys: [["["]], description: "设置选区入点" },
     { keys: [["]"]], description: "设置选区出点" },
     { keys: [["Ctrl/⌘", "B"]], description: "在播放头处分割片段" },

@@ -64,16 +64,50 @@
   let canExport = $derived(enabled && !busy && range !== null);
   let engineName = $derived(engine === "amd_frc" ? "AMD FRC" : engine === "rife_vulkan" ? "RIFE Vulkan" : "CPU");
   let hint = $derived.by(() => {
-    if (inPoint === null && outPoint === null) return "移动播放头，再分别设入点和出点。";
-    if (inPoint === null) return "还需设置入点。";
-    if (outPoint === null) return "已设入点，移动播放头后设出点。";
+    if (inPoint === null && outPoint === null) return "在选区两端各按一次 M，先后顺序不限。";
+    if (inPoint === null || outPoint === null) return "移到另一端按 M 完成选区，原位再按可取消打点。";
     if (outPoint <= inPoint) return "出点必须晚于入点，请在入点之后重新设出点。";
     if (outPoint > duration) return "出点超出了切片长度，请重新设出点。";
-    return `选中 ${formatTimecode(outPoint - inPoint, 2)}`;
+    return `选中 ${formatTimecode(outPoint - inPoint, 2)} · 按 M 调整较近的一端。原位再按可取消该点。`;
   });
 
   function currentPosition() {
     return Math.max(0, Math.min(time, duration));
+  }
+
+  function setMarks(start: number | null, end: number | null) {
+    if (!canMark) return;
+    createdId = null;
+    result = "";
+    error = "";
+    inPoint = start;
+    outPoint = end;
+  }
+
+  export function quickMark() {
+    if (!canMark || duration <= 0) return;
+    const position = currentPosition();
+    // A round trip through frame stepping or a five-second seek can introduce rounding error.
+    const epsilon = 1e-6;
+    const atIn = inPoint !== null && Math.abs(position - inPoint) < epsilon;
+    const atOut = outPoint !== null && Math.abs(position - outPoint) < epsilon;
+    if (atIn || atOut) {
+      setMarks(atIn ? null : inPoint, atOut ? null : outPoint);
+      return;
+    }
+
+    let anchor = inPoint ?? outPoint;
+    if (anchor === null) {
+      if (position === duration) setMarks(null, position);
+      else setMarks(position, null);
+      return;
+    }
+    if (inPoint !== null && outPoint !== null) {
+      // Keep the farther endpoint. At the midpoint, move the later one.
+      const midpoint = (inPoint + outPoint) / 2;
+      anchor = position < midpoint - epsilon ? Math.max(inPoint, outPoint) : Math.min(inPoint, outPoint);
+    }
+    setMarks(Math.min(anchor, position), Math.max(anchor, position));
   }
 
   /** Record the in point at the playhead, replacing any earlier one. */
@@ -100,15 +134,6 @@
     // An out point before the in point is kept and reported, not discarded:
     // the next mark of either point may make the pair valid.
     error = position === 0 ? "出点必须晚于 0。" : inPoint !== null && position <= inPoint ? "出点必须晚于入点。" : "";
-  }
-
-  function clearMarks() {
-    if (busy) return;
-    createdId = null;
-    inPoint = null;
-    outPoint = null;
-    error = "";
-    result = "";
   }
 
   async function createCut() {
@@ -194,8 +219,18 @@
 
 <section class="range-export" aria-label="选区切片与导出" data-project-range-export>
   <div class="range-tools">
-    <span class="range-heading">入点 / 出点</span>
     <div class="range-marks">
+      <button
+        type="button"
+        class="tool-button"
+        disabled={!canMark}
+        aria-keyshortcuts="M"
+        title="按 M 打点或调整较近的一端，在已有标记处再按可取消"
+        onclick={quickMark}
+      >
+        快速打点
+        <kbd>M</kbd>
+      </button>
       <button
         type="button"
         class="tool-button"
@@ -223,7 +258,7 @@
         <span class="range-value" data-out-point>{outPoint === null ? "" : formatTimecode(outPoint, 2)}</span>
       </button>
       {#if inPoint !== null || outPoint !== null}
-        <button type="button" class="icon-button" disabled={busy} aria-label="清除入点和出点" title="清除入点和出点" onclick={clearMarks}>
+        <button type="button" class="icon-button" disabled={!canMark} aria-label="清除入点和出点" title="清除入点和出点" onclick={() => setMarks(null, null)}>
           <X class="h-4 w-4" />
         </button>
       {/if}
@@ -321,11 +356,6 @@
   .range-tools {
     padding: 5px 12px;
     column-gap: 10px;
-  }
-
-  .range-heading {
-    color: #e9eef8;
-    font-weight: 600;
   }
 
   .range-actions { margin-left: auto; }
