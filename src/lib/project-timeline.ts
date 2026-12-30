@@ -114,6 +114,47 @@ export function cutStartInTimeline(placed: PlacedClip[], first: TimelineClip, cu
   return earliest;
 }
 
+export interface TimelineRange {
+  start: number;
+  end: number;
+}
+
+/** Match the saved source frames, even if the open timeline was split or trimmed. */
+export function cutRangesInTimeline(placed: PlacedClip[], parts: TimelineClip[], currentClipId?: string): TimelineRange[] {
+  const ranges: TimelineRange[] = [];
+  for (const part of parts) {
+    const matches = [];
+    const previousEnd = ranges[ranges.length - 1]?.end;
+    for (const { clip, offset } of placed) {
+      if (clip.material_id !== part.material_id) continue;
+      const start = Math.max(clip.start, part.start);
+      const end = Math.min(clip.end, part.end);
+      if (end - start <= EPSILON) continue;
+      const shift = offset - clip.start;
+      // Follow adjacent parts of a cut. For repeated footage, otherwise use
+      // the same preference as clicking its name.
+      const adjacent = previousEnd !== undefined && Math.abs(start + shift - previousEnd) < EPSILON;
+      matches.push({ start, end, shift, priority: adjacent ? 0 : clip.id === currentClipId ? 1 : 2 });
+    }
+    matches.sort((a, b) => a.start - b.start || a.priority - b.priority);
+    let cursor = part.start;
+    for (const { start, end, shift } of matches) {
+      if (end <= cursor + EPSILON) continue;
+      ranges.push({ start: Math.max(start, cursor) + shift, end: end + shift });
+      cursor = end;
+    }
+  }
+
+  // Draw adjoining or overlapping portions once, with no seams or darker tint.
+  const merged: TimelineRange[] = [];
+  for (const range of ranges.sort((a, b) => a.start - b.start)) {
+    const last = merged[merged.length - 1];
+    if (last && range.start <= last.end + EPSILON) last.end = Math.max(last.end, range.end);
+    else merged.push(range);
+  }
+  return merged;
+}
+
 /**
  * A length this close to whole frames is them: material lengths are rounded,
  * as is the frame rate, so a file of 360 frames at 30000/1001 FPS lasts

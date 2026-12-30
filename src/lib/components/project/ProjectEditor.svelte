@@ -40,6 +40,7 @@
     splitClip,
     timelineDuration,
     type PreviewMarks,
+    type TimelineRange,
   } from "../../project-timeline";
   import { createProjectMaterialData } from "../../project-material-data";
   import { ProjectDocument } from "./project-editor-document.svelte";
@@ -69,6 +70,7 @@
   let rangeExport: ReturnType<typeof ProjectRangeExport> | undefined = $state();
   let cutList: ReturnType<typeof MaterialCuts> | undefined = $state();
   let showCuts = $state(true);
+  let highlightedRanges = $state.raw<TimelineRange[]>([]);
   let inPoint: number | null = $state(null);
   let outPoint: number | null = $state(null);
   // Stream copy has stricter limits than saving a new editable cut.
@@ -711,6 +713,7 @@
           {placed}
           {materials}
           onJump={(position) => { player?.pause(); seek(position); }}
+          onHighlight={(ranges) => (highlightedRanges = ranges)}
           onPreview={(cut) => openPreview(projectPreview(cut))}
           onCollapse={() => (showCuts = false)}
         />
@@ -836,6 +839,7 @@
     />
     <ProjectTimelineView
       {timeline}
+      {highlightedRanges}
       {materials}
       {peaks}
       {frameRate}

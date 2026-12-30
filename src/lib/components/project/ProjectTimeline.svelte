@@ -16,7 +16,7 @@
   import { Film } from "lucide-svelte";
   import { onDestroy } from "svelte";
   import type { MaterialPeaks, ProjectTimeline } from "../../interface";
-  import { moveTimelineSelection, placeClips, timelineDuration, trimClip, type PlacedClip } from "../../project-timeline";
+  import { moveTimelineSelection, placeClips, timelineDuration, trimClip, type PlacedClip, type TimelineRange } from "../../project-timeline";
   import type { PreviewRange } from "../../project-player";
   import { formatTimecode } from "../../time-format";
 
@@ -27,6 +27,7 @@
     /** Trims land on frames at this rate; 0 for none. */
     frameRate: number;
     previewRange: PreviewRange | null;
+    highlightedRanges?: TimelineRange[];
     time: number;
     /** 1 fits the whole project into view. */
     zoom: number;
@@ -53,6 +54,7 @@
     peaks,
     frameRate,
     previewRange,
+    highlightedRanges = [],
     time,
     zoom,
     inPoint = null,
@@ -640,6 +642,15 @@
       {#if snapTime !== null}
         <div class="snap-line" style:left="{snapTime * pxPerSecond}px"></div>
       {/if}
+      {#each highlightedRanges as range}
+        <div
+          class="cut-highlight"
+          aria-hidden="true"
+          style:left="{range.start * pxPerSecond}px"
+          style:width="{(range.end - range.start) * pxPerSecond}px"
+          style:height="{RULER_HEIGHT + TRACK_HEIGHT}px"
+        ></div>
+      {/each}
       {#if inPoint !== null && outPoint !== null && outPoint > inPoint}
         <div class="range-span" style:left="{inPoint * pxPerSecond}px" style:width="{(outPoint - inPoint) * pxPerSecond}px" style:top="{RULER_HEIGHT}px" data-range-span></div>
       {/if}
@@ -1021,6 +1032,17 @@
   }
 
   .out-mark { color: #f97316; }
+
+  .cut-highlight {
+    position: absolute;
+    top: 0;
+    z-index: 10;
+    min-width: 2px;
+    pointer-events: none;
+    background: rgb(134 239 172 / 23%);
+    border: solid rgb(134 239 172 / 85%);
+    border-width: 2px 1px 1px;
+  }
 
   .range-span {
     position: absolute;

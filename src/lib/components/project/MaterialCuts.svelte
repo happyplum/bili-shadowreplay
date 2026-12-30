@@ -3,7 +3,7 @@
   import { onMount, tick } from "svelte";
   import type { ProjectItem, TimelineClip } from "../../interface";
   import { invoke } from "../../invoker";
-  import { cutStartInTimeline, parseTimeline, type PlacedClip } from "../../project-timeline";
+  import { cutRangesInTimeline, cutStartInTimeline, parseTimeline, type PlacedClip, type TimelineRange } from "../../project-timeline";
   import { createStateRefresh, watchStateChanges } from "../../state-refresh";
   import { formatTimecode } from "../../time-format";
 
@@ -13,17 +13,19 @@
     placed: PlacedClip[];
     materials: ReadonlyMap<number, { name: string }>;
     onJump: (position: number) => void;
+    onHighlight: (ranges: TimelineRange[]) => void;
     onPreview: (cut: Cut) => void;
     onCollapse: () => void;
   }
 
   type Cut = Pick<ProjectItem, "id" | "title" | "duration"> & { clips: TimelineClip[] };
-  let { projectId, currentClip, placed, materials, onJump, onPreview, onCollapse }: Props = $props();
+  let { projectId, currentClip, placed, materials, onJump, onHighlight, onPreview, onCollapse }: Props = $props();
   let cuts = $state.raw<Cut[]>([]);
   let loading = $state(true);
   let loadError = $state("");
   let message = $state("");
   let selected = $state<number | null>(null);
+  let hoveredId = $state<number | null>(null);
   let editing = $state<{ id: number; materialId: number; original: string; draft: string } | null>(null);
   let saving = $state(false);
 
@@ -57,6 +59,14 @@
       result.push({ cut, position, sourceStart: part.start });
     }
     return result.sort((a, b) => a.sourceStart - b.sourceStart || a.cut.id - b.cut.id);
+  });
+
+  $effect(() => {
+    if (hoveredId === null) return;
+    const row = rows.find(({ cut }) => cut.id === hoveredId);
+    if (!row) return;
+    onHighlight(cutRangesInTimeline(placed, row.cut.clips, currentClip?.id));
+    return () => onHighlight([]);
   });
 
   function rename(cut: Cut) {
@@ -137,7 +147,14 @@
   <div class="sidebar-scrollbar min-h-0 flex-1 overflow-y-auto p-1.5">
     {#each rows as { cut, position } (cut.id)}
       {@const name = cut.title || "未命名切片"}
-      <div class="cut-row" class:selected={selected === cut.id}>
+      <div
+        class="cut-row"
+        class:selected={selected === cut.id}
+        role="group"
+        aria-label={name}
+        onpointerenter={() => (hoveredId = cut.id)}
+        onpointerleave={() => (hoveredId = null)}
+      >
         {#if editing?.id === cut.id}
           <div class="min-w-0 flex-1 py-1">
             <input

@@ -39,6 +39,28 @@ test("sidebar seeks use source offsets, clip boundaries and the current repeat o
   assert.equal(start(2), null);
 });
 
+test("cut hover highlights only visible source frames across trims, splits and gaps", () => {
+  const placed = api.placeClips(timeline([
+    clip("intro", 9, 0, 2), clip("a", 1, 10, 14), clip("b", 1, 14, 16),
+    clip("insert", 8, 0, 3), clip("c", 1, 18, 22),
+  ]));
+  const ranges = (...parts) => plain(api.cutRangesInTimeline(placed, parts));
+  assert.deepEqual(ranges(clip("cut", 1, 12, 20)), [{ start: 4, end: 8 }, { start: 11, end: 13 }]);
+  assert.deepEqual(ranges(clip("tail", 1, 20, 25), clip("head", 9, 1, 2)), [
+    { start: 1, end: 2 }, { start: 13, end: 15 },
+  ]);
+  assert.deepEqual(ranges(clip("removed", 1, 16, 18)), []);
+});
+
+test("hover and click prefer the same occurrence of a repeated recording", () => {
+  const placed = api.placeClips(timeline([clip("a", 1, 0, 10), clip("b", 1, 0, 10)]));
+  const part = clip("cut", 1, 2, 5);
+  assert.deepEqual(plain(api.cutRangesInTimeline(placed, [part], "b")), [{ start: 12, end: 15 }]);
+  assert.deepEqual(plain(api.cutRangesInTimeline(placed, [part])), [{ start: 2, end: 5 }]);
+  const joined = [clip("tail", 1, 8, 10), clip("head", 1, 0, 5)];
+  assert.deepEqual(plain(api.cutRangesInTimeline(placed, joined)), [{ start: 8, end: 15 }]);
+});
+
 test("omitted output settings use defaults and merge without losing local edits", () => {
   const base = api.parseTimeline('{"clips":[{"id":"a","material_id":1,"start":0,"end":30}]}');
   assert.deepEqual(plain(base.render_settings), { codec: "hevc", priority: "speed", bitrate_kbps: 10000, resolution: "original" });
