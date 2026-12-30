@@ -180,7 +180,7 @@ async fn single_picture_before_a_jump_holds_until_the_cut() {
 }
 
 #[tokio::test]
-async fn high_rate_sources_keep_the_legacy_cap_and_selected_frames() {
+async fn high_rate_sources_keep_the_60_fps_cap_and_selected_frames() {
     let directory = tempfile::tempdir().unwrap();
     let output = directory.path().join("render.mp4");
     for rate in [60, 120] {

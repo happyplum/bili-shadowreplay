@@ -266,7 +266,7 @@ fn cli_path(path: &Path, suffix_len: usize) -> Result<PathBuf, String> {
         if !local(&path) {
             return Err("RIFE Vulkan 只接受本地磁盘上的绝对路径".into());
         }
-        // The legacy CLI appends forward slashes, which verbatim paths forbid.
+        // The RIFE CLI appends forward slashes, which verbatim paths forbid.
         let wide: Vec<_> = path.as_os_str().encode_wide().collect();
         let dos = wide.strip_prefix(&[92, 92, 63, 92]).unwrap_or(&wide);
         if dos.len() + suffix_len >= 256 {

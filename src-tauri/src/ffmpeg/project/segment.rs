@@ -312,9 +312,7 @@ impl Render<'_> {
             inputs.push(staged.input.clone());
         }
         let graph_inputs = first_stream_graph_inputs(&filter, inputs.len());
-        let mut video_options =
-            self.pipeline
-                .video_options(None, None, Some(&job.render_settings))?;
+        let mut video_options = self.pipeline.video_options(None, &job.render_settings)?;
         // The composition already ends with the selected format/hardware upload.
         video_options.filter = None;
         video_options.frame_rate = ffmpeg_utils::FrameRatePolicy::Constant {

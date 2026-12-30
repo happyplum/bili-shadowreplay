@@ -1,7 +1,4 @@
-use std::{
-    num::NonZeroU32,
-    path::{Path, PathBuf},
-};
+use std::path::{Path, PathBuf};
 
 use tempfile::Builder;
 use tokio::io::AsyncWriteExt;
@@ -307,7 +304,6 @@ async fn concat_mismatched_videos(
         output_path,
         filter_complex,
         ProgressTotal::AllInputs,
-        None,
         settings,
     )
     .await
@@ -332,7 +328,7 @@ async fn concat_videos_with_demuxer(
         let encoder = hwaccel::material_encoder(settings).await;
         let (width, height) = hwaccel::output_dimensions(&videos[0], settings).await?;
         let scale = hwaccel::scale_pad_filter(width, height, false);
-        let mut video = hwaccel::native_video_options(encoder, Some(&scale), None, settings)?;
+        let mut video = hwaccel::native_video_options(encoder, Some(&scale), settings)?;
         video.threads = Some(0);
         (
             ffmpeg_utils::StreamMode::Video(video),
@@ -425,12 +421,11 @@ async fn encode_filter_concat(
     output_path: &Path,
     mut filter_complex: String,
     total: ProgressTotal,
-    bitrate: Option<NonZeroU32>,
     settings: Option<&crate::project::RenderSettings>,
 ) -> Result<(), String> {
     ensure_output_folder(output_path)?;
     let video_encoder = hwaccel::material_encoder(settings).await;
-    let mut video = hwaccel::native_video_options(video_encoder, None, bitrate, settings)?;
+    let mut video = hwaccel::native_video_options(video_encoder, None, settings)?;
     let video_label = if hwaccel::is_vaapi_encoder(video_encoder) {
         // Keep VAAPI upload in the shared graph; retain other encoders'
         // software-frame format filters on the video route.
@@ -492,14 +487,12 @@ async fn encode_filter_concat(
     .map(|_| ())
 }
 
-/// Concatenate videos with optional transition effects. Joining several
-/// re-encodes them, targeting `bitrate` (kbps) when given.
+/// Concatenate videos with optional transitions and output settings.
 pub async fn concat_videos_with_settings(
     reporter: Option<&impl ProgressReporterTrait>,
     videos: &[PathBuf],
     output_path: &Path,
     transition: Option<&str>,
-    bitrate: Option<NonZeroU32>,
     settings: Option<&crate::project::RenderSettings>,
 ) -> Result<(), String> {
     if let Some(settings) = settings {
@@ -517,7 +510,6 @@ pub async fn concat_videos_with_settings(
                 &videos[0],
                 output_path,
                 false,
-                bitrate,
                 settings,
             )
             .await;
@@ -562,7 +554,6 @@ pub async fn concat_videos_with_settings(
             output_path,
             filter_complex,
             ProgressTotal::AllInputs,
-            bitrate,
             settings,
         )
         .await;
@@ -588,7 +579,6 @@ pub async fn concat_videos_with_settings(
         output_path,
         filter_complex,
         ProgressTotal::Known(output_duration),
-        bitrate,
         settings,
     )
     .await
@@ -979,7 +969,6 @@ mod concat_videos_tests {
             &output_path,
             Some("fade"),
             None,
-            None,
         )
         .await;
 
@@ -1144,7 +1133,6 @@ mod concat_videos_tests {
             &output_path,
             None,
             None,
-            None,
         )
         .await;
         assert!(
@@ -1201,7 +1189,6 @@ mod concat_videos_tests {
                 &videos,
                 &output,
                 None,
-                None,
                 settings,
             )
             .await
@@ -1236,7 +1223,6 @@ mod concat_videos_tests {
             None::<&crate::progress::progress_reporter::ProgressReporter>,
             &[video1_path, video2_path],
             &output_path,
-            None,
             None,
             None,
         )
@@ -1278,7 +1264,6 @@ mod concat_videos_tests {
             &[video1_path, video2_path],
             &output_path,
             Some("fade"),
-            None,
             None,
         )
         .await;

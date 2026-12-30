@@ -428,7 +428,7 @@ fn probe_plan(encoder: &str, output: &std::path::Path) -> Result<MediaPlan, Stri
         },
         ..Default::default()
     };
-    let mut video = super::hwaccel::native_video_options(encoder, None, None, Some(&settings))?;
+    let mut video = super::hwaccel::native_video_options(encoder, None, Some(&settings))?;
     video.frame_processor = true;
     video.frame_rate = FrameRatePolicy::Constant { num: 30, den: 1 };
     Ok(MediaPlan {
@@ -1172,8 +1172,7 @@ mod tests {
             ..Default::default()
         };
         let mut options =
-            super::super::hwaccel::native_video_options(encoder, None, None, Some(&settings))
-                .unwrap();
+            super::super::hwaccel::native_video_options(encoder, None, Some(&settings)).unwrap();
         options.frame_processor = true;
         options.frame_rate = FrameRatePolicy::Constant { num: 60, den: 1 };
         let mut plan = super::probe_plan(encoder, output).unwrap();

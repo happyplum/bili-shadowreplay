@@ -1,4 +1,4 @@
-use std::{num::NonZeroU32, path::Path};
+use std::path::Path;
 
 use crate::progress::progress_reporter::ProgressReporterTrait;
 use ffmpeg_utils::{
@@ -44,25 +44,11 @@ pub(super) fn single_input_plan(
     }
 }
 
-#[cfg(test)]
-/// Re-encode or remux a video into `output_path`. A re-encode targets
-/// `bitrate` (kbps) when given, otherwise the encoder's default quality.
-pub async fn transcode<R: ProgressReporterTrait>(
+pub(super) async fn transcode_with_settings<R: ProgressReporterTrait>(
     reporter: Option<&R>,
     file: &Path,
     output_path: &Path,
     copy_codecs: bool,
-    bitrate: Option<NonZeroU32>,
-) -> Result<(), String> {
-    transcode_with_settings(reporter, file, output_path, copy_codecs, bitrate, None).await
-}
-
-pub async fn transcode_with_settings<R: ProgressReporterTrait>(
-    reporter: Option<&R>,
-    file: &Path,
-    output_path: &Path,
-    copy_codecs: bool,
-    bitrate: Option<NonZeroU32>,
     settings: Option<&crate::project::RenderSettings>,
 ) -> Result<(), String> {
     if let Some(settings) = settings {
@@ -76,8 +62,7 @@ pub async fn transcode_with_settings<R: ProgressReporterTrait>(
         let video_encoder = hwaccel::material_encoder(settings).await;
         let (width, height) = hwaccel::output_dimensions(file, settings).await?;
         let scale = hwaccel::scale_pad_filter(width, height, false);
-        let mut video =
-            hwaccel::native_video_options(video_encoder, Some(&scale), bitrate, settings)?;
+        let mut video = hwaccel::native_video_options(video_encoder, Some(&scale), settings)?;
         video.threads = Some(0);
         single_input_plan(
             file,
@@ -171,7 +156,6 @@ pub(super) mod encoding_tests {
                 &source,
                 &destination,
                 false,
-                None,
                 Some(&settings),
             )
             .await
@@ -227,7 +211,6 @@ pub(super) mod encoding_tests {
                 &input,
                 &destination,
                 true, // Explicit settings must override a copy request.
-                None,
                 Some(&settings),
             )
             .await
@@ -283,7 +266,6 @@ pub(super) mod encoding_tests {
                 &source,
                 &destination,
                 false,
-                None,
                 Some(&settings),
             )
             .await
@@ -335,7 +317,6 @@ pub(super) mod encoding_tests {
             &[source.clone(), source],
             &destination,
             None,
-            NonZeroU32::new(8000), // New settings override the legacy bitrate.
             Some(&settings),
         )
         .await
@@ -407,7 +388,7 @@ mod native_clip_tests {
         data.extend(std::fs::read(fixtures.join("segment.m4s")).unwrap());
         std::fs::write(&source, data).unwrap();
         let output = directory.path().join("copy.mp4");
-        transcode(
+        transcode_with_settings(
             None::<&crate::progress::progress_reporter::ProgressReporter>,
             &source,
             &output,
@@ -444,7 +425,7 @@ mod native_clip_tests {
         let source = directory.path().join("missing.mp4");
         let output = directory.path().join("kept.mp4");
         std::fs::write(&output, b"previous video").unwrap();
-        assert!(transcode(
+        assert!(transcode_with_settings(
             None::<&crate::progress::progress_reporter::ProgressReporter>,
             &source,
             &output,

@@ -1,4 +1,4 @@
-use std::{num::NonZeroU32, path::PathBuf, sync::OnceLock};
+use std::{path::PathBuf, sync::OnceLock};
 
 const TARGET_ENCODERS: [&str; 14] = [
     "h264_nvenc",
@@ -142,10 +142,9 @@ impl RenderPipeline {
     pub fn video_options(
         self,
         filter: Option<&str>,
-        bitrate: Option<NonZeroU32>,
-        settings: Option<&crate::project::RenderSettings>,
+        settings: &crate::project::RenderSettings,
     ) -> Result<ffmpeg_utils::VideoEncodeOptions, String> {
-        let mut options = native_video_options(self.encoder, filter, bitrate, settings)?;
+        let mut options = native_video_options(self.encoder, filter, Some(settings))?;
         options.frame_processor = self.uses_gpu();
         Ok(options)
     }
@@ -177,46 +176,18 @@ fn with_output_gop(mut args: Vec<String>) -> Vec<String> {
     args
 }
 
-/// The encoder's quality arguments, targeting `bitrate` kbps instead of its
-/// default quality when one is given. A constant-quality setting (`-crf`,
-/// `-cq`) would override the target, so it is dropped; peaks and the buffer
-/// keep the defaults' proportions of 1.25× and 2× the target.
-pub fn quality_args_with_bitrate(encoder: &str, bitrate: Option<NonZeroU32>) -> Vec<String> {
-    let defaults = quality_args_for_encoder(encoder);
-    let Some(kbps) = bitrate.map(|bitrate| u64::from(bitrate.get())) else {
-        return with_output_gop(defaults.iter().map(ToString::to_string).collect());
-    };
-    let rate = |flag: &str| match flag {
-        "-b:v" => Some(kbps),
-        "-maxrate" => Some(kbps * 5 / 4),
-        "-bufsize" => Some(kbps * 2),
-        _ => None,
-    };
-    let mut args = Vec::with_capacity(defaults.len() + 6);
-    let mut has_target = false;
-    for pair in defaults.chunks(2) {
-        let (flag, value) = (pair[0], pair.get(1).copied().unwrap_or_default());
-        if matches!(flag, "-crf" | "-cq") {
-            continue;
-        }
-        has_target |= flag == "-b:v";
-        args.push(flag.to_string());
-        args.push(rate(flag).map_or_else(|| value.to_string(), |rate| format!("{rate}k")));
-    }
-    // Constant-quality encoders such as libx264 have no target to replace.
-    if !has_target {
-        for flag in ["-b:v", "-maxrate", "-bufsize"] {
-            args.push(flag.to_string());
-            args.push(format!("{}k", rate(flag).unwrap_or(kbps)));
-        }
-    }
-    with_output_gop(args)
+fn default_quality_args(encoder: &str) -> Vec<String> {
+    with_output_gop(
+        quality_args_for_encoder(encoder)
+            .iter()
+            .map(ToString::to_string)
+            .collect(),
+    )
 }
 
 /// 返回指定 H.264 编码器应使用的质量参数。
-pub fn quality_args_for_encoder(encoder: &str) -> &'static [&'static str] {
+fn quality_args_for_encoder(encoder: &str) -> &'static [&'static str] {
     match encoder {
-        "h264_vulkan" | "hevc_vulkan" => &["-rc_mode", "vbr", "-async_depth", "3", "-b:v", "8000k"],
         VAAPI_ENCODER => &["-b:v", "8000k", "-maxrate", "10000k", "-bufsize", "16000k"],
         NVENC_ENCODER => &[
             "-preset", "p5", "-rc", "vbr", "-cq", "23", "-b:v", "8000k", "-maxrate", "10000k",
@@ -245,8 +216,7 @@ pub fn quality_args_for_encoder(encoder: &str) -> &'static [&'static str] {
     }
 }
 
-/// Explicit material/export/upload settings. Keep legacy H.264 quality helpers
-/// separate: callers without settings retain their quality/rate-control policy.
+/// Explicit material/export/upload settings supply the target bitrate.
 pub fn project_quality_args(
     encoder: &str,
     settings: &crate::project::RenderSettings,
@@ -392,7 +362,7 @@ pub(super) async fn get_cpu_render_encoder(
         .await
 }
 
-/// Optional settings keep old material callers on the old H.264 path.
+/// MCP transitions without explicit output settings use the default H.264 profile.
 pub async fn material_encoder(settings: Option<&crate::project::RenderSettings>) -> &'static str {
     match settings {
         Some(settings) => get_cpu_render_encoder(settings).await,
@@ -405,18 +375,17 @@ pub async fn material_encoder(settings: Option<&crate::project::RenderSettings>)
 pub fn native_video_options(
     encoder: &str,
     filter: Option<&str>,
-    bitrate: Option<NonZeroU32>,
     settings: Option<&crate::project::RenderSettings>,
 ) -> Result<ffmpeg_utils::VideoEncodeOptions, String> {
     if is_vulkan_encoder(encoder)
-        && settings
-            .is_some_and(|settings| settings.priority == crate::project::EncodingPriority::Quality)
+        && !settings
+            .is_some_and(|settings| settings.priority == crate::project::EncodingPriority::Speed)
     {
-        return Err("Vulkan export currently supports speed priority; use the existing quality backend for quality priority".into());
+        return Err("Vulkan export requires speed-priority render settings".into());
     }
     let args = match settings {
         Some(settings) => project_quality_args(encoder, settings),
-        None => quality_args_with_bitrate(encoder, bitrate),
+        None => default_quality_args(encoder),
     };
     let mut options = ffmpeg_utils::VideoEncodeOptions {
         encoder: encoder.to_owned(),
@@ -509,7 +478,7 @@ async fn test_encoder_with_settings(
     encoder: &str,
     settings: Option<&crate::project::RenderSettings>,
 ) -> bool {
-    let options = match native_video_options(encoder, None, None, settings) {
+    let options = match native_video_options(encoder, None, settings) {
         Ok(options) => options,
         Err(error) => {
             log::warn!("Native video encoder probe failed: encoder={encoder}, error={error}");
@@ -584,7 +553,7 @@ pub async fn get_x264_encoder() -> &'static str {
     log::info!(
         "Selected H.264 encoder: encoder={}, quality_args={}",
         encoder,
-        quality_args_with_bitrate(&encoder, None).join(" ")
+        default_quality_args(&encoder).join(" ")
     );
 
     // 存入缓存，如果设置成功则从缓存返回，否则返回刚才得到的值
@@ -596,9 +565,7 @@ pub async fn get_x264_encoder() -> &'static str {
 
 #[cfg(test)]
 mod tests {
-    use std::num::NonZeroU32;
-
-    use super::{quality_args_for_encoder, quality_args_with_bitrate};
+    use super::{default_quality_args, quality_args_for_encoder};
 
     const ALL_ENCODERS: [&str; 8] = [
         "libx264",
@@ -615,7 +582,7 @@ mod tests {
     fn vulkan_speed_profile_preserves_export_limits_and_rejects_quality_downgrade() {
         let mut settings = crate::project::RenderSettings::default();
         let options = super::RenderPipeline::gpu("hevc_vulkan")
-            .video_options(None, None, Some(&settings))
+            .video_options(None, &settings)
             .unwrap();
         assert!(options.frame_processor);
         assert_eq!(options.bit_rate, Some(10_000_000));
@@ -626,15 +593,11 @@ mod tests {
         );
         assert_eq!(options.tag.as_deref(), Some("hvc1"));
         assert_eq!(super::output_format_filter("hevc_vulkan"), "format=nv12");
-        settings.priority = crate::project::EncodingPriority::Quality;
-        assert!(super::native_video_options("hevc_vulkan", None, None, Some(&settings)).is_err());
         for encoder in ["h264_vulkan", "hevc_vulkan"] {
-            let legacy = super::native_video_options(encoder, None, None, None).unwrap();
-            assert_eq!(
-                legacy.options.get("async_depth").map(String::as_str),
-                Some("3")
-            );
+            assert!(super::native_video_options(encoder, None, None).is_err());
         }
+        settings.priority = crate::project::EncodingPriority::Quality;
+        assert!(super::native_video_options("hevc_vulkan", None, Some(&settings)).is_err());
     }
 
     #[test]
@@ -642,19 +605,11 @@ mod tests {
         let cpu = super::RenderPipeline::cpu("hevc_videotoolbox");
         let gpu = super::RenderPipeline::gpu("hevc_videotoolbox");
         let settings = crate::project::RenderSettings::default();
-        assert!(
-            !cpu.video_options(None, None, Some(&settings))
-                .unwrap()
-                .frame_processor
-        );
-        assert!(
-            gpu.video_options(None, None, Some(&settings))
-                .unwrap()
-                .frame_processor
-        );
+        assert!(!cpu.video_options(None, &settings).unwrap().frame_processor);
+        assert!(gpu.video_options(None, &settings).unwrap().frame_processor);
         assert_ne!(cpu.cache_identity(), gpu.cache_identity());
         assert!(
-            !super::native_video_options("hevc_vulkan", None, None, Some(&settings))
+            !super::native_video_options("hevc_vulkan", None, Some(&settings))
                 .unwrap()
                 .frame_processor
         );
@@ -713,8 +668,7 @@ mod tests {
                 bitrate_kbps: 4_000,
                 ..Default::default()
             };
-            let options =
-                super::native_video_options(encoder, None, None, Some(&settings)).unwrap();
+            let options = super::native_video_options(encoder, None, Some(&settings)).unwrap();
             assert_eq!(options.filter.as_deref(), Some(filter));
             assert_eq!(options.bit_rate, Some(4_000_000));
             assert_eq!(options.gop, Some(120));
@@ -733,47 +687,39 @@ mod tests {
     }
 
     #[test]
-    fn no_bitrate_keeps_the_default_quality() {
+    fn default_quality_uses_a_120_frame_gop_without_b_frame_overrides() {
         for encoder in ALL_ENCODERS {
+            let args = default_quality_args(encoder);
             assert_eq!(
-                quality_args_with_bitrate(encoder, None),
+                args,
                 quality_args_for_encoder(encoder)
                     .iter()
                     .copied()
                     .chain(["-g", "120"])
                     .collect::<Vec<_>>()
             );
+            assert_eq!(args.iter().filter(|arg| *arg == "-g").count(), 1);
+            assert!(!args
+                .iter()
+                .any(|arg| ["-sc_threshold", "-keyint_min", "-bf"].contains(&arg.as_str())));
         }
     }
 
     #[test]
-    fn bitrate_replaces_constant_quality_for_libx264() {
-        assert_eq!(
-            quality_args_with_bitrate("libx264", NonZeroU32::new(12000)),
-            [
-                "-preset", "medium", "-b:v", "12000k", "-maxrate", "15000k", "-bufsize", "24000k",
-                "-g", "120"
-            ]
-        );
-    }
-
-    #[test]
     fn native_profiles_preserve_quality_units_and_explicit_hevc_settings() {
-        let legacy = super::native_video_options("libx264", None, None, None).unwrap();
-        assert_eq!(legacy.options.get("crf").map(String::as_str), Some("20"));
+        let defaults = super::native_video_options("libx264", None, None).unwrap();
+        assert_eq!(defaults.options.get("crf").map(String::as_str), Some("20"));
         assert_eq!(
-            legacy.options.get("preset").map(String::as_str),
+            defaults.options.get("preset").map(String::as_str),
             Some("medium")
         );
-        assert_eq!(legacy.gop, Some(120));
-        assert!(legacy.bit_rate.is_none());
-        let target =
-            super::native_video_options("libx264", None, NonZeroU32::new(12000), None).unwrap();
+        assert_eq!(defaults.gop, Some(120));
+        assert!(defaults.bit_rate.is_none());
+        let target = super::native_video_options("h264_nvenc", None, None).unwrap();
         assert_eq!(
             (target.bit_rate, target.max_rate, target.buffer_size),
-            (Some(12_000_000), Some(15_000_000), Some(24_000_000))
+            (Some(8_000_000), Some(10_000_000), Some(16_000_000))
         );
-        assert!(!target.options.contains_key("crf"));
         let settings = crate::project::RenderSettings {
             codec: crate::project::VideoCodec::Hevc,
             priority: crate::project::EncodingPriority::Quality,
@@ -783,7 +729,6 @@ mod tests {
         let explicit = super::native_video_options(
             "libx265",
             Some(super::H264_SCALE_PAD_FILTER),
-            NonZeroU32::new(12000),
             Some(&settings),
         )
         .unwrap();
@@ -800,21 +745,6 @@ mod tests {
             Some(super::H264_SCALE_PAD_FILTER)
         );
         assert_eq!(explicit.gop, Some(120));
-    }
-
-    #[test]
-    fn bitrate_replaces_hardware_targets() {
-        assert_eq!(
-            quality_args_with_bitrate("h264_nvenc", NonZeroU32::new(4000)),
-            [
-                "-preset", "p5", "-rc", "vbr", "-b:v", "4000k", "-maxrate", "5000k", "-bufsize",
-                "8000k", "-g", "120"
-            ]
-        );
-        assert_eq!(
-            quality_args_with_bitrate("h264_v4l2m2m", NonZeroU32::new(4000)),
-            ["-b:v", "4000k", "-g", "120"]
-        );
     }
 
     #[test]
@@ -844,20 +774,6 @@ mod tests {
                     }),
                     "{encoder}: {args:?}"
                 );
-            }
-        }
-    }
-
-    #[test]
-    fn legacy_encoding_uses_the_same_gop_with_or_without_manual_bitrate() {
-        for encoder in ALL_ENCODERS {
-            for bitrate in [None, NonZeroU32::new(12000)] {
-                let args = quality_args_with_bitrate(encoder, bitrate);
-                assert_eq!(args.iter().filter(|arg| *arg == "-g").count(), 1);
-                assert!(args.windows(2).any(|pair| pair == ["-g", "120"]));
-                assert!(!args
-                    .iter()
-                    .any(|arg| ["-sc_threshold", "-keyint_min", "-bf"].contains(&arg.as_str())));
             }
         }
     }
@@ -980,7 +896,6 @@ mod tests {
                 let options = super::native_video_options(
                     encoder,
                     Some(super::output_format_filter(encoder)),
-                    None,
                     Some(&settings),
                 )
                 .unwrap();

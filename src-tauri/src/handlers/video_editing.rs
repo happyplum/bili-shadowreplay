@@ -176,7 +176,6 @@ pub(crate) async fn merge_videos(
             &video_paths,
             &output_path,
             Some(xfade_transition),
-            None,
             render_settings.as_ref(),
         )
         .await
