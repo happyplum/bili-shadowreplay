@@ -108,7 +108,7 @@ export class PreviewAudio {
   private voices: Voice[] = [];
   private chunks = new Map<string, Chunk>();
   private sounding = new Map<string, Sounding>();
-  private master: GainNode;
+  private device?: { context: PreviewAudioContext; master: GainNode };
   private running = false;
   /** Project time entering the context at `contextStart`. */
   private origin = 0;
@@ -122,11 +122,21 @@ export class PreviewAudio {
   private mutedValue = false;
 
   constructor(
-    private readonly context: PreviewAudioContext,
+    private readonly createContext: () => PreviewAudioContext,
     private readonly load: ChunkLoader,
-  ) {
-    this.master = context.createGain();
-    this.master.connect(context.destination);
+  ) {}
+
+  // Opening the device can block the editor's first paint. Wait for the
+  // first chunk to decode, or resume synchronously from the play gesture.
+  private get context() {
+    if (!this.device) {
+      const context = this.createContext();
+      const master = context.createGain();
+      master.gain.value = this.level;
+      master.connect(context.destination);
+      this.device = { context, master };
+    }
+    return this.device.context;
   }
 
   get time(): number {
@@ -211,8 +221,8 @@ export class PreviewAudio {
   dispose() {
     this.stop();
     this.chunks.clear();
-    this.master.disconnect();
-    this.context.close?.().catch(() => {});
+    this.device?.master.disconnect();
+    this.device?.context.close?.().catch(() => {});
   }
 
   private audible() {
@@ -237,9 +247,12 @@ export class PreviewAudio {
     return this.origin + contextTime - this.contextStart;
   }
 
+  private get level() {
+    return this.mutedValue ? 0 : Math.min(1, Math.max(0, this.volumeValue));
+  }
+
   private applyVolume() {
-    const value = this.mutedValue ? 0 : Math.min(1, Math.max(0, this.volumeValue));
-    this.master.gain.setTargetAtTime(value, this.context.currentTime, VOLUME_SMOOTHING);
+    this.device?.master.gain.setTargetAtTime(this.level, this.device.context.currentTime, VOLUME_SMOOTHING);
   }
 
   /** Schedule what enters the context soon and load what is heard after. */
@@ -266,7 +279,7 @@ export class PreviewAudio {
   private sound(voice: Voice): Sounding {
     const volume = this.context.createGain();
     volume.gain.value = voice.volume;
-    volume.connect(this.master);
+    volume.connect(this.device!.master);
     return { voice, volume, scheduled: new Set(), nodes: new Set() };
   }
 
@@ -340,6 +353,7 @@ export class PreviewAudio {
     this.chunks.set(key(file, index), chunk);
     chunk.loading = this.load(file, index)
       .then(async (data) => {
+        if (!this.chunks.has(key(file, index))) return; // disposed during preload
         if (data) chunk.buffer = await this.context.decodeAudioData(data);
         else chunk.silent = true;
       })

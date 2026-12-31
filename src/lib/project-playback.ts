@@ -25,7 +25,7 @@ export function playbackTracks(placed: PlacedClip[], materials: Sources) {
 }
 
 export function createPreviewAudio() {
-  return new PreviewAudio(new AudioContext({ sampleRate: SAMPLE_RATE }), async (file, chunk) => {
+  return new PreviewAudio(() => new AudioContext({ sampleRate: SAMPLE_RATE }), async (file, chunk) => {
     const response = await fetch(await get_preview_audio_url(file, chunk));
     if (response.status === 404) return null;
     if (!response.ok) throw new Error(`${response.status} ${await response.text()}`);

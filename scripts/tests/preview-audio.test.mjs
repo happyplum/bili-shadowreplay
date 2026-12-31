@@ -112,10 +112,43 @@ function loader(silent = new Set(), failing = new Set()) {
 const voice = (more = {}) => ({ id: "v", file: "a.mp4", start: 5, end: 30, from: 8, volume: 0.5, ...more });
 const scheduled = (context) => context.sources.filter((node) => !node.stopped).map((node) => [node.when, node.offset, node.duration]);
 
+test("opening the timeline needs no audio device until the first sound arrives", async () => {
+  const context = new FakeContext();
+  const chunks = loader();
+  let opened = 0;
+  const audio = new api.PreviewAudio(() => { opened++; return context; }, chunks.load);
+  audio.volume = 0.4;
+  audio.muted = true;
+  audio.setVoices([voice()]);
+  audio.preload(10);
+  assert.equal(opened, 0);
+  chunks.answer();
+  await flush();
+  assert.equal(opened, 1);
+  assert.equal(context.gains[0].gain.value, 0);
+  audio.muted = false;
+  assert.deepEqual(context.gains[0].gain.events.at(-1), ["target", 0.4, 0]);
+  audio.resume();
+  assert.equal(opened, 1);
+  audio.dispose();
+});
+
+test("closing the editor during preload never opens an audio device", async () => {
+  const chunks = loader();
+  let opened = 0;
+  const audio = new api.PreviewAudio(() => { opened++; return new FakeContext(); }, chunks.load);
+  audio.setVoices([voice()]);
+  audio.preload(10);
+  audio.dispose();
+  chunks.answer();
+  await flush();
+  assert.equal(opened, 0);
+});
+
 async function prepared(voices = [voice()], at = 10, silent, failing) {
   const context = new FakeContext();
   const chunks = loader(silent, failing);
-  const audio = new api.PreviewAudio(context, chunks.load);
+  const audio = new api.PreviewAudio(() => context, chunks.load);
   audio.setVoices(voices);
   const ready = audio.prepare(at);
   chunks.answer();
@@ -167,7 +200,7 @@ test("preview audio is scheduled only through the out frame and normal replay is
 test("a chunk loaded late is heard from when it comes, cut short at its head", async () => {
   const context = new FakeContext();
   const chunks = loader();
-  const audio = new api.PreviewAudio(context, chunks.load);
+  const audio = new api.PreviewAudio(() => context, chunks.load);
   audio.setVoices([voice()]);
   audio.start(10);
   assert.deepEqual(scheduled(context), []);
