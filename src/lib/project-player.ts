@@ -43,8 +43,6 @@ export interface PlaybackClock {
 // The frame grid and sums of segment lengths can differ by floating-point noise at a cut.
 const EPSILON = 1e-6;
 const TIME_UPDATE_INTERVAL_MS = 100;
-/** Playing starts without the picture once it has waited this long for it. */
-const READY_TIMEOUT_MS = 3000;
 const READY_POLL_MS = 30;
 
 // A seek of a playing video stops its picture until the frame is decoded from
@@ -198,6 +196,10 @@ export class ProjectPlayer extends EventTarget {
 
   get paused() {
     return !this.playing;
+  }
+
+  get buffering() {
+    return this.waiting;
   }
 
   get seeking() {
@@ -367,6 +369,7 @@ export class ProjectPlayer extends EventTarget {
     const time = this.time;
     await Promise.all([this.clock.prepare(time), this.ready(run)]);
     if (run !== this.run || !this.playing || this.disposed) return;
+    if (this.activeElement.error) return this.pause();
     this.waiting = false;
     this.clock.start(time, this.preview?.end);
     this.dispatchEvent(new Event("playing"));
@@ -374,17 +377,14 @@ export class ProjectPlayer extends EventTarget {
     this.loop();
   }
 
-  /**
-   * Settles once the element showing the current clip can play on, with no
-   * seek of the player's going on, or the wait is too long or overtaken.
-   */
+  // HAVE_CURRENT_DATA includes the target picture even for the last frame.
+  // A slow metadata scan must never let the audio clock skip the start of a cut.
   private ready(run: number): Promise<void> {
-    const started = performance.now();
     return new Promise((resolve) => {
       const check = () => {
         const element = this.elements[this.active];
-        const loaded = element.readyState >= 3 && !element.seeking && !this.seeking;
-        if (loaded || run !== this.run || this.disposed || performance.now() - started > READY_TIMEOUT_MS) {
+        const loaded = element.readyState >= 2 && !element.seeking && !this.seeking;
+        if (loaded || element.error || run !== this.run || this.disposed) {
           resolve();
         } else {
           setTimeout(check, READY_POLL_MS);

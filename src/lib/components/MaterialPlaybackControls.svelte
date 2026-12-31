@@ -8,7 +8,7 @@
 
   type Playback = EventTarget & Pick<HTMLMediaElement,
     "currentTime" | "duration" | "paused" | "ended" | "muted" | "volume" | "error" | "play" | "pause"
-  > & { playbackRate?: number };
+  > & { playbackRate?: number; readonly buffering?: boolean };
 
   interface Props {
     video: Playback | undefined;
@@ -43,6 +43,7 @@
     const media = video;
     if (!media) return;
     const sync = () => {
+      if (media.buffering !== undefined) waiting = media.buffering;
       paused = media.paused;
       ended = media.ended;
       currentTime = Number.isFinite(media.currentTime) ? media.currentTime : 0;

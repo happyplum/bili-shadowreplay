@@ -6,6 +6,7 @@ import ts from "typescript";
 
 /** Timers that run when the test says. */
 const timers = new Map();
+let elapsed = 0;
 let nextTimer = 1;
 function runTimers() {
   for (const [id, callback] of [...timers]) {
@@ -22,7 +23,7 @@ async function loadModule() {
   const context = vm.createContext({
     EventTarget,
     Event,
-    performance,
+    performance: { now: () => performance.now() + elapsed },
     setTimeout: (callback) => {
       const id = nextTimer++;
       timers.set(id, callback);
@@ -379,6 +380,43 @@ function tick(clock, video, time) {
 }
 
 const delayed = { clipId: "delayed", materialId: 5, url: "delayed.mp4", start: 0, end: 4, offset: 0 };
+
+test("a slow metadata scan and subsequent seek never advance the audio clock under a blank picture", async () => {
+  const video = new FakeVideo(), clock = new FakeClock();
+  const instance = new ProjectPlayer(video, new FakeVideo(), clock);
+  instance.setSegments([{ ...delayed, start: 2758.54, end: 5854.51 }]);
+  const started = instance.play();
+  clock.loaded();
+  elapsed += 20000;
+  runTimers();
+  await flush();
+  assert.deepEqual(clock.started, []);
+  video.loaded();
+  runTimers();
+  await flush();
+  assert.deepEqual(clock.started, []);
+  video.land();
+  runTimers();
+  await started;
+  assert.deepEqual(clock.started, [0]);
+  instance.dispose();
+});
+
+test("a terminal video error stops waiting without starting the audio", async () => {
+  const video = new FakeVideo(), clock = new FakeClock();
+  const instance = new ProjectPlayer(video, new FakeVideo(), clock);
+  instance.setSegments([delayed]);
+  const started = instance.play();
+  clock.loaded();
+  video.error = { code: 4 };
+  video.dispatchEvent(new Event("error"));
+  elapsed += 20000;
+  runTimers();
+  await started;
+  assert.equal(instance.paused, true);
+  assert.deepEqual(clock.started, []);
+  instance.dispose();
+});
 
 for (const late of [false, true]) {
   test(`a delayed first picture does not advance the clock (probe ${late ? "after" : "before"} load)`, async () => {

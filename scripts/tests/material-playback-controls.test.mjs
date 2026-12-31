@@ -82,6 +82,20 @@ test("play/pause, replay and rejected play promises are handled", async () => {
   assert.equal(ctx.actionError, "");
 });
 
+test("a cut already waiting before the controls mount stays buffering until playback starts", () => {
+  const ctx = fixture();
+  const listeners = new Map();
+  ctx.video.buffering = true;
+  ctx.video.addEventListener = (event, callback) => listeners.set(event, callback);
+  vm.runInContext(transpile(`(${effect.expression.arguments[0].getText(parsed)})()`), ctx);
+  assert.equal(ctx.waiting, true);
+  listeners.get("seeked")();
+  assert.equal(ctx.waiting, true);
+  ctx.video.buffering = false;
+  listeners.get("playing")();
+  assert.equal(ctx.waiting, false);
+});
+
 test("media events synchronize external seeks, rates, end, errors and remove listeners", () => {
   const ctx = fixture();
   const listeners = new Map();
