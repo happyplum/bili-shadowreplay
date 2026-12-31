@@ -39,7 +39,7 @@ pub async fn decode_audio_timeline<S: AudioSink>(
     let path = path.to_path_buf();
     run_media(move |cancelled| {
         decode_range_sync(
-            open_input(&path, cancelled.clone())?,
+            &mut open_input(&path, cancelled.clone())?,
             options.sample_rate,
             start,
             duration,
@@ -69,15 +69,15 @@ const MICROS: ffi::AVRational = ffi::AVRational {
     den: ffi::AV_TIME_BASE,
 };
 
-fn decode_range_sync<S: AudioSink>(
-    mut input: ffmpeg::format::context::Input,
+pub(super) fn decode_range_sync<S: AudioSink>(
+    input: &mut ffmpeg::format::context::Input,
     rate: u32,
     start: i64,
     duration: i64,
     mut sink: S,
     cancelled: Arc<AtomicBool>,
 ) -> Result<AudioDecodeResult<S>, String> {
-    let Some(index) = audio_stream(&input) else {
+    let Some(index) = audio_stream(input) else {
         check_cancelled(&cancelled)?;
         sink.finish()?;
         return Ok(AudioDecodeResult {
@@ -124,6 +124,14 @@ fn decode_range_sync<S: AudioSink>(
         let _seek_result = input.seek(seek, ..seek);
     }
     check_cancelled(&cancelled)?;
+    // Keep all streams active for the seek above. Once positioned, let the
+    // demuxer skip unrelated payloads instead of reading every video packet.
+    for mut stream in input.streams_mut() {
+        if stream.index() != index {
+            // SAFETY: the input exclusively owns these streams while iterating.
+            unsafe { (*stream.as_mut_ptr()).discard = ffi::AVDiscard::AVDISCARD_ALL };
+        }
+    }
     let stream = input.stream(index).ok_or("找不到音轨")?;
     let (packet_time_base, mut decoder) = open_audio_decoder(&stream)?;
     let offset = unsafe {
@@ -135,7 +143,7 @@ fn decode_range_sync<S: AudioSink>(
     };
     let mut output = RangeOutput::new(rate, duration, sink, cancelled.clone());
     decode_frames(
-        &mut input,
+        input,
         index,
         &mut decoder,
         &cancelled,
