@@ -624,6 +624,41 @@ test("a seek while playing starts the clock again once it is loaded there", asyn
   assert.deepEqual(clock.started, [0, 12]);
 });
 
+test("rapid seeks prepare only the first and final sound, never start an obsolete seek", async () => {
+  const { instance, active, clock, started } = await playing();
+  clock.loaded();
+  await started;
+  for (const time of [1, 2, 4, 6, 8]) instance.seek(time);
+  assert.deepEqual(clock.prepared, [0, 1]);
+  clock.loaded();
+  active.land();
+  active.land();
+  runTimers();
+  await flush();
+  assert.deepEqual(clock.prepared, [0, 1, 8]);
+  assert.deepEqual(clock.started, [0]);
+  clock.loaded();
+  await flush();
+  assert.deepEqual(clock.started, [0, 8]);
+  instance.dispose();
+});
+
+test("paused scrubbing preloads only the final sound and close cancels any outstanding preload", () => {
+  const video = new FakeVideo(), clock = new FakeClock();
+  const requests = [];
+  clock.preload = time => requests.push(time);
+  const instance = new ProjectPlayer(video, new FakeVideo(), clock);
+  instance.setSegments([delayed]);
+  video.loaded();
+  for (const time of [1, 2, 3]) instance.seek(time);
+  runTimers();
+  assert.deepEqual(requests, [3]);
+  instance.seek(2.5);
+  instance.dispose();
+  runTimers();
+  assert.deepEqual(requests, [3]);
+});
+
 test("the clock reaching the end of the project ends playing there", async () => {
   const { instance, active, clock, events, started } = await playing();
   clock.loaded();

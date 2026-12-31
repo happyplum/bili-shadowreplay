@@ -47,6 +47,7 @@ export interface PlaybackClock {
 const EPSILON = 1e-6;
 const TIME_UPDATE_INTERVAL_MS = 100;
 const READY_POLL_MS = 30;
+const SCRUB_SETTLE_MS = 75;
 
 // A seek of a playing video stops its picture until the frame is decoded from
 // the keyframe before it, which in recordings with keyframes seconds apart
@@ -169,6 +170,7 @@ export class ProjectPlayer extends EventTarget {
   private releaseSource = new Map<HTMLVideoElement, () => void>();
   private frame = 0;
   private heldVideoTimer: ReturnType<typeof setTimeout> | undefined;
+  private scrubTimer: ReturnType<typeof setTimeout> | undefined;
   private lastTimeUpdate = 0;
   private disposed = false;
   // Animation frames stop in hidden windows; media events still arrive there.
@@ -309,7 +311,9 @@ export class ProjectPlayer extends EventTarget {
   }
 
   private position(time: number) {
+    clearTimeout(this.scrubTimer);
     const target = Math.max(0, Math.min(time, this.duration));
+    const scrubbing = this.waiting && target !== this.time;
     this.time = target;
     const index = this.segmentAt(target);
     this.index = index;
@@ -340,13 +344,22 @@ export class ProjectPlayer extends EventTarget {
     this.preloadNext();
     this.emitActive();
     this.emitTime(true);
-    // Started again from here once it is loaded.
-    if (this.playing) void this.begin();
-    else this.clock.preload?.(target);
+    // The first jump is immediate. While the pointer keeps moving, pictures
+    // still follow it, but don't extract a new audio chunk at every position.
+    if (this.playing && !scrubbing) {
+      void this.begin();
+    } else {
+      if (scrubbing) this.run++;
+      this.scrubTimer = setTimeout(() => {
+        if (this.playing) void this.begin();
+        else this.clock.preload?.(target);
+      }, SCRUB_SETTLE_MS);
+    }
   }
 
   dispose() {
     this.disposed = true;
+    clearTimeout(this.scrubTimer);
     this.queued.clear();
     this.cancelLoop();
     this.clock.stop();
@@ -366,6 +379,7 @@ export class ProjectPlayer extends EventTarget {
    * are loaded, unless pausing or seeking overtook it meanwhile.
    */
   private async begin() {
+    clearTimeout(this.scrubTimer);
     const run = ++this.run;
     this.clock.stop();
     this.cancelLoop();
