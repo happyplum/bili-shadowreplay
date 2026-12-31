@@ -319,30 +319,13 @@
     if (player) previewAudio?.setVoices(next);
   });
 
-  // Original resolution uses the first main-track material, as the encoder does.
-  $effect(() => {
-    const id = firstMaterialId;
-    const url = materials.get(id)?.url;
-    if (!url || sourceDimensions.has(id)) return;
-    const video = document.createElement("video");
-    const release = () => {
-      video.onloadedmetadata = null;
-      video.onerror = null;
-      video.removeAttribute("src");
-      video.load();
-    };
-    video.preload = "metadata";
-    video.muted = true;
-    video.onloadedmetadata = () => {
-      if (video.videoWidth && video.videoHeight) {
-        sourceDimensions = new Map(sourceDimensions).set(id, { width: video.videoWidth, height: video.videoHeight });
-      }
-      release();
-    };
-    video.onerror = release;
-    video.src = url;
-    return release;
-  });
+  // Reuse the two players' metadata. Opening the file a third time just for
+  // dimensions makes the WebView scan the entire fragment table again.
+  function rememberDimensions(video: HTMLVideoElement) {
+    const id = segments.find(segment => segment.url === video.dataset.src)?.materialId;
+    if (id == null || sourceDimensions.has(id) || !video.videoWidth || !video.videoHeight) return;
+    sourceDimensions = new Map(sourceDimensions).set(id, { width: video.videoWidth, height: video.videoHeight });
+  }
 
   // Fit the selected output canvas inside the available preview area.
   $effect(() => {
@@ -730,9 +713,9 @@
           <div bind:this={previewContainer} class="absolute inset-0 flex items-center justify-center">
             <div class="relative bg-black" style:aspect-ratio={previewAspect} style:width="{previewFrameWidth}px">
               <!-- svelte-ignore a11y_media_has_caption -->
-              <video bind:this={videoA} class="preview-video" class:visible={activeVideo === 0}></video>
+              <video bind:this={videoA} class="preview-video" class:visible={activeVideo === 0} onloadedmetadata={() => rememberDimensions(videoA)}></video>
               <!-- svelte-ignore a11y_media_has_caption -->
-              <video bind:this={videoB} class="preview-video" class:visible={activeVideo === 1}></video>
+              <video bind:this={videoB} class="preview-video" class:visible={activeVideo === 1} onloadedmetadata={() => rememberDimensions(videoB)}></video>
               <button type="button" class="absolute inset-0 focus-visible:outline-accent" aria-label={playing ? "暂停预览" : "播放预览"} onclick={togglePlay} disabled={!duration}></button>
               {#if timeline.clips.length === 0 && doc.project}
                 <div class="empty-preview">

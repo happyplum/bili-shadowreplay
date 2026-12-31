@@ -6,24 +6,24 @@ import { playbackTracks } from "./project-playback";
 
 export type PreviewSource =
   | { kind: "video"; title: string; url: () => string | Promise<string> }
-  | { kind: "project"; title: string; id: number; resolution?: RenderResolution };
+  | { kind: "project"; title: string; id: number; resolution?: RenderResolution; coverUrl?: string };
 
 export function materialPreview({ title, file }: Pick<VideoItem, "file" | "title">): PreviewSource {
   return { kind: "video", title: title || file, url: () => get_static_url("output", file) };
 }
 
-export function projectPreview({ id, title }: Pick<ProjectItem, "id" | "title">): PreviewSource {
-  return { kind: "project", id, title: title || "未命名切片" };
+export function projectPreview({ id, title, coverUrl }: Pick<ProjectItem, "id" | "title"> & { coverUrl?: string }): PreviewSource {
+  return { kind: "project", id, title: title || "未命名切片", coverUrl };
 }
 
 export function filePreview(path: string): PreviewSource {
   return { kind: "video", title: path.split(/[\\/]/).pop() || path, url: () => convertFileSrc(path) };
 }
 
-export function uploadPreview(upload: UploadItem, resolution?: RenderResolution): PreviewSource {
+export function uploadPreview(upload: UploadItem & { coverUrl?: string }, resolution?: RenderResolution): PreviewSource {
   const title = upload.source_title || "投稿预览";
   if (upload.source === "project") {
-    return { kind: "project", id: upload.source_id, title, resolution: resolution ?? upload.render_settings.resolution };
+    return { kind: "project", id: upload.source_id, title, coverUrl: upload.coverUrl, resolution: resolution ?? upload.render_settings.resolution };
   }
   return { kind: "video", title, url: () => sourceVideoUrl(upload) };
 }
@@ -42,8 +42,9 @@ export async function projectPlayback(id: number) {
 
   const { materialIds } = frameRateQuery(timeline);
   const sources = new Map(await Promise.all(materialIds.map(async (id) => {
-    const { file } = await invoke<VideoItem>("get_video", { id });
-    return [id, { file, url: await get_static_url("output", file) }] as const;
+    const { file, duration } = await invoke<VideoItem>("get_video", { id });
+    return [id, { file, duration, url: await get_static_url("output", file) }] as const;
   })));
-  return { ...playbackTracks(placeClips(timeline), sources), materialIds, resolution: timeline.render_settings.resolution };
+  const coverUrl = project.display_cover ? await get_static_url("output", project.display_cover) : "";
+  return { ...playbackTracks(placeClips(timeline), sources), materialIds, resolution: timeline.render_settings.resolution, coverUrl };
 }

@@ -3,6 +3,7 @@ import { readFile } from "node:fs/promises";
 import { test } from "node:test";
 import vm from "node:vm";
 import ts from "typescript";
+import { loadLibModule } from "./ts-module-fixture.mjs";
 
 /** Timers that run when the test says. */
 const timers = new Map();
@@ -34,8 +35,13 @@ async function loadModule() {
     cancelAnimationFrame: () => {},
   });
   const module = new vm.SourceTextModule(outputText, { context });
-  await module.link(() => {
-    throw new Error("The player must have no runtime dependencies");
+  const fragments = await loadLibModule("mp4-fragments");
+  const indexed = await loadLibModule("indexed-preview", [], { "./mp4-fragments": fragments });
+  await module.link((specifier) => {
+    assert.equal(specifier, "./indexed-preview");
+    return new vm.SyntheticModule(["attachPreview"], function () {
+      this.setExport("attachPreview", indexed.attachPreview);
+    }, { context });
   });
   await module.evaluate();
   return module.namespace;

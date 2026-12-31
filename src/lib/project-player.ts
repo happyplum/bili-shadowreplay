@@ -8,10 +8,13 @@
 // scrubbing does, few would land. It goes on to the last time asked once it
 // lands.
 
+import { attachPreview } from "./indexed-preview";
+
 export interface PlayerSegment {
   clipId: string;
   materialId: number;
   url: string;
+  sourceDuration: number;
   /** In and out points within the material. */
   start: number;
   end: number;
@@ -163,6 +166,7 @@ export class ProjectPlayer extends EventTarget {
   private tracked = new Map<HTMLVideoElement, Set<() => void>>();
   /** The seek each element makes once its file's metadata is in: only the last asked. */
   private onMetadata = new Map<HTMLVideoElement, () => void>();
+  private releaseSource = new Map<HTMLVideoElement, () => void>();
   private frame = 0;
   private heldVideoTimer: ReturnType<typeof setTimeout> | undefined;
   private lastTimeUpdate = 0;
@@ -317,6 +321,8 @@ export class ProjectPlayer extends EventTarget {
         this.whenLoaded(element, null);
         element.pause();
         // Loaded again when it comes back.
+        this.releaseSource.get(element)?.();
+        this.releaseSource.delete(element);
         delete element.dataset.src;
         element.removeAttribute("src");
         element.load();
@@ -347,6 +353,7 @@ export class ProjectPlayer extends EventTarget {
     for (const element of this.elements) {
       this.endSeeks(element);
       this.whenLoaded(element, null);
+      this.releaseSource.get(element)?.();
       element.removeEventListener("timeupdate", this.fallback);
       element.removeEventListener("ended", this.fallback);
       element.pause();
@@ -409,8 +416,13 @@ export class ProjectPlayer extends EventTarget {
       // going on ends without its "seeked".
       this.queued.delete(element);
       const ended = this.endSeeks(element);
+      if (this.releaseSource.has(element)) {
+        this.releaseSource.get(element)();
+        element.removeAttribute("src");
+        element.load();
+      }
       element.dataset.src = segment.url;
-      element.src = segment.url;
+      this.releaseSource.set(element, attachPreview(element, segment.url, sourceTime, segment.sourceDuration));
       if (report) {
         this.trackSeek(element, "loadeddata", ended);
       } else if (ended && this.pendingSeeks === 0 && !this.queuedReport()) {

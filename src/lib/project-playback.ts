@@ -3,7 +3,7 @@ import { PreviewAudio, SAMPLE_RATE, type Voice } from "./preview-audio";
 import { ProjectPlayer, type PlayerSegment } from "./project-player";
 import type { PlacedClip } from "./project-timeline";
 
-type Sources = ReadonlyMap<number, { file: string; url: string }>;
+type Sources = ReadonlyMap<number, { file: string; url: string; duration: number }>;
 
 /** The editor and the posting preview use the same source times and audio clock. */
 export function playbackTracks(placed: PlacedClip[], materials: Sources) {
@@ -14,7 +14,7 @@ export function playbackTracks(placed: PlacedClip[], materials: Sources) {
     if (!source) continue;
     segments.push({
       clipId: clip.id, materialId: clip.material_id, url: source.url,
-      start: clip.start, end: clip.end, offset,
+      start: clip.start, end: clip.end, offset, sourceDuration: source.duration,
     });
     voices.push({
       id: clip.id, file: source.file, start: offset, end: offset + duration,

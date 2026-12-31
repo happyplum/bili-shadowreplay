@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { X } from "lucide-svelte";
+  import { Loader2, X } from "lucide-svelte";
   import { onMount, tick } from "svelte";
   import { mountToViewport } from "../actions/mountToViewport";
   import { trapFocus } from "../focus-trap";
@@ -7,6 +7,7 @@
   import { invoke } from "../invoker";
   import { pageVisibility } from "../page-visibility";
   import { clipPreview } from "../clip-preview";
+  import { hasPreviewIndex } from "../indexed-preview";
   import { createPreviewAudio, ProjectPreviewPlayer } from "../project-playback";
   import { renderDimensions } from "../project-timeline";
   import { projectPlayback, type PreviewSource } from "../video-preview";
@@ -28,11 +29,20 @@
   let controls: MaterialPlaybackControls;
   type CutPlayer = ProjectPreviewPlayer | ReturnType<typeof clipPreview>;
   let media = $state.raw<HTMLVideoElement | CutPlayer>();
-  let multiClip = $state(false);
+  let needsSecondVideo = $state(false);
   let fullscreen = $state(false);
   let secondActive = $state(false);
   let aspect = $state<number>();
   let error = $state("");
+  let pictureReady = $state(false);
+  let projectCover = $state("");
+  let coverFailed = $state(false);
+  const poster = $derived(source.kind === "project" ? source.coverUrl || projectCover : "");
+
+  function showPicture() {
+    const active = secondActive ? second : first;
+    if (active.readyState >= 2 && !active.seeking) pictureReady = true;
+  }
 
   $effect(() => {
     if (!visible()) onClose();
@@ -50,21 +60,26 @@
   }
 
   onMount(() => {
-    let closed = false;
+    const controller = new AbortController();
+    const { signal } = controller;
     const elements = [first];
     let player: CutPlayer | undefined;
 
     async function start() {
       if (source.kind === "project") {
-        const { voices, segments, materialIds, resolution: savedResolution } = await projectPlayback(source.id);
-        if (closed) return;
+        const { voices, segments, materialIds, resolution: savedResolution, coverUrl } = await projectPlayback(source.id);
+        if (signal.aborted) return;
+        projectCover = coverUrl;
         resolution = source.resolution ?? savedResolution;
-        if (segments.length === 1) {
-          player = clipPreview(first, segments[0], voices[0].volume);
+        const single = segments.length === 1 ? segments[0] : null;
+        const indexed = single && await hasPreviewIndex(single.url, single.sourceDuration, signal);
+        if (signal.aborted) return;
+        if (single && !indexed) {
+          player = clipPreview(first, single, voices[0].volume);
         } else {
-          multiClip = true;
+          needsSecondVideo = true;
           await tick();
-          if (closed) return;
+          if (signal.aborted) return;
           elements.push(second);
           const audio = createPreviewAudio();
           const cut = new ProjectPreviewPlayer(first, second, audio);
@@ -80,7 +95,7 @@
         media = player;
       } else {
         const url = await source.url();
-        if (closed) return;
+        if (signal.aborted) return;
         if (!url) throw new Error("找不到视频源文件。");
         first.src = url;
         media = first;
@@ -89,15 +104,15 @@
         await media.play();
       } catch (cause) {
         // If autoplay is blocked the normal play button remains available.
-        if (!closed && !(cause instanceof DOMException && ["NotAllowedError", "AbortError"].includes(cause.name))) failed();
+        if (!signal.aborted && !(cause instanceof DOMException && ["NotAllowedError", "AbortError"].includes(cause.name))) failed();
       }
     }
 
     void start().catch((cause) => {
-      if (!closed) error = `无法打开预览。${cause instanceof Error ? cause.message : String(cause)}`;
+      if (!signal.aborted) error = `无法打开预览。${cause instanceof Error ? cause.message : String(cause)}`;
     });
     return () => {
-      closed = true;
+      controller.abort();
       player?.dispose();
       for (const element of elements) {
         element.pause();
@@ -139,18 +154,25 @@
     <div class="stage">
       <div class="canvas" style:--aspect={aspect ?? 16 / 9}>
         <!-- svelte-ignore a11y_media_has_caption -->
-        <video bind:this={first} class:visible={!secondActive} playsinline onloadedmetadata={setCanvas} onerror={failed}></video>
-        {#if multiClip}
+        <video bind:this={first} class:visible={!secondActive} playsinline onloadedmetadata={setCanvas}
+          onloadeddata={showPicture} onseeked={showPicture} onerror={failed}></video>
+        {#if needsSecondVideo}
           <!-- svelte-ignore a11y_media_has_caption -->
-          <video bind:this={second} class:visible={secondActive} playsinline onerror={failed}></video>
+          <video bind:this={second} class:visible={secondActive} playsinline
+            onloadeddata={showPicture} onseeked={showPicture} onerror={failed}></video>
+        {/if}
+        {#if !pictureReady && poster && !coverFailed && !error}
+          <img src={poster} alt="" class="absolute inset-0 h-full w-full bg-black object-contain opacity-60" onerror={() => (coverFailed = true)} />
         {/if}
       </div>
       <button type="button" bind:this={picture} class="absolute inset-0" aria-label="播放或暂停"
         onclick={() => { if (!error) void controls.togglePlayback(); }}></button>
       {#if error}
         <p class="pointer-events-none absolute inset-0 grid place-items-center bg-black/80 p-6 text-sm text-white" role="alert">{error}</p>
-      {:else if !media}
-        <span class="pointer-events-none absolute text-sm text-slate-300" role="status">正在打开视频…</span>
+      {:else if !pictureReady}
+        <span class="pointer-events-none absolute flex items-center gap-2 rounded-md bg-black/70 px-3 py-2 text-sm text-white" role="status">
+          <Loader2 class="h-4 w-4 animate-spin" />正在打开视频…
+        </span>
       {/if}
     </div>
     <MaterialPlaybackControls bind:this={controls} video={error ? undefined : media} {container} bind:fullscreen />
