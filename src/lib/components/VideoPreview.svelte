@@ -1,11 +1,12 @@
 <script lang="ts">
   import { X } from "lucide-svelte";
-  import { onMount } from "svelte";
+  import { onMount, tick } from "svelte";
   import { mountToViewport } from "../actions/mountToViewport";
   import { trapFocus } from "../focus-trap";
   import type { RenderResolution } from "../interface";
   import { invoke } from "../invoker";
   import { pageVisibility } from "../page-visibility";
+  import { clipPreview } from "../clip-preview";
   import { createPreviewAudio, ProjectPreviewPlayer } from "../project-playback";
   import { renderDimensions } from "../project-timeline";
   import { projectPlayback, type PreviewSource } from "../video-preview";
@@ -21,11 +22,13 @@
   let resolution: RenderResolution = "original";
   const visible = pageVisibility();
   let first: HTMLVideoElement;
-  let second: HTMLVideoElement;
+  let second: HTMLVideoElement = $state();
   let container: HTMLElement = $state();
   let picture: HTMLButtonElement;
   let controls: MaterialPlaybackControls;
-  let media = $state.raw<HTMLVideoElement | ProjectPreviewPlayer>();
+  type CutPlayer = ProjectPreviewPlayer | ReturnType<typeof clipPreview>;
+  let media = $state.raw<HTMLVideoElement | CutPlayer>();
+  let multiClip = $state(false);
   let fullscreen = $state(false);
   let secondActive = $state(false);
   let aspect = $state<number>();
@@ -48,26 +51,33 @@
 
   onMount(() => {
     let closed = false;
-    const elements = [first, second];
-    let player: ProjectPreviewPlayer | undefined;
+    const elements = [first];
+    let player: CutPlayer | undefined;
 
     async function start() {
       if (source.kind === "project") {
         const { voices, segments, materialIds, resolution: savedResolution } = await projectPlayback(source.id);
         if (closed) return;
         resolution = source.resolution ?? savedResolution;
-        const audio = createPreviewAudio();
-        const cut = new ProjectPreviewPlayer(first, second, audio);
-        player = cut;
-        cut.addEventListener("activechange", () => { secondActive = cut.activeElement === second; });
-        audio.setVoices(voices);
-        cut.setSegments(segments);
-        media = cut;
-        // As in the editor, a delayed first picture need not delay opening the player.
-        void invoke<{ video_starts: Record<number, number> }>("get_project_frame_rate", {
-          materialIds,
-        }).then(({ video_starts }) => cut.setVideoStarts(video_starts))
-          .catch((cause) => console.warn("读取切片画面起点失败", cause));
+        if (segments.length === 1) {
+          player = clipPreview(first, segments[0], voices[0].volume);
+        } else {
+          multiClip = true;
+          await tick();
+          if (closed) return;
+          elements.push(second);
+          const audio = createPreviewAudio();
+          const cut = new ProjectPreviewPlayer(first, second, audio);
+          player = cut;
+          cut.addEventListener("activechange", () => { secondActive = cut.activeElement === second; });
+          audio.setVoices(voices);
+          cut.setSegments(segments);
+          void invoke<{ video_starts: Record<number, number> }>("get_project_frame_rate", {
+            materialIds,
+          }).then(({ video_starts }) => cut.setVideoStarts(video_starts))
+            .catch((cause) => console.warn("读取切片画面起点失败", cause));
+        }
+        media = player;
       } else {
         const url = await source.url();
         if (closed) return;
@@ -130,8 +140,10 @@
       <div class="canvas" style:--aspect={aspect ?? 16 / 9}>
         <!-- svelte-ignore a11y_media_has_caption -->
         <video bind:this={first} class:visible={!secondActive} playsinline onloadedmetadata={setCanvas} onerror={failed}></video>
-        <!-- svelte-ignore a11y_media_has_caption -->
-        <video bind:this={second} class:visible={secondActive} playsinline onerror={failed}></video>
+        {#if multiClip}
+          <!-- svelte-ignore a11y_media_has_caption -->
+          <video bind:this={second} class:visible={secondActive} playsinline onerror={failed}></video>
+        {/if}
       </div>
       <button type="button" bind:this={picture} class="absolute inset-0" aria-label="播放或暂停"
         onclick={() => { if (!error) void controls.togglePlayback(); }}></button>

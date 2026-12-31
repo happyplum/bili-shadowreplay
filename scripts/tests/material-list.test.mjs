@@ -219,6 +219,38 @@ test("clicking a material thumbnail plays that source in place without selecting
   assert.equal(window.document.querySelector("video"), null);
 });
 
+test("a single cut plays the original media from its in point and stops at its out point", async t => {
+  const project = {
+    id: 3, title: "cut", note: "", clip_count: 1, duration: 30, display_cover: "",
+    timeline: JSON.stringify({ clips: [{ id: "part", material_id: 7, start: 3000, end: 3030, volume: 0.5 }] }),
+  };
+  const window = await materialPage(t, () => [project], "project");
+  const load = window.__TAURI_INTERNALS__.invoke;
+  window.__TAURI_INTERNALS__.invoke = async (command, args) => {
+    if (command === "get_project") return project;
+    if (command === "get_video") return { file: "recording.mp4" };
+    return load(command, args);
+  };
+  const plays = [];
+  const media = window.HTMLMediaElement.prototype;
+  media.play = async function () { plays.push([this.src, this.currentTime, this.volume]); };
+  media.pause = media.load = () => {};
+  window.document.querySelector('button[aria-label="封面预览「cut」"]').click();
+  await settle();
+  assert.deepEqual(plays, [["http://127.0.0.1:7777/output/recording.mp4", 3000, 0.5]]);
+  const videos = window.document.querySelectorAll("video");
+  assert.equal(videos.length, 1);
+  const video = videos[0];
+  let pauses = 0;
+  video.pause = () => pauses++;
+  video.currentTime = 3030;
+  video.dispatchEvent(new window.Event("timeupdate"));
+  assert.equal(pauses, 1);
+  assert.ok(video.currentTime >= 3029.99 && video.currentTime < 3030);
+  window.document.querySelector('button[aria-label="关闭预览"]').click();
+  await settle();
+});
+
 test("empty projects keep editing available but cannot start thumbnail playback", async t => {
   const window = await materialPage(t, () => [{
     id: 3, title: "empty", note: "", clip_count: 0, duration: 0, display_cover: "",
