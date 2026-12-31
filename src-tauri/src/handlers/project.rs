@@ -611,12 +611,24 @@ pub async fn get_project_frame_rate(
 }
 
 #[cfg_attr(not(test), tauri::command)]
-pub async fn get_material_peaks(state: state_type!(), id: i64) -> Result<Peaks, String> {
+pub async fn get_material_peaks(
+    state: state_type!(),
+    id: i64,
+    #[cfg(not(test))] webview: tauri::Webview,
+    #[cfg(not(test))] progress: Option<tauri::ipc::JavaScriptChannelId>,
+) -> Result<Peaks, String> {
+    #[cfg(not(test))]
+    let progress = progress.map(|id| {
+        let channel = id.channel_on(webview);
+        Box::new(move |batch| channel.send(batch).is_ok()) as crate::material::PeakProgress
+    });
+    #[cfg(test)]
+    let progress = None;
     let video = state.db.get_video(id).await?;
     let _operation = crate::material::output_operation().await;
     let output = output_dir(&state).await;
     let cache = crate::material::peaks_path(&output.join(&video.file));
-    crate::material::peaks(&video.source_path(&output), &cache).await
+    crate::material::peaks(&video.source_path(&output), &cache, progress).await
 }
 
 /// Baseline space budget for video and encoded sound. Higher selected bitrates

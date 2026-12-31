@@ -552,6 +552,7 @@
       const middle = canvas.height / 2;
       for (let x = 0; x < pixels; x++) {
         const begin = Math.floor(from + (x / pixels) * span);
+        if (begin >= data.peaks.length) break;
         const end = Math.max(begin + 1, Math.floor(from + ((x + 1) / pixels) * span));
         let peak = 0;
         for (let i = begin; i < end && i < data.peaks.length; i++) peak = Math.max(peak, data.peaks[i]);

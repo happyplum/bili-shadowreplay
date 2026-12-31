@@ -27,6 +27,8 @@ pub(crate) const REFERENCE_PREFIX: &str = "ref-";
 pub const PEAKS_PER_SECOND: u32 = 50;
 const PEAKS_SAMPLE_RATE: u32 = 8000;
 const PEAKS_VERSION: u32 = 2;
+// Two minutes per update keeps redraws infrequent even on long recordings.
+const PEAK_BATCH: usize = 120 * PEAKS_PER_SECOND as usize;
 
 pub fn peaks_path(video: &Path) -> PathBuf {
     video.with_extension("peaks.json")
@@ -91,8 +93,25 @@ pub struct Peaks {
     pub peaks: Vec<u8>,
 }
 
+impl Peaks {
+    fn new(peaks: Vec<u8>) -> Self {
+        Self {
+            version: PEAKS_VERSION,
+            rate: PEAKS_PER_SECOND,
+            peaks,
+        }
+    }
+}
+
+/// Return false to stop updates without interrupting the library cache write.
+pub type PeakProgress = Box<dyn Fn(Peaks) -> bool + Send>;
+
 /// Cache in the library, even when the source lives elsewhere.
-pub async fn peaks(video: &Path, cache: &Path) -> Result<Peaks, String> {
+pub async fn peaks(
+    video: &Path,
+    cache: &Path,
+    progress: Option<PeakProgress>,
+) -> Result<Peaks, String> {
     if let Ok(content) = tokio::fs::read(cache).await {
         if let Ok(peaks) = serde_json::from_slice::<Peaks>(&content) {
             if peaks.version == PEAKS_VERSION && peaks.rate == PEAKS_PER_SECOND {
@@ -100,7 +119,7 @@ pub async fn peaks(video: &Path, cache: &Path) -> Result<Peaks, String> {
             }
         }
     }
-    let peaks = compute_peaks(video).await?;
+    let peaks = compute_peaks(video, progress).await?;
     if let Ok(content) = serde_json::to_vec(&peaks) {
         if let Err(e) = write_sidecar(cache, content).await {
             log::warn!("Failed to cache waveform peaks {}: {e}", cache.display());
@@ -112,6 +131,7 @@ pub async fn peaks(video: &Path, cache: &Path) -> Result<Peaks, String> {
 #[derive(Default)]
 struct PeakSink {
     peaks: Vec<u8>,
+    progress: Option<PeakProgress>,
     current: u16,
     samples: usize,
 }
@@ -123,6 +143,17 @@ impl PeakSink {
         self.current = 0;
         self.samples = 0;
     }
+
+    fn report_batch(&mut self) {
+        let Some(send) = &self.progress else { return };
+        let end = self.peaks.len();
+        if end.is_multiple_of(PEAK_BATCH) {
+            let batch = Peaks::new(self.peaks[end - PEAK_BATCH..].to_vec());
+            if !send(batch) {
+                self.progress = None;
+            }
+        }
+    }
 }
 
 impl AudioSink for PeakSink {
@@ -133,6 +164,7 @@ impl AudioSink for PeakSink {
             self.samples += 1;
             if self.samples == window {
                 self.flush_window();
+                self.report_batch();
             }
         }
         Ok(())
@@ -146,27 +178,49 @@ impl AudioSink for PeakSink {
     }
 }
 
-async fn compute_peaks(video: &Path) -> Result<Peaks, String> {
+async fn compute_peaks(video: &Path, progress: Option<PeakProgress>) -> Result<Peaks, String> {
     let decoded = decode_audio_timeline(
         video,
         AudioDecodeOptions {
             sample_rate: PEAKS_SAMPLE_RATE,
         },
         None,
-        PeakSink::default(),
+        PeakSink {
+            progress,
+            ..PeakSink::default()
+        },
     )
     .await?;
-    Ok(Peaks {
-        version: PEAKS_VERSION,
-        rate: PEAKS_PER_SECOND,
-        peaks: decoded.sink.peaks,
-    })
+    Ok(Peaks::new(decoded.sink.peaks))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use ffmpeg_utils::ffmpeg_command;
+
+    #[test]
+    fn waveform_batches_are_contiguous_and_never_publish_a_partial_window() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut sink = PeakSink {
+            progress: Some(Box::new(move |batch| tx.send(batch).is_ok())),
+            ..PeakSink::default()
+        };
+        let samples = PEAK_BATCH * (PEAKS_SAMPLE_RATE / PEAKS_PER_SECOND) as usize;
+        sink.write(&vec![i16::MIN; samples - 1]).unwrap();
+        assert!(rx.try_recv().is_err());
+        sink.write(&[0]).unwrap();
+        let first = rx.try_recv().unwrap();
+        assert_eq!(first.rate, PEAKS_PER_SECOND);
+        assert_eq!(first.peaks, vec![255; PEAK_BATCH]);
+        sink.write(&vec![16_384; samples]).unwrap();
+        let second = rx.try_recv().unwrap();
+        assert_eq!(second.peaks, vec![127; PEAK_BATCH]);
+        sink.write(&[8192]).unwrap();
+        sink.finish().unwrap();
+        assert!(rx.try_recv().is_err());
+        assert_eq!(sink.peaks, [first.peaks, second.peaks, vec![63]].concat());
+    }
 
     #[tokio::test]
     async fn native_peaks_keep_full_scale_partial_windows_and_cached_results() {
@@ -207,22 +261,23 @@ mod tests {
         assert!(!peaks_path(&source).exists());
         std::fs::write(peaks_path(&source), "stale").unwrap();
         let previous = std::fs::File::open(peaks_path(&source)).unwrap();
-        let computed = peaks(&source, &peaks_path(&source)).await.unwrap();
+        let computed = peaks(&source, &peaks_path(&source), None).await.unwrap();
         assert_eq!(io::read_to_string(previous).unwrap(), "stale");
         assert_eq!(computed.rate, 50);
         assert_eq!(computed.peaks, [255, 127, 63]);
         assert!(peaks_path(&source).is_file());
         std::fs::remove_file(&source).unwrap();
-        assert_eq!(
-            peaks(&source, &peaks_path(&source)).await.unwrap().peaks,
-            computed.peaks
-        );
+        let unexpected: PeakProgress = Box::new(|_| panic!("cache hit"));
+        let cached = peaks(&source, &peaks_path(&source), Some(unexpected))
+            .await
+            .unwrap();
+        assert_eq!(cached.peaks, computed.peaks);
     }
 
     #[tokio::test]
     async fn native_peaks_without_an_audio_track_are_empty() {
         let silent = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/video/test.mp4");
-        assert!(compute_peaks(&silent).await.unwrap().peaks.is_empty());
+        assert!(compute_peaks(&silent, None).await.unwrap().peaks.is_empty());
     }
 
     async fn run_ffmpeg(args: &[&str], output: &Path) {
@@ -263,7 +318,7 @@ mod tests {
             &tone,
         )
         .await;
-        let first = peaks(&tone, &peaks_path(&tone)).await.unwrap();
+        let first = peaks(&tone, &peaks_path(&tone), None).await.unwrap();
         assert!(
             (first.peaks.len() as i64 - 100).abs() <= 3,
             "{}",
@@ -272,7 +327,7 @@ mod tests {
         assert!(first.peaks[50] > 0);
         assert!(peaks_path(&tone).exists());
         assert_eq!(
-            peaks(&tone, &peaks_path(&tone)).await.unwrap().peaks,
+            peaks(&tone, &peaks_path(&tone), None).await.unwrap().peaks,
             first.peaks
         );
 
@@ -289,7 +344,7 @@ mod tests {
             &silent,
         )
         .await;
-        assert!(peaks(&silent, &peaks_path(&silent))
+        assert!(peaks(&silent, &peaks_path(&silent), None)
             .await
             .unwrap()
             .peaks
@@ -327,7 +382,7 @@ mod tests {
         let silent = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/video/test.mp4");
         std::fs::copy(silent, &video).unwrap();
         std::fs::create_dir(peaks_path(&video)).unwrap();
-        assert!(peaks(&video, &peaks_path(&video))
+        assert!(peaks(&video, &peaks_path(&video), None)
             .await
             .unwrap()
             .peaks

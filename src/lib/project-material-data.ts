@@ -1,3 +1,4 @@
+import { Channel } from "@tauri-apps/api/core";
 import { SvelteMap } from "svelte/reactivity";
 import type { MaterialPeaks, ProjectTimeline } from "./interface";
 import type { invoke as invokeCommand } from "./invoker";
@@ -8,13 +9,27 @@ export function createProjectMaterialData(invoke: typeof invokeCommand) {
   const pending = new Map<number, Promise<void>>();
 
   function loadPeaks(id: number) {
-    if (peaks.has(id)) return;
     const existing = pending.get(id);
     if (existing) return existing;
-    const request = invoke<MaterialPeaks>("get_material_peaks", { id })
+    if (peaks.has(id)) return;
+    // The channel delivers ordered batches. Publish a new map value per batch
+    // without copying the entire decoded prefix on every redraw.
+    const samples: number[] = [];
+    const progress = new Channel<MaterialPeaks>(({ rate, peaks: batch }) => {
+      samples.push(...batch);
+      peaks.set(id, { rate, peaks: samples });
+    });
+    const request = invoke<MaterialPeaks>("get_material_peaks", { id, progress })
       .then((value) => { peaks.set(id, value); })
-      .catch((error) => console.warn("Failed to load waveform:", error))
-      .finally(() => pending.delete(id));
+      .catch((error) => {
+        peaks.delete(id);
+        console.warn("Failed to load waveform:", error);
+      })
+      .finally(() => {
+        // The final result may arrive before the last channel message.
+        progress.onmessage = () => {};
+        pending.delete(id);
+      });
     pending.set(id, request);
     return request;
   }

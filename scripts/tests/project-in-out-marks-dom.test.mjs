@@ -59,6 +59,40 @@ for (const [from, to] of [
 await writeFile(join(out, "icons.js"), `${[...iconNames].map((n) => `export const ${n} = () => null;`).join("\n")}\n`);
 for (const [to, js] of compiled) await writeFile(join(out, to), js);
 
+test("the clip and ruler precede audio and only decoded source time gets a waveform", async (t) => {
+  const { mount, flushSync, unmount } = await import(new URL("./index-client.js", import.meta.resolve("svelte")));
+  const { proxy } = await import("svelte/internal/client");
+  const { default: Track } = await import(`file://${join(out, "ProjectTimeline.js").replace(/\\/g, "/")}`);
+  const state = proxy({ data: undefined });
+  const host = document.getElementById("track");
+  let drawn = 0;
+  t.mock.method(HTMLCanvasElement.prototype, "getContext", () => ({
+    clearRect() { drawn = 0; },
+    fillRect() { drawn++; },
+  }));
+  const track = mount(Track, {
+    target: host,
+    props: {
+      timeline: { clips: [{ id: "a", material_id: 7, start: 10, end: 70 }] },
+      materials: new Map([[7, { name: "A", duration: 70 }]]),
+      get peaks() { return new Map([[7, state.data]]); },
+      frameRate: 0, previewRange: null, time: 0, zoom: 1, selectedClipIds: [],
+    },
+  });
+  try {
+    flushSync();
+    const canvas = host.querySelector("[data-kind=clips] canvas");
+    assert.ok(canvas && host.querySelector(".ruler .tick"));
+    assert.equal(drawn, 0);
+    flushSync(() => { state.data = { rate: 1, peaks: Array(40).fill(100) }; });
+    assert.equal(drawn, canvas.width / 2);
+    flushSync(() => { state.data = { rate: 1, peaks: Array(70).fill(100) }; });
+    assert.equal(drawn, canvas.width);
+  } finally {
+    await unmount(track);
+  }
+});
+
 test("the one in point and out point land on the timeline as marks and export as one window", async () => {
   const window = dom.window;
   const { mount, flushSync, unmount } = await import(new URL("./index-client.js", import.meta.resolve("svelte")));
